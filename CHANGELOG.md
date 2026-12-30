@@ -10,11 +10,13 @@ release on GitHub also lists the pull requests it includes.
 
 ### Changed
 
-- Releases now go out once a week (Monday mornings, Canberra time) when
-  something has changed, instead of after every merge.
+- Releases now go out once a week (Mondays at 9am Queensland time, with
+  retries that afternoon) when something has changed, instead of after
+  every merge.
 
 ### Added
 
+- Install with Homebrew: `brew install --cask dcodeaus/tap/flockbar`.
 - Every download carries a signed build record. Check one with
   `gh attestation verify <file> --repo DCodeAus/flockbar`.
 
