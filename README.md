@@ -290,6 +290,8 @@ Help is welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), and see
 [Decision records](docs/decisions/README.md) explain the big choices, like
 why it's written in Rust and why it never reads conversations.
 
+For engineers: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## For maintainers
 
 Releases, the Homebrew tap and build notes are in

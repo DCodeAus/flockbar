@@ -18,6 +18,8 @@ only talks to this computer) are written up as
 proposing a change that goes against one, and add a new record when you make
 a choice like that yourself.
 
+For engineers: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## Setting up
 
 1. **Install Rust.** The easiest way on any system is [rustup.rs](https://rustup.rs).
