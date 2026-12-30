@@ -57,8 +57,9 @@ computer, one per day, readable only by you, and are deleted after 14 days.
   them, so "waited for you" means nothing for them.
 - **One more library.** Working out your local day needs the computer's time
   zone, which Rust's standard library can't tell us. We added `jiff`
-  (system time zone support only, no bundled database) rather than writing
-  our own platform code for it.
+  rather than writing our own platform code for it. On macOS and Linux it
+  reads the system's time zone files; on Windows, which has none, it brings
+  its own copy of the time zone database.
 - **Files outlive the setting.** Unticking stops recording but keeps the
   files, so you can still run `flockbar today`. **Clear timeline** deletes
   them; so does `flockbar uninstall` when it also removes the tray app

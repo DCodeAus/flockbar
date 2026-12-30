@@ -33,9 +33,10 @@ required-features = ["menubar"]
 clap = { version = "4", features = ["derive"] }
 ctrlc = "3"
 # This computer's time zone, so the optional timeline's "today" is your
-# local day (src/timeline.rs). Only the system time zone support: no
-# bundled time zone database.
-jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+# local day (src/timeline.rs). macOS and Linux use the system's own time
+# zone files; Windows has none, so there (only) jiff brings a copy of the
+# time zone database (tzdb-bundle-platform).
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Reads CPU and memory use (and, on Windows, the process list).

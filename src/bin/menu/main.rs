@@ -226,6 +226,8 @@ fn main() {
     // submenu's lines worked out from it (None: no Today submenu).
     let mut recording: Option<Timeline> = None;
     let mut today: Option<Vec<Line>> = None;
+    // The local day timeline files were last tidied for (see tidy_timeline).
+    let mut tidied: Option<timeline::Day> = None;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -236,6 +238,9 @@ fn main() {
                 if settings.notify_waiting {
                     notifier = notify::Notifier::start();
                 }
+                // Old timeline files go after 14 days even with the setting
+                // off (it may have been on before).
+                tidy_timeline(&mut tidied);
                 if settings.timeline {
                     recording = start_timeline();
                     today = today_lines(&recording);
@@ -280,6 +285,8 @@ fn main() {
                     tl.observe(&found, timeline::now());
                     today = today_lines(&recording);
                 }
+                // Once a day, delete timeline files that are too old.
+                tidy_timeline(&mut tidied);
                 if let Some(t) = &tray {
                     view::update(
                         t,
@@ -495,6 +502,19 @@ fn main() {
 /// Start keeping the timeline (None if there's no folder to keep it in).
 fn start_timeline() -> Option<Timeline> {
     timeline::dir().map(|d| Timeline::start(d, timeline::now()))
+}
+
+/// Delete timeline files older than 14 days, at most once per local day
+/// (`tidied` remembers the last one), and only if the folder exists.
+fn tidy_timeline(tidied: &mut Option<timeline::Day>) {
+    let day = timeline::local_day(timeline::now());
+    if *tidied == Some(day) {
+        return;
+    }
+    *tidied = Some(day);
+    if let Some(dir) = timeline::dir().filter(|d| d.is_dir()) {
+        timeline::prune(&dir, day);
+    }
 }
 
 /// The Today submenu's lines, or None when the timeline is off.

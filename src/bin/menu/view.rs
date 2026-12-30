@@ -55,21 +55,18 @@ pub struct Shown {
     /// The "Keep a timeline of agent activity" tick box.
     pub timeline: CheckMenuItem,
     /// The "Today" submenu's lines, kept apart from `lines` (which match
-    /// Layout::lines() one for one), with their own shape: their keys, or
-    /// None when there's no Today submenu.
+    /// Layout::lines() one for one), with their own shape (see
+    /// today_shape), None when there's no Today submenu.
     pub today: Vec<MenuItem>,
     pub today_shape: Option<String>,
 }
 
-/// The Today submenu's shape: which lines it has, not their text.
+/// The Today submenu's shape: just how many lines it has. They're all
+/// greyed out, so when sessions swap places (busy totals change every
+/// refresh) the text is updated by position instead of rebuilding the
+/// menu, which would close it if it was open.
 fn today_shape(today: Option<&[Line]>) -> Option<String> {
-    today.map(|lines| {
-        lines
-            .iter()
-            .map(|l| l.key.as_str())
-            .collect::<Vec<_>>()
-            .join(",")
-    })
+    today.map(|lines| lines.len().to_string())
 }
 
 /// The text next to the icon in the menu bar, e.g.

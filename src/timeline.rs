@@ -295,13 +295,16 @@ pub fn parse(text: &str) -> Vec<Event> {
 /// The events stored for a day (none if there's no file).
 pub fn read_day(dir: &Path, day: Day) -> Vec<Event> {
     use std::io::Read;
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     // Read at most a little more than the cap, so a huge file put there
     // by something else can't use up the memory.
     if let Ok(f) = std::fs::File::open(dir.join(day.file_name())) {
-        let _ = f.take(DAY_CAP + MAX_LINE).read_to_string(&mut text);
+        let _ = f.take(DAY_CAP + MAX_LINE).read_to_end(&mut bytes);
     }
-    parse(&text)
+    // A crash can cut a name in the middle of a character (an emoji, say).
+    // Reading the text "lossily" keeps every other line readable; only the
+    // cut one is skipped.
+    parse(&String::from_utf8_lossy(&bytes))
 }
 
 /// The names of the day files in the folder.
@@ -671,6 +674,10 @@ impl Timeline {
     /// restarted).
     pub fn start(dir: PathBuf, now: i64) -> Timeline {
         let today = local_day(now);
+        // The folder is made here (and after clearing), never by a write:
+        // if it's deleted while the app runs (by uninstall, or by hand),
+        // it stays deleted.
+        let _ = ensure_dir(&dir);
         prune(&dir, today);
         let events = read_day(&dir, today);
         Timeline {
@@ -707,6 +714,7 @@ impl Timeline {
     pub fn cleared(&mut self) {
         self.recorder = Recorder::new();
         self.events.clear();
+        let _ = ensure_dir(&self.dir);
     }
 
     /// Today's totals so far, for the menu.
@@ -729,9 +737,10 @@ impl Timeline {
 /// The line and its newline go out in one write to a file opened for
 /// appending, so a crash can't leave more than one partial line. Once the
 /// file passes the cap (less one line's worth), a "full" note is added and
-/// nothing more is written to it.
+/// nothing more is written to it. Nothing is written if the folder has
+/// gone (see Timeline::start).
 fn append(dir: &Path, day: Day, e: &Event) -> bool {
-    if ensure_dir(dir).is_err() {
+    if !dir.is_dir() {
         return false;
     }
     let path = dir.join(day.file_name());
@@ -770,6 +779,8 @@ fn ensure_dir(dir: &Path) -> std::io::Result<()> {
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    // `mut` is only needed for the Unix permissions below.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -960,6 +971,39 @@ mod tests {
             [1, 2, 4],
             "{e:?}"
         );
+    }
+
+    #[test]
+    fn a_line_cut_inside_a_character_loses_only_that_line() {
+        let dir = std::env::temp_dir().join(format!("fb-timeline-utf8-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bytes = b"{\"t\":1,\"ev\":\"busy\",\"key\":\"a\"}\n".to_vec();
+        let cut = "{\"t\":2,\"ev\":\"idle\",\"key\":\"a\",\"name\":\"\u{1F600}";
+        bytes.extend_from_slice(&cut.as_bytes()[..cut.len() - 2]);
+        std::fs::write(dir.join(D.file_name()), bytes).unwrap();
+        let e = read_day(&dir, D);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert_eq!(e[0].ev, Kind::Busy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_is_written_once_the_folder_is_gone() {
+        let dir = std::env::temp_dir().join(format!("fb-timeline-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let now = now();
+        let mut tl = Timeline::start(dir.clone(), now);
+        tl.observe(&[session(1, "a", "busy")], now);
+        assert_eq!(clear(&dir), 1);
+        assert!(!dir.exists());
+        // Quitting after an uninstall (or a hand delete) writes nothing.
+        tl.stop(now + 1);
+        assert!(!dir.exists());
+        // Clear timeline in the menu makes it again for what comes next.
+        tl.cleared();
+        tl.observe(&[session(1, "a", "busy")], now + 2);
+        assert_eq!(days_stored(&dir), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
