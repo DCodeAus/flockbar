@@ -3,7 +3,8 @@
 # (Markdown, docs/, site/, LICENSE, the issue and pull request templates)
 # skips it; a newer push to the same pull request cancels the older run.
 # Pushes to main always run in full.
-#  1. formatting and lint checks (cargo fmt, clippy)
+#  1. formatting and lint checks (cargo fmt, clippy); on Linux, also check
+#     the benchmarks still build, without running them
 #  2. the tests: unit and property tests (next to the code in src/) and
 #     integration tests (tests/, which run the real program against
 #     stand-in sessions)
@@ -86,6 +87,13 @@ jobs:
 
       - name: Lint
         run: cargo clippy --locked --all-targets -- -D warnings
+
+      # Only checks the benchmarks still build (benches/refresh.rs). Running
+      # them here would be pointless: shared CI machines are too noisy for
+      # timings. See docs/PERFORMANCE.md.
+      - name: Benchmarks build
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo bench --locked --no-run
 
       - name: Tests (unit, property and integration)
         run: cargo test --locked

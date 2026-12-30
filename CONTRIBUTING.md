@@ -20,6 +20,9 @@ a choice like that yourself.
 
 For engineers: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+How fast it is, what the cost depends on and how to measure it
+(`cargo bench`) are in **[Performance](docs/PERFORMANCE.md)**.
+
 ## Setting up
 
 1. **Install Rust.** The easiest way on any system is [rustup.rs](https://rustup.rs).

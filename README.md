@@ -315,6 +315,7 @@ Help is welcome. Pick the guide that fits:
 - [Architecture](docs/ARCHITECTURE.md): the engineer's deep dive into how every part fits together.
 - [How it works](docs/HOW-IT-WORKS.md): a plain-English tour for anyone curious.
 - [Decision records](docs/decisions/README.md): why it's written in Rust, why it never reads conversations, and other big choices.
+- [Performance](docs/PERFORMANCE.md): measurements, benchmarks and what the cost depends on.
 
 ## For maintainers
 
