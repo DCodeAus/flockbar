@@ -8,6 +8,20 @@ release on GitHub also lists the pull requests it includes.
 
 ## [Unreleased]
 
+### Fixed
+
+- A node session running Codex with a Claude Code folder somewhere in its
+  command line is no longer listed as Claude Code: the script being run
+  now decides. On Windows, node and script paths with spaces (such as
+  `C:\Program Files\nodejs\node.exe`) are read correctly.
+- A Claude Code status file with one field of an unexpected type no
+  longer loses the whole session's name and status; only that field is
+  ignored. Status files named like `0042.json` or `+42.json` are ignored.
+- The table lines up when names or folders contain Chinese, Japanese or
+  Korean text or emoji, which take two columns in a terminal.
+- A system tool that hangs (tmux, lsof, ps and others) can no longer
+  freeze the refresh: each is stopped after a few seconds.
+
 ### Changed
 
 - Lighter on CPU. On macOS and Linux the process list is now read
