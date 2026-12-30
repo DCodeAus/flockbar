@@ -121,8 +121,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: macos-14, target: aarch64-apple-darwin } # see ci.yml for why macos-14
-          - { os: macos-14, target: x86_64-apple-darwin }
+          - { os: macos-15, target: aarch64-apple-darwin } # see ci.yml for why macos-15
+          - { os: macos-15, target: x86_64-apple-darwin }
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
@@ -187,7 +187,7 @@ jobs:
   menubar:
     needs: plan
     if: needs.plan.outputs.release == 'true'
-    runs-on: macos-14 # see ci.yml for why macos-14
+    runs-on: macos-15 # see ci.yml for why macos-15
     env:
       FLOCKBAR_VERSION: ${{ needs.plan.outputs.version }}
     steps:

@@ -55,10 +55,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-14 rather than macos-latest: both are Apple Silicon, but the
+        # macos-15 rather than macos-latest: both are Apple Silicon, but the
         # newest image often has too few machines free and jobs time out
-        # waiting for one. The older image has a much larger pool.
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-14, windows-latest]
+        # waiting for one. (Use a current image: retired ones, like
+        # macos-14, are refused straight away.)
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
