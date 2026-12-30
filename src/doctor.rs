@@ -968,7 +968,7 @@ pub fn settings_path() -> Option<PathBuf> {
 /// The menu bar app's lock file (so only one copy runs). Must match
 /// `single_instance` in src/bin/menu/main.rs. Note it isn't the same
 /// folder as the settings on Windows (LOCALAPPDATA, not APPDATA).
-fn lock_path() -> Option<PathBuf> {
+pub fn lock_path() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     let dir = std::env::var_os("HOME")
         .map(|h| PathBuf::from(h).join("Library/Application Support/Flockbar"));

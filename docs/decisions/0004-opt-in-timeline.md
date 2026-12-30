@@ -25,6 +25,10 @@ Each line records only:
 Never conversation content, prompts or file contents. The files stay on this
 computer, one per day, readable only by you, and are deleted after 14 days.
 
+Claude Code may make up a session's name from the conversation, so a stored
+name can hint at what that session was about. The timeline stores the same
+names the menu shows, and **Clear timeline** removes them.
+
 ## Why
 
 - **Off unless asked for.** Most people only want the live view. Keeping a
@@ -49,7 +53,11 @@ computer, one per day, readable only by you, and are deleted after 14 days.
 - **Approximate times.** The app looks every few seconds and only Claude Code
   reports busy and idle, so other tools show up with no turns. If the app
   quits or crashes, open sessions are counted up to the last thing it
-  recorded. A turn that runs past midnight counts in both days.
+  recorded (and `flockbar today` does the same when the app isn't running).
+  A turn that runs past midnight counts in both days, and a session that's
+  busy while the app restarts counts one extra turn. Waiting time starts
+  again at midnight and after an app restart, since the timeline can't tell
+  whether a session that was idle then was waiting for you.
 - **Only while the app runs.** The command-line tool never records (it
   doesn't run all day), so nothing is recorded while the menu bar / tray app
   is closed.

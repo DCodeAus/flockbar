@@ -311,9 +311,11 @@ fn today(json: bool) -> i32 {
     let events = timeline::dir()
         .map(|d| timeline::read_day(&d, day))
         .unwrap_or_default();
-    // Today's file is still being written while the app runs, so sessions
-    // still open count up to now.
-    let all = timeline::summarise(&events, Some(now));
+    // While the menu bar / tray app runs, today's file is still being
+    // written, so sessions still open count up to now. If it isn't
+    // running, they stop at the last thing it recorded.
+    let running = timeline::app_running(flockbar::doctor::lock_path().as_deref());
+    let all = timeline::summarise(&events, timeline::today_until(running, now));
     let shown = timeline::worth_showing(all);
     if json {
         let out = serde_json::to_string_pretty(&shown).expect("summaries serialise");

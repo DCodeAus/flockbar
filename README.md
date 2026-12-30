@@ -218,11 +218,16 @@ Add login page: busy 1h 20m, waited 25m, 6 turns
 a turn, waiting for you. `flockbar today` prints the same as a table
 (`flockbar today --json` for scripts). It only reads; only the menu bar /
 tray app records, while it's running. Times are approximate: the app looks
-every few seconds, and only Claude Code reports busy and idle.
+every few seconds, and only Claude Code reports busy and idle. A session
+that's busy while the app restarts counts one extra turn, and waiting time
+starts again at midnight and after the app restarts.
 
-What's kept: each session's name, its tool, its project folder's name and
-the times it started, went busy, went idle and ended. Never what you or the
-agent wrote. It stays on this computer, in one file per day
+What's kept: each session's key (Claude Code's session id, or the process
+ID), its name, its tool, its project folder's name and the times it started,
+went busy, went idle and ended. Never what you or the agent wrote. Claude
+Code may make up a session's name from the conversation, so a stored name
+can hint at what that session was about; the timeline stores the same names
+the menu shows, and **Clear timeline** removes them. It stays on this computer, in one file per day
 (`~/Library/Application Support/Flockbar/timeline/` on a Mac,
 `%LOCALAPPDATA%\Flockbar\timeline\` on Windows,
 `~/.local/share/flockbar/timeline/` on Linux), and files older than 14 days

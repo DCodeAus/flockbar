@@ -260,6 +260,24 @@ pub fn clock(t: i64) -> String {
     format!("{h:02}:{m:02}")
 }
 
+/// Is the menu bar / tray app running right now? It holds a lock on its
+/// `running.lock` file for as long as it runs (see single_instance in
+/// src/bin/menu/main.rs), so if the lock can be taken, it isn't. Taken
+/// and let go at once; no file, or any doubt, counts as not running.
+pub fn app_running(lock: Option<&Path>) -> bool {
+    let Some(f) = lock.and_then(|p| std::fs::File::open(p).ok()) else {
+        return false;
+    };
+    matches!(f.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
+}
+
+/// Where to stop counting sessions still open in today's file: now, if the
+/// app is running and so still recording; otherwise at the last thing it
+/// recorded (None), since it can't know what happened after it quit.
+pub fn today_until(app_running: bool, now: i64) -> Option<i64> {
+    app_running.then_some(now)
+}
+
 /// Seconds since 1970 now, from the wall clock.
 pub fn now() -> i64 {
     std::time::SystemTime::now()
@@ -740,12 +758,20 @@ impl Timeline {
 /// nothing more is written to it. Nothing is written if the folder has
 /// gone (see Timeline::start).
 fn append(dir: &Path, day: Day, e: &Event) -> bool {
-    if !dir.is_dir() {
+    use std::io::{Read, Seek, SeekFrom};
+    if !real_dir(dir) {
         return false;
     }
     let path = dir.join(day.file_name());
+    // Never follow a link put where the day file should be: it could point
+    // anywhere. (Checked just before opening; something running as you
+    // could still swap it in between, but that could do worse anyway.)
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
+        return false;
+    }
     let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
+    // Read too, to look at the last byte below; writes always go to the end.
+    options.create(true).read(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -764,7 +790,18 @@ fn append(dir: &Path, day: Day, e: &Event) -> bool {
         l.push('\n');
         l
     };
-    let text = line(e);
+    let mut text = line(e);
+    // A crash may have left a half-written last line. Start on a fresh
+    // line, so this event isn't glued onto the broken one (which the
+    // reader then skips on its own).
+    let mut last = [0u8; 1];
+    if size > 0
+        && f.seek(SeekFrom::Start(size - 1)).is_ok()
+        && f.read_exact(&mut last).is_ok()
+        && last[0] != b'\n'
+    {
+        text.insert(0, '\n');
+    }
     if f.write_all(text.as_bytes()).is_err() {
         return false;
     }
@@ -774,7 +811,13 @@ fn append(dir: &Path, day: Day, e: &Event) -> bool {
     true
 }
 
-/// Make the folder if needed, private to you on macOS and Linux.
+/// Is this a real folder (not a link to one)?
+fn real_dir(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+}
+
+/// Make the folder if needed, private to you on macOS and Linux. A link
+/// where the folder should be is refused, never followed.
 fn ensure_dir(dir: &Path) -> std::io::Result<()> {
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent)?;
@@ -790,13 +833,14 @@ fn ensure_dir(dir: &Path) -> std::io::Result<()> {
     match b.create(dir) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if !real_dir(dir) {
+                return Err(std::io::Error::other("not a real folder"));
+            }
             // Made earlier, perhaps with looser permissions: tighten them.
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                if dir.is_dir() {
-                    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-                }
+                let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
             }
             Ok(())
         }
@@ -1003,6 +1047,75 @@ mod tests {
         tl.cleared();
         tl.observe(&[session(1, "a", "busy")], now + 2);
         assert_eq!(days_stored(&dir), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_torn_last_line_isnt_glued_to_the_next() {
+        let dir = std::env::temp_dir().join(format!("fb-timeline-torn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = "{\"t\":1,\"ev\":\"busy\",\"key\":\"a\"}\n";
+        std::fs::write(
+            dir.join(D.file_name()),
+            format!("{good}{{\"t\":2,\"ev\":\"id"),
+        )
+        .unwrap();
+        assert!(append(&dir, D, &ev(3, Kind::Idle, "a")));
+        let text = std::fs::read_to_string(dir.join(D.file_name())).unwrap();
+        assert!(text.ends_with("\n"), "{text:?}");
+        assert_eq!(
+            read_day(&dir, D).iter().map(|e| e.t).collect::<Vec<_>>(),
+            [1, 3]
+        );
+        // A tidy file gets no blank line.
+        assert!(append(&dir, D, &ev(4, Kind::Busy, "a")));
+        let text = std::fs::read_to_string(dir.join(D.file_name())).unwrap();
+        assert!(!text.contains("\n\n"), "{text:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_never_followed() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("fb-timeline-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        // A linked folder: refused, and nothing written through it.
+        let linked = root.join("timeline");
+        symlink(&elsewhere, &linked).unwrap();
+        assert!(ensure_dir(&linked).is_err());
+        assert!(!append(&linked, D, &ev(1, Kind::Busy, "a")));
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        // A linked day file in a real folder: refused too.
+        let real = root.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let target = elsewhere.join("target.txt");
+        std::fs::write(&target, "keep").unwrap();
+        symlink(&target, real.join(D.file_name())).unwrap();
+        assert!(!append(&real, D, &ev(1, Kind::Busy, "a")));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn open_sessions_count_to_now_only_while_the_app_runs() {
+        assert_eq!(today_until(true, 500), Some(500));
+        assert_eq!(today_until(false, 500), None);
+        // The lock file: none, free, then held by "the app".
+        let dir = std::env::temp_dir().join(format!("fb-timeline-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join("running.lock");
+        assert!(!app_running(Some(&lock)));
+        assert!(!app_running(None));
+        let held = std::fs::File::create(&lock).unwrap();
+        assert!(!app_running(Some(&lock)));
+        held.try_lock().unwrap();
+        assert!(app_running(Some(&lock)));
+        held.unlock().unwrap();
+        assert!(!app_running(Some(&lock)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

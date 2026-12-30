@@ -124,7 +124,10 @@ each time a session starts, goes busy, goes idle or ends. Each line holds
 only the time, a session key (Claude Code's session id, or the process ID),
 the tool's name, the session's name and the project folder's name (not its
 path). Never prompts, conversation content or file contents, which Flockbar
-doesn't read in the first place. It's written only to this computer, one
+doesn't read in the first place. Claude Code may make up a session's name
+from the conversation, so a stored name can hint at what that session was
+about; the timeline stores the same names the menu shows, and **Clear
+timeline** removes them. It's written only to this computer, one
 file per day, in `~/Library/Application Support/Flockbar/timeline/` (macOS),
 `%LOCALAPPDATA%\Flockbar\timeline\` (Windows) or
 `$XDG_DATA_HOME/flockbar/timeline/` (Linux, `~/.local/share/...` by default),
