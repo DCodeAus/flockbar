@@ -280,6 +280,11 @@ Homebrew or cargo it tells you to use `brew uninstall flockbar` or
 `cargo uninstall flockbar` instead. Claude Code and your `~/.claude` folder
 are never touched.
 
+If the `flockbar` command came with the Mac app (the .dmg or
+`brew install --cask`), it lives inside `Flockbar.app`, so `flockbar
+uninstall` leaves it alone and tells you to remove the whole app instead:
+`brew uninstall --cask flockbar`, or the steps below.
+
 For the Mac app on its own, untick **Open at login**, choose **Quit**, and
 drag Flockbar from Applications to the Bin.
 

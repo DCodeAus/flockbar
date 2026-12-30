@@ -7,6 +7,12 @@ and each release on GitHub also lists the pull requests it includes.
 
 ## [Unreleased]
 
+### Fixed
+
+- `flockbar uninstall` no longer deletes the command from inside
+  `Flockbar.app` (the .dmg or Homebrew cask install), which broke the app.
+  It now says to remove the whole app instead.
+
 ## [0.1.0] - 2026-12-30
 
 The first public version.
