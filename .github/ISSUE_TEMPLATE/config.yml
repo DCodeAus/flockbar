@@ -1,0 +1,10 @@
+# Issue templates: keep blank issues allowed (for anything that fits neither
+# template), and send security reports to private reporting instead.
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/DCodeAus/flockbar/security/advisories/new
+    about: Please report security problems privately, not as a public issue.
+  - name: Security policy
+    url: https://github.com/DCodeAus/flockbar/blob/main/SECURITY.md
+    about: How to report a problem privately, and what Flockbar can and can't access.

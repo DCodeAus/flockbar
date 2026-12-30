@@ -1,0 +1,287 @@
+# Flockbar
+
+Flockbar keeps track of all the AI coding agents running on your computer.
+It shows which ones are busy, which are waiting on you, and how hard your
+machine is working, whatever terminal or app each agent is in.
+
+Run `flockbar` in a terminal and you get something like this:
+
+```
+PID    APP                 TTY      STATUS  CPU   MEM     UPTIME  VERSION  FOLDER         NAME
+51234  Ghostty             ttys003  busy    112%  1.4 GB  4m      2.1.358  ~/code/my-app  Add login page
+50871  Visual Studio Code  ttys007  idle    0%    210 MB  38m     2.1.358  ~/code/api     Fix flaky tests
+48210  iTerm               ttys001  idle    0%    188 MB  2h 10m  2.1.354  ~/notes        Weekly write-up
+
+3 sessions · 1 busy · 2 idle · Ghostty 1, Visual Studio Code 1, iTerm 1
+CPU 23% · GPU 87% · Memory 31.0 of 36.0 GB · Battery 64%, discharging (5:10 left) · Thermal normal
+
+Local models
+  LM Studio · qwen3-32b (19.1 GB) · CPU 4% · 21.3 GB
+```
+
+On a Mac, the menu bar app shows the same thing at a glance, like
+`>_ 1 busy · CPU 23% · GPU 87%`. Click it to see every session and jump to one.
+
+<img src="docs/images/menu.jpg" width="700" alt="The Flockbar menu open in the Mac menu bar, listing sessions grouped by project, with the Details submenu showing each session's folder">
+
+When an agent finishes and is waiting for you, Flockbar can tell you:
+
+<img src="docs/images/notification.png" width="350" alt="A Mac notification: Add login page is waiting for you">
+
+> Unofficial community tool. Not made by or affiliated with Anthropic,
+> OpenAI, Google, GitHub, Cursor or any other vendor.
+
+## Install
+
+**Mac app.** Download `flockbar-<version>.dmg` from the
+[latest release](https://github.com/DCodeAus/flockbar/releases/latest), open
+it and drag Flockbar into Applications. The app isn't notarised yet, so the
+first time you open it macOS may say it can't check it. Go to System Settings ›
+Privacy & Security, scroll down and click **Open Anyway**. When it asks about
+notifications, click **Allow** so it can tell you when an agent is waiting.
+
+**Homebrew (Mac, coming once the project is public).** This installs the
+app and the `flockbar` command, and `brew upgrade` keeps them current:
+
+```sh
+brew install --cask dcodeaus/tap/flockbar
+```
+
+**Windows.** In PowerShell. This installs the tray app and the `flockbar`
+command, adds Flockbar to the Start menu and starts it:
+
+```powershell
+irm https://raw.githubusercontent.com/DCodeAus/flockbar/main/install.ps1 | iex
+```
+
+**macOS or Linux command line.** In Terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/DCodeAus/flockbar/main/install.sh | sh
+```
+
+On a Linux desktop the same command also installs the tray app and adds
+Flockbar to your app list (see [Linux tray app](#linux-tray-app)). Add
+`sh -s -- --no-tray` instead of `sh` to skip it, or `sh -s -- --with-tray`
+to install it from an ssh session.
+
+The one-liners download the right build, check it and install it for your
+user only, with no admin rights needed. You can read
+[install.sh](install.sh) and [install.ps1](install.ps1) first.
+
+<details>
+<summary>Download a file yourself, or build from source</summary>
+
+Pick the file for your computer from the
+[latest release](https://github.com/DCodeAus/flockbar/releases/latest):
+
+| Computer | File |
+|---|---|
+| Mac with Apple Silicon (M1 and later) | `flockbar-aarch64-apple-darwin.tar.gz` |
+| Intel Mac | `flockbar-x86_64-apple-darwin.tar.gz` |
+| Linux, Intel/AMD 64-bit | `flockbar-x86_64-unknown-linux-musl.tar.gz` |
+| Linux, ARM 64-bit (Raspberry Pi 4/5, Graviton) | `flockbar-aarch64-unknown-linux-musl.tar.gz` |
+| Linux tray app, Intel/AMD or ARM 64-bit | `flockbar-menu-x86_64-linux.tar.gz` / `flockbar-menu-aarch64-linux.tar.gz` |
+| Windows, Intel/AMD | `flockbar-x86_64-pc-windows-msvc.zip` |
+| Windows on ARM (Snapdragon, Surface Pro X) | `flockbar-aarch64-pc-windows-msvc.zip` |
+
+On macOS or Linux, unpack it and put it on your PATH:
+
+```sh
+tar -xzf flockbar-*.tar.gz
+mkdir -p ~/.local/bin && mv flockbar ~/.local/bin/
+```
+
+The Linux tray app's download holds `flockbar-menu`, a `flockbar.desktop`
+launcher (its `Exec=` line expects `flockbar-menu` on your PATH; change it
+to the full path if not) and the icon `flockbar.png`.
+
+On a Mac, a file downloaded in a browser is blocked the first time. Clear
+that with:
+
+```sh
+xattr -d com.apple.quarantine ~/.local/bin/flockbar
+```
+
+On Windows, right-click the .zip, choose Extract All, and move
+`flockbar.exe` into a folder on your PATH (or run it in place with
+`.\flockbar.exe`).
+
+To build from source you need Rust (`brew install rust`,
+`winget install Rustlang.Rustup`, or [rustup.rs](https://rustup.rs)):
+
+```sh
+cargo install --git https://github.com/DCodeAus/flockbar
+```
+
+</details>
+
+## Using it
+
+```sh
+flockbar                  # list every session once
+flockbar --watch          # live view, refreshes every 2 seconds (-n 5 for every 5)
+flockbar --by-project     # group sessions by git repository (also -p)
+flockbar --agent codex    # only one tool's sessions
+flockbar --json           # output for scripts
+flockbar focus 51234      # jump to that session's window and tab
+flockbar doctor           # health report for bug reports (--redact hides names)
+flockbar uninstall        # remove Flockbar
+flockbar --help           # everything else
+```
+
+`focus` finds the exact tab in iTerm, Terminal, Ghostty and tmux. For other
+apps, and on Windows, it brings the window forward. It doesn't work on Linux
+yet.
+
+### The menu bar app
+
+The readout next to the `>_` icon shows how many Claude Code sessions are
+busy, plus CPU and GPU use. A low battery shows up too when you're unplugged.
+A high GPU figure with low CPU usually means a local model is answering.
+
+Click the icon and you get a short menu:
+
+```
+3 sessions · 1 busy · 2 idle · CPU 23% · GPU 11%
+──────────────
+●  Add login page — Ghostty
+○  Fix flaky test — iTerm
+○  Write docs — Visual Studio Code
+──────────────
+Details  ›
+Settings ›
+──────────────
+Refresh now
+Quit menu bar app (sessions keep running)
+```
+
+Each line is one session (● busy, ○ idle, ◌ unknown) and the app it's in.
+Click one to jump to it. The first time, macOS asks if Flockbar may control
+iTerm, Terminal or Ghostty. Click OK, or it can only bring the app forward.
+Sessions in different projects are grouped under the project's name.
+
+**Details** has the numbers: the machine's CPU, GPU, memory, battery and
+heat, each session's folder, CPU, memory and process ID, and any local model
+servers.
+
+**Settings** has the switches:
+
+- **Notify when an agent is waiting** (see below).
+- **Open at login** starts Flockbar by itself.
+- **Show CPU and GPU in the menu bar**: untick it to show only the busy
+  count next to the icon.
+- **Show details in the main menu**: tick it to get the full view in the
+  main menu instead of the Details submenu.
+
+**Quit** closes only Flockbar; your sessions keep running.
+
+When a Claude Code session finishes a turn that took 20 seconds or more, you
+get a "waiting for you" notification. Click it to jump to that session.
+Short turns don't notify, and a mid-turn permission prompt may not either.
+Turn it off with **Notify when an agent is waiting** under **Settings**.
+
+On Windows the icon sits in the system tray by the clock, with the same menu
+(minus the menu bar setting: hover over the icon for the busy count and CPU).
+If you can't see it, it may be hidden under the **^** arrow; drag it onto the
+taskbar. Clicking a notification doesn't jump to the session on Windows yet,
+and battery, GPU and heat aren't shown there yet.
+
+### Linux tray app
+
+On Linux the icon sits in the desktop's tray (the panel's status area) with
+the same menu. `install.sh` installs it on a desktop for Intel/AMD and ARM
+computers. Open **Flockbar** from your app list, then tick **Settings › Open
+at login** to have it start by itself (that writes
+`~/.config/autostart/flockbar.desktop`).
+
+- **GNOME** (Fedora, Debian and others) doesn't show tray icons out of the
+  box. Install the **AppIndicator and KStatusNotifierItem Support**
+  extension. Ubuntu already includes it; KDE, Cinnamon, MATE, Xfce and
+  Budgie show tray icons as they are.
+- It needs GTK 3 and the AppIndicator library, which most desktops
+  already have. If it says it can't create the icon, on Debian or Ubuntu run
+  `sudo apt install libgtk-3-0 libayatana-appindicator3-1`.
+- Notifications use `notify-send` (`sudo apt install libnotify-bin` if it's
+  missing; the menu says when it is).
+- Tray icons on Linux don't show a tooltip. Panels that support labels show
+  the "2 busy · CPU 23%" readout beside the icon instead; others show only
+  the icon, and the menu's first line has the same figures.
+- Clicking a session doesn't jump to it on Linux yet.
+
+Agents running inside Docker containers (for example a sandbox container for an agent) are
+listed too while Docker is running. You can't jump to those ones.
+
+## What it finds
+
+AI tools: Claude Code, Codex CLI, Gemini CLI, Copilot CLI, Cursor Agent,
+opencode, Aider, Mistral Vibe, Qwen Code, Amp and Crush. Busy or idle is only
+shown for Claude Code, because the others don't report it.
+
+Local model servers: LM Studio, Ollama and llama.cpp, with the models they
+have loaded. LM Studio only answers when its server is on (Developer tab ›
+Start server).
+
+It runs on macOS, Linux (including Raspberry Pi) and Windows 10/11.
+
+What the columns mean:
+
+| Column | Meaning |
+|---|---|
+| PID | Process id, for `flockbar focus <pid>` (or `kill <pid>` if one is stuck) |
+| AGENT | Which tool. Only shown when more than one kind is running |
+| APP | Where it's running: Ghostty, iTerm, VS Code, tmux, ssh, Windows Terminal… |
+| TTY | The terminal tab. `-` means none (always `-` on Windows) |
+| STATUS | `busy` = working, `idle` = waiting for you, `?` = unknown |
+| CPU, MEM | Use by the session and everything it started, like builds and tests. 100% CPU is one full core |
+| UPTIME, VERSION, FOLDER, NAME | How long it's been open, its Claude Code version, its folder and its title |
+
+## Privacy
+
+Flockbar only reads. It never starts, stops or types into a session, and
+never reads Claude Code's key files or conversations. Nothing leaves your
+computer. The only network traffic is asking local model servers that are
+already running what they've loaded, at 127.0.0.1 (your own machine).
+[SECURITY.md](SECURITY.md) lists exactly what it touches and how to report a
+problem privately.
+
+## Troubleshooting
+
+- **`command not found: flockbar`**: add
+  `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` (or `~/.bashrc`) and
+  open a new terminal.
+- **Windows says "not recognized"**: open a new terminal window after
+  installing.
+- **Jumping brings the app forward but not the tab**: allow Flockbar in
+  System Settings › Privacy & Security › Automation.
+- **The menu bar icon is missing**: on a crowded menu bar, especially on a
+  notched MacBook, it can hide behind the notch. Quit a few other menu bar
+  apps.
+- **A session shows `?` and no name**: it's an older Claude Code that doesn't
+  write a status file. Restart it on a newer version.
+- **Something else**: run `flockbar doctor` and paste the output into a bug
+  report. It says what Flockbar can see and why, with a hint for each
+  problem. `flockbar doctor --redact` hides session names and folders.
+
+## Uninstall
+
+Run `flockbar uninstall`. It asks first, then removes the program (on Windows
+also its folder, PATH entry and Installed apps entry; on Linux also the tray
+app, its app-list entry, icon and autostart file). If you installed with
+Homebrew or cargo it tells you to use `brew uninstall flockbar` or
+`cargo uninstall flockbar` instead. Claude Code and your `~/.claude` folder
+are never touched.
+
+For the Mac app on its own, untick **Open at login**, choose **Quit**, and
+drag Flockbar from Applications to the Bin.
+
+## Contributing
+
+Help is welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), and see
+[How it works](docs/HOW-IT-WORKS.md) for a plain-English tour of the code.
+
+## For maintainers
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

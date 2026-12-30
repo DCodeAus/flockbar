@@ -1,0 +1,382 @@
+// On Windows, run as a normal windowed program, so no console window
+// appears when the tray app starts.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+//! flockbar-menu: the menu bar app (macOS) and system tray app (Windows
+//! and Linux).
+//!
+//! WHAT IT DOES
+//!   Puts a small terminal icon in the macOS menu bar. Next to it: how many
+//!   Claude Code sessions are busy, the Mac's CPU and GPU use (can be
+//!   turned off), and the battery when it's low (e.g.
+//!   "2 busy · CPU 23% · GPU 11% · 🪫6%"). Click it to see:
+//!     * one summary line ("3 sessions · 1 busy · 2 idle · CPU 23%");
+//!     * every AI coding session, with a dot for busy (●), idle (○) or
+//!       unknown (◌), its name and the app it's in;
+//!     * "Details": the Mac's CPU, GPU, memory, battery and heat; each
+//!       session's folder, CPU, memory and process number; and local model
+//!       servers (LM Studio, Ollama, llama.cpp) that are running, with the
+//!       models they've loaded and what they're using;
+//!     * "Settings": notifications, open at login, CPU and GPU in the menu
+//!       bar, and "Show details in the main menu" for the full view.
+//!   Click a session to jump straight to its window and tab. When the
+//!   sessions are in more than one project (git repository), they're
+//!   grouped under a greyed-out line naming each project.
+//!
+//! WHAT YOU NEED FIRST
+//!   macOS. Build the app with `sh scripts/build-macos-app.sh`, or download
+//!   the .dmg from the Releases page and drag it to Applications.
+//!   (Windows and Linux: see README "Install". On Linux the desktop must
+//!   show tray icons, which GNOME only does with the AppIndicator
+//!   extension, and the GTK 3 and libayatana-appindicator libraries must be
+//!   installed.)
+//!
+//! WHAT IT ASKS
+//!   The first time you jump to a session in iTerm, Terminal or Ghostty,
+//!   macOS asks whether flockbar may control that app. Say OK, or it
+//!   can only bring the app forward, not pick the tab.
+//!
+//! WHAT IT PRODUCES / WHAT NEXT
+//!   Just the menu. Quit it from the bottom of the menu. To remove it, drag
+//!   Flockbar.app from Applications to the Bin.
+//!
+//! HOW IT'S BUILT (for anyone changing it)
+//!   * The menu bar needs an "event loop": the app sits waiting for things
+//!     to happen (a click, a new list of sessions) and reacts to each one.
+//!     `tao` provides that loop; `tray-icon` provides the icon and menu.
+//!   * Finding sessions runs `ps`, which takes a moment. It runs on a
+//!     separate background thread every few seconds and posts the result to
+//!     the event loop, so the menu never freezes while it works.
+//!   * When only the numbers change, each line's text is updated in place;
+//!     the menu is only rebuilt when a session starts or ends (or a setting
+//!     changes). So it doesn't flicker or close while you're looking at it.
+//!   * What the menu says is worked out in src/menu_layout.rs, away from
+//!     the menu library, so it can be tested on any system.
+//!   * CPU use needs two readings to compare; the background thread keeps
+//!     one Sampler (see src/usage.rs) for the app's whole life.
+//!   * The finding and jumping code is shared with the command-line tool
+//!     (see src/lib.rs).
+//!
+//! THE FILES IN THIS FOLDER
+//!   main.rs      this file: starting up and the event loop
+//!   view.rs      building the menu, and updating its text in place
+//!   icon.rs      drawing the menu bar icon
+//!   login.rs     "Open at login" (Linux: an autostart file)
+//!   settings.rs  settings remembered between launches
+//!   notify.rs    "waiting for you" notifications
+
+mod icon;
+mod login;
+mod notify;
+mod settings;
+mod view;
+
+use flockbar::menu_layout::{self, LOW_BATTERY};
+use flockbar::models::ModelServer;
+use flockbar::usage::{self, Machine, Sampler};
+use flockbar::{focus, snapshot, waiting, Session};
+use std::time::Duration;
+use tao::event::{Event, StartCause};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tray_icon::menu::MenuEvent;
+use tray_icon::{TrayIcon, TrayIconBuilder};
+use view::{build_menu, title, Shown};
+
+/// How often to look for sessions and measure the machine again.
+const REFRESH: Duration = Duration::from_secs(3);
+
+/// Only notify about turns that kept a session busy at least this long;
+/// after a short one you're probably still watching it.
+const WAITING_MIN_BUSY_SECS: u64 = 20;
+
+/// Things that can happen while the app is running.
+enum AppEvent {
+    /// Someone clicked an item in the menu.
+    Menu(MenuEvent),
+    /// The background thread has fresh sessions, model servers and machine
+    /// readings.
+    Update(Vec<Session>, Vec<ModelServer>, Machine),
+    /// Someone clicked a "waiting for you" notification for this session.
+    NotificationClicked(u32),
+}
+
+fn main() {
+    // Only one copy at a time: with "Open at login" on, opening the app
+    // again would otherwise put a second icon in the menu bar / tray.
+    let _only_copy = match single_instance() {
+        Some(lock) => lock,
+        None => return, // another copy is already running
+    };
+
+    // Only macOS changes the loop before it runs (below).
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
+
+    // A menu bar app shouldn't have a Dock icon or a window of its own.
+    #[cfg(target_os = "macos")]
+    {
+        use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+        event_loop.set_activation_policy(ActivationPolicy::Accessory);
+    }
+
+    // Menu clicks arrive on another thread; pass each one to the event loop.
+    let proxy = event_loop.create_proxy();
+    MenuEvent::set_event_handler(Some(move |e| {
+        let _ = proxy.send_event(AppEvent::Menu(e));
+    }));
+
+    // The background thread that keeps everything up to date. Its Sampler
+    // lives as long as the app, so CPU figures cover the last few seconds.
+    // It stops on its own when the app quits (sending fails then).
+    let proxy = event_loop.create_proxy();
+    std::thread::spawn(move || {
+        let mut sampler = Sampler::new();
+        loop {
+            let snap = snapshot(None, &mut sampler);
+            if proxy
+                .send_event(AppEvent::Update(snap.sessions, snap.models, snap.machine))
+                .is_err()
+            {
+                break;
+            }
+            std::thread::sleep(REFRESH);
+        }
+    });
+
+    // Clicked notifications are reported to the event loop through this.
+    notify::set_proxy(event_loop.create_proxy());
+
+    // State the event loop keeps between events.
+    let mut settings = settings::load();
+    let mut watcher = waiting::Watcher::new(WAITING_MIN_BUSY_SECS);
+    // A clock that only goes forward (unlike the wall clock, which can jump
+    // when it's corrected), for timing how long sessions stay busy.
+    let started = std::time::Instant::now();
+    let mut notifier: Option<notify::Notifier> = None;
+    let mut tray: Option<TrayIcon> = None;
+    // The latest update, kept so a changed setting can redraw straight
+    // away instead of waiting for the next one.
+    let mut sessions: Vec<Session> = Vec::new();
+    let mut servers: Vec<ModelServer> = Vec::new();
+    let mut machine: Option<Machine> = None;
+    let mut shown: Option<Shown> = None;
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+
+        match event {
+            // The loop has started: now it's safe to create the icon.
+            Event::NewEvents(StartCause::Init) => {
+                if settings.notify_waiting {
+                    notifier = notify::Notifier::start();
+                }
+                let (menu, s) = build_menu(&[], &[], None, &settings, notifier.is_some());
+                let builder = TrayIconBuilder::new()
+                    .with_tooltip("Flockbar")
+                    .with_menu(Box::new(menu));
+                // macOS: a "template" icon, which macOS draws in black or
+                // white to match the menu bar in light and dark mode.
+                // Windows and Linux: a coloured icon (dusty rose), which
+                // shows up on both dark and light taskbars and panels.
+                #[cfg(target_os = "macos")]
+                let builder = builder.with_icon_templated(icon::icon([0, 0, 0, 255]));
+                #[cfg(not(target_os = "macos"))]
+                let builder = builder.with_icon(icon::icon([231, 161, 193, 255]));
+                tray = build_tray(builder);
+                shown = Some(s);
+            }
+
+            Event::UserEvent(AppEvent::Update(found, found_servers, m)) => {
+                // Tell you about sessions that just finished a long turn.
+                let now = started.elapsed().as_secs();
+                for s in watcher.update(&found, now) {
+                    if let (true, Some(n)) = (settings.notify_waiting, &notifier) {
+                        n.send(&s);
+                    }
+                }
+                if let Some(t) = &tray {
+                    view::update(
+                        t,
+                        &mut shown,
+                        &found,
+                        &found_servers,
+                        &m,
+                        &settings,
+                        notifier.is_some(),
+                    );
+                    t.set_title(Some(title(&found, &m, &settings)));
+                    // Hovering shows the details. On Windows, where nothing
+                    // can be shown next to a tray icon, this is also where
+                    // the "2 busy · CPU 23%" readout appears (always with
+                    // CPU, whatever the menu bar setting). Linux gets the
+                    // same, though most Linux panels (AppIndicator) don't
+                    // show tooltips at all; there the readout is the label
+                    // set above, on panels that show labels.
+                    let tip = if cfg!(target_os = "macos") {
+                        usage::summary(&m)
+                    } else {
+                        let busy = menu_layout::busy_count(&found);
+                        format!("Flockbar · {}", usage::status_line(busy, &m, LOW_BATTERY))
+                    };
+                    // Cleaned like every other line (see text.rs): the
+                    // heat and memory readings come from system tools.
+                    let tip = flockbar::text::safe_text(&tip).into_owned();
+                    let _ = t.set_tooltip(Some(tip));
+                }
+                sessions = found;
+                servers = found_servers;
+                machine = Some(m);
+            }
+
+            Event::UserEvent(AppEvent::Menu(e)) => match e.id.0.as_str() {
+                "quit" => *control_flow = ControlFlow::Exit,
+                "refresh" => shown = None, // rebuilt on the next update
+                "notify" => {
+                    settings.notify_waiting = !settings.notify_waiting;
+                    settings::save(&settings);
+                    if settings.notify_waiting && notifier.is_none() {
+                        notifier = notify::Notifier::start();
+                    }
+                    if let Some(s) = &shown {
+                        s.notify.set_checked(settings.notify_waiting);
+                    }
+                    // Rebuild so the item shows whether it actually works.
+                    shown = None;
+                }
+                "cpu_gpu" => {
+                    settings.show_cpu_gpu = !settings.show_cpu_gpu;
+                    settings::save(&settings);
+                    if let Some(s) = &shown {
+                        if let Some(item) = &s.cpu_gpu {
+                            item.set_checked(settings.show_cpu_gpu);
+                        }
+                    }
+                    // Change the menu bar text now.
+                    if let (Some(t), Some(m)) = (&tray, &machine) {
+                        t.set_title(Some(title(&sessions, m, &settings)));
+                    }
+                }
+                "details" => {
+                    settings.show_details = !settings.show_details;
+                    settings::save(&settings);
+                    if let Some(s) = &shown {
+                        s.details.set_checked(settings.show_details);
+                    }
+                    // The menu's layout changes: rebuild it now.
+                    shown = None;
+                    if let (Some(t), Some(m)) = (&tray, &machine) {
+                        view::update(
+                            t,
+                            &mut shown,
+                            &sessions,
+                            &servers,
+                            m,
+                            &settings,
+                            notifier.is_some(),
+                        );
+                    }
+                }
+                "login" => {
+                    // Flip the setting, then show what actually happened
+                    // (macOS may need it approving in System Settings).
+                    let want = !login::is_on();
+                    let _ = login::set(want);
+                    if let Some(s) = &shown {
+                        s.login.set_checked(login::is_on());
+                        s.login.set_text(login::menu_text());
+                    }
+                }
+                id => {
+                    // Session items have ids like "session:22572".
+                    if let Some(pid) = id
+                        .strip_prefix("session:")
+                        .and_then(|p| p.parse::<u32>().ok())
+                    {
+                        if let Some(s) = sessions
+                            .iter()
+                            .find(|s| s.pid == pid && s.host.container.is_none())
+                            .cloned()
+                        {
+                            // Jumping can take a moment (it talks to the
+                            // other app), so do it off the event loop.
+                            std::thread::spawn(move || {
+                                let _ = focus::focus(&s);
+                            });
+                        }
+                    }
+                }
+            },
+
+            // A "waiting for you" notification was clicked: jump to it.
+            Event::UserEvent(AppEvent::NotificationClicked(pid)) => {
+                if let Some(s) = sessions.iter().find(|s| s.pid == pid).cloned() {
+                    std::thread::spawn(move || {
+                        let _ = focus::focus(&s);
+                    });
+                }
+            }
+
+            _ => {}
+        }
+    });
+}
+
+/// Create the icon in the menu bar / tray. None if it couldn't be created.
+///
+/// On Linux the tray library loads libayatana-appindicator (or the older
+/// libappindicator) when the first icon is made, and stops the program
+/// with a confusing message if neither is installed. That's caught here
+/// and replaced with one that says what to install.
+fn build_tray(builder: TrayIconBuilder) -> Option<TrayIcon> {
+    if cfg!(any(target_os = "macos", windows)) {
+        return builder.build().ok();
+    }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| builder.build())) {
+        Ok(tray) => tray.ok(),
+        Err(_) => {
+            eprintln!(
+                "Flockbar: couldn't create the tray icon. It needs the AppIndicator \
+                 library: on Debian or Ubuntu, `sudo apt install libayatana-appindicator3-1`; \
+                 on Fedora, `sudo dnf install libayatana-appindicator-gtk3`."
+            );
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Hold a lock file so only one copy of the app runs. Returns the open,
+/// locked file (keep it for the app's lifetime), or None if another copy
+/// already holds the lock. The lock is released automatically when the app
+/// exits, even if it crashes. If the lock can't be set up at all, the app
+/// runs anyway rather than refusing to start.
+fn single_instance() -> Option<Option<std::fs::File>> {
+    #[cfg(target_os = "macos")]
+    let dir = std::env::var_os("HOME")
+        .map(|h| std::path::PathBuf::from(h).join("Library/Application Support/Flockbar"));
+    #[cfg(windows)]
+    let dir =
+        std::env::var_os("LOCALAPPDATA").map(|a| std::path::PathBuf::from(a).join("Flockbar"));
+    // Linux: next to the settings, in $XDG_CONFIG_HOME/flockbar or
+    // ~/.config/flockbar.
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let dir = flockbar::desktop_entry::config_home(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    )
+    .map(|c| c.join("flockbar"));
+    let Some(dir) = dir else { return Some(None) };
+    let _ = std::fs::create_dir_all(&dir);
+    let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("running.lock"))
+    else {
+        return Some(None);
+    };
+    match file.try_lock() {
+        Ok(()) => Some(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => None,
+        Err(_) => Some(None),
+    }
+}

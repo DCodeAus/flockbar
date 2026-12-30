@@ -1,0 +1,487 @@
+//! Reading the process list: which programs are running, who started them,
+//! and which of them are Claude Code.
+//!
+//! macOS and Linux: we run the built-in `ps` command.
+//! Windows: there is no `ps`, so we ask Windows directly through the
+//! `sysinfo` library.
+
+use std::collections::HashMap;
+use std::process::Command;
+
+/// One running process, as the operating system reports it.
+#[derive(Clone, Debug)]
+pub struct Proc {
+    pub pid: u32,
+    /// The process that started this one (its "parent").
+    pub ppid: u32,
+    /// Terminal the process is attached to, e.g. "ttys004" or "pts/2".
+    /// None when it has no terminal (the desktop app, background jobs, and
+    /// always on Windows, which has no equivalent).
+    pub tty: Option<String>,
+    /// Seconds the process has been running.
+    pub elapsed: u64,
+    /// Short program name, e.g. "claude", "zsh", "ghostty". On Windows the
+    /// ".exe" is dropped, so claude.exe is "claude" here too.
+    pub name: String,
+    /// Full program path where known, e.g.
+    /// "/Applications/Ghostty.app/Contents/MacOS/ghostty". Used to name the
+    /// app a session lives in.
+    pub exe: String,
+    /// The whole command line, used to spot Claude started through `node`.
+    pub args: String,
+}
+
+/// Run `ps` and return every process on the machine.
+///
+/// We use `ps` (on every Mac and Linux box) rather than a library because it
+/// sees every app's processes and also gives us the terminal (tty).
+#[cfg(unix)]
+pub fn read_process_table() -> Vec<Proc> {
+    // First call: the short columns, with the program last because its path
+    // can contain spaces ("Visual Studio Code.app"). `-A` = all processes,
+    // `-ww` = don't cut long lines short.
+    let main = run("ps", &["-A", "-ww", "-o", "pid=,ppid=,tty=,etime=,comm="]);
+    // Second call: full command lines, to recognise npm installs of Claude
+    // that run as `node .../@anthropic-ai/claude-code/cli.js`.
+    let full = run("ps", &["-A", "-ww", "-o", "pid=,args="]);
+    let args: HashMap<u32, String> = full
+        .lines()
+        .filter_map(|l| {
+            let (pid, rest) = l.trim_start().split_once(char::is_whitespace)?;
+            Some((pid.parse().ok()?, rest.trim().to_string()))
+        })
+        .collect();
+
+    main.lines()
+        .filter_map(|line| parse_ps_line(line, &args))
+        .collect()
+}
+
+/// Return every process on a Windows machine.
+#[cfg(windows)]
+pub fn read_process_table() -> Vec<Proc> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    // Ask for each process's program path and command line. (Not its
+    // folder: reading that for every process is slow, so cwd_of asks for it
+    // only for the Claude sessions.)
+    // Since sysinfo 0.40, setting up can fail; with nothing to read, list
+    // no processes rather than crash.
+    let Ok(mut sys) = System::new() else {
+        return Vec::new();
+    };
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_exe(UpdateKind::Always)
+            .with_cmd(UpdateKind::Always),
+    );
+    sys.processes()
+        .values()
+        .map(|p| {
+            let exe = p
+                .exe()
+                .map(|e| e.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Proc {
+                pid: p.pid().as_u32(),
+                ppid: p.parent().map(|pp| pp.as_u32()).unwrap_or(0),
+                tty: None,
+                elapsed: p.run_time(),
+                name: strip_exe(&p.name().to_string_lossy()),
+                exe,
+                args: p
+                    .cmd()
+                    .iter()
+                    .map(|a| a.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            }
+        })
+        .collect()
+}
+
+/// "claude.exe" -> "claude", "WindowsTerminal.exe" -> "WindowsTerminal".
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn strip_exe(name: &str) -> String {
+    let n = name.len();
+    if n > 4 && name.is_char_boundary(n - 4) && name[n - 4..].eq_ignore_ascii_case(".exe") {
+        name[..n - 4].to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn parse_ps_line(line: &str, args: &HashMap<u32, String>) -> Option<Proc> {
+    let mut it = line.split_whitespace();
+    let pid: u32 = it.next()?.parse().ok()?;
+    let ppid: u32 = it.next()?.parse().ok()?;
+    let tty = match it.next()? {
+        "??" | "?" | "-" => None,
+        t => Some(t.to_string()),
+    };
+    let elapsed = parse_etime(it.next()?)?;
+    let comm = it.collect::<Vec<_>>().join(" ");
+    let name = comm.rsplit('/').next().unwrap_or(&comm).to_string();
+    Some(Proc {
+        pid,
+        ppid,
+        tty,
+        elapsed,
+        exe: full_exe(pid, &comm),
+        name,
+        args: args.get(&pid).cloned().unwrap_or_default(),
+    })
+}
+
+/// The program's full path. macOS `ps` already gives it; Linux `ps` only
+/// gives a short name, so there we read the /proc/<pid>/exe link instead.
+#[cfg_attr(windows, allow(dead_code))]
+fn full_exe(_pid: u32, comm: &str) -> String {
+    #[cfg(target_os = "linux")]
+    if let Ok(p) = std::fs::read_link(format!("/proc/{_pid}/exe")) {
+        return p.to_string_lossy().into_owned();
+    }
+    comm.to_string()
+}
+
+/// A process's current folder, used when Claude's own status file doesn't
+/// say. Linux has it in /proc; on macOS we ask `lsof`; on Windows we ask
+/// Windows for just this one process.
+pub fn cwd_of(pid: u32) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+        let pid = Pid::from_u32(pid);
+        let mut sys = System::new().ok()?;
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always),
+        );
+        sys.process(pid)
+            .and_then(|p| p.cwd())
+            .map(|c| c.to_string_lossy().into_owned())
+            .filter(|c| !c.is_empty())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/{pid}/cwd"))
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        // `lsof -Fn` prints the folder on a line starting with "n".
+        let out = run("lsof", &["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"]);
+        out.lines()
+            .find_map(|l| l.strip_prefix('n').map(str::to_string))
+    }
+}
+
+/// Turn ps's elapsed time ("[[dd-]hh:]mm:ss") into seconds.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn parse_etime(s: &str) -> Option<u64> {
+    let (days, rest) = match s.split_once('-') {
+        Some((d, r)) => (d.parse::<u64>().ok()?, r),
+        None => (0, s),
+    };
+    let parts: Vec<u64> = rest
+        .split(':')
+        .map(|x| x.parse().ok())
+        .collect::<Option<_>>()?;
+    let (h, m, sec) = match parts.as_slice() {
+        [m, s] => (0, *m, *s),
+        [h, m, s] => (*h, *m, *s),
+        _ => return None,
+    };
+    // Checked arithmetic: absurdly big numbers give None instead of
+    // overflowing (which would crash a debug build).
+    days.checked_mul(86400)?
+        .checked_add(h.checked_mul(3600)?)?
+        .checked_add(m.checked_mul(60)?)?
+        .checked_add(sec)
+}
+
+/// The full path of a system tool, e.g. "ps" -> "/bin/ps".
+///
+/// Running tools by bare name would use the first match on PATH, so a
+/// same-named program planted earlier on PATH could run instead (and feed
+/// us false information). Built-in tools are always taken from the system
+/// folders. Tools that aren't built in (tmux) are also looked for where
+/// Homebrew puts them, because apps opened from Finder get a minimal PATH
+/// without those folders. Only if none exists is the bare name used.
+pub fn system_tool(name: &str) -> String {
+    #[cfg(unix)]
+    {
+        const DIRS: &[&str] = &[
+            "/bin",
+            "/usr/bin",
+            "/usr/sbin",
+            "/sbin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/home/linuxbrew/.linuxbrew/bin",
+        ];
+        for dir in DIRS {
+            let path = format!("{dir}/{name}");
+            if std::path::Path::new(&path).is_file() {
+                return path;
+            }
+        }
+    }
+    #[cfg(windows)]
+    if name.eq_ignore_ascii_case("powershell.exe") {
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            return format!(
+                "{}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+                root.to_string_lossy()
+            );
+        }
+    }
+    // Windows' own registry tool, used by `flockbar doctor` to check the
+    // tray app's "start at sign-in" entry.
+    #[cfg(windows)]
+    if name.eq_ignore_ascii_case("reg.exe") {
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            return format!("{}\\System32\\reg.exe", root.to_string_lossy());
+        }
+    }
+    name.to_string()
+}
+
+/// Run a system tool and return what it printed, or "" if it isn't
+/// installed. Arguments are passed directly (no shell), so nothing in them
+/// can be interpreted as extra commands.
+pub fn run(cmd: &str, args: &[&str]) -> String {
+    Command::new(system_tool(cmd))
+        .args(args)
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+/// PowerShell's -EncodedCommand format: the script as UTF-16 (little
+/// endian), then Base64. Passing a script this way avoids Windows'
+/// command-line quoting rules, which can mangle quotes inside it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn encode_powershell(script: &str) -> String {
+    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = match chunk.len() {
+            3 => (chunk[0] as u32) << 16 | (chunk[1] as u32) << 8 | chunk[2] as u32,
+            2 => (chunk[0] as u32) << 16 | (chunk[1] as u32) << 8,
+            _ => (chunk[0] as u32) << 16,
+        };
+        let sextets = [(n >> 18) & 63, (n >> 12) & 63, (n >> 6) & 63, n & 63];
+        for (i, s) in sextets.iter().enumerate() {
+            if i <= chunk.len() {
+                out.push(B64[*s as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+pub fn fake(pid: u32, ppid: u32, exe: &str, args: &str) -> Proc {
+    Proc {
+        pid,
+        ppid,
+        tty: None,
+        elapsed: 0,
+        name: exe.rsplit(['/', '\\']).next().unwrap().to_string(),
+        exe: exe.into(),
+        args: args.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn etime_formats() {
+        assert_eq!(parse_etime("01:07"), Some(67));
+        assert_eq!(parse_etime("02:04:59"), Some(2 * 3600 + 4 * 60 + 59));
+        assert_eq!(
+            parse_etime("35-19:27:53"),
+            Some(35 * 86400 + 19 * 3600 + 27 * 60 + 53)
+        );
+        assert_eq!(parse_etime("junk"), None);
+        assert_eq!(parse_etime("1:2:3:4"), None);
+        // Too big to be a real run time: None, not an overflow crash.
+        assert_eq!(parse_etime("18446744073709551615-00:00:00"), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn system_tools_use_full_paths() {
+        let ps = system_tool("ps");
+        assert!(ps.starts_with('/') && ps.ends_with("/ps"), "got {ps}");
+        assert_eq!(system_tool("no-such-tool-here"), "no-such-tool-here");
+    }
+
+    #[test]
+    fn powershell_encoding() {
+        // From PowerShell's documentation: "dir" encodes to "ZABpAHIA".
+        assert_eq!(encode_powershell("dir"), "ZABpAHIA");
+        // Padding cases, checked against `base64` of the UTF-16LE bytes.
+        assert_eq!(encode_powershell("a"), "YQA=");
+        assert_eq!(encode_powershell("ab"), "YQBiAA==");
+        assert_eq!(encode_powershell("'\"'"), "JwAiACcA");
+    }
+
+    #[test]
+    fn windows_names() {
+        assert_eq!(strip_exe("claude.exe"), "claude");
+        assert_eq!(strip_exe("WindowsTerminal.EXE"), "WindowsTerminal");
+        assert_eq!(strip_exe("zsh"), "zsh");
+        assert_eq!(strip_exe(".exe"), ".exe");
+    }
+
+    #[test]
+    fn ps_lines() {
+        let args = HashMap::new();
+        let p = parse_ps_line(
+            "  2389     1 ??       01-01:17:31 /Applications/Visual Studio Code.app/Contents/MacOS/Electron",
+            &args,
+        )
+        .unwrap();
+        assert_eq!(p.pid, 2389);
+        assert_eq!(p.tty, None);
+        assert_eq!(p.name, "Electron");
+        assert!(p.exe.contains("Visual Studio Code.app"));
+
+        let p = parse_ps_line("22572 22280 ttys000 01:07 claude", &args).unwrap();
+        assert_eq!(p.tty.as_deref(), Some("ttys000"));
+        assert_eq!(p.elapsed, 67);
+        assert!(parse_ps_line("garbage", &args).is_none());
+    }
+}
+
+/// Property tests: instead of a few hand-picked examples, proptest makes
+/// up hundreds of inputs (random text, and random but well-formed `ps`
+/// lines) and checks rules that must hold for all of them. The main rule:
+/// odd output from `ps` must never crash flockbar.
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// One command-line word: no spaces.
+    const WORD: &str = "[A-Za-z0-9._/-]{1,12}";
+
+    /// Turn seconds back into ps's "[[dd-]hh:]mm:ss".
+    fn etime(secs: u64) -> String {
+        let (d, h, m, s) = (
+            secs / 86400,
+            secs % 86400 / 3600,
+            secs % 3600 / 60,
+            secs % 60,
+        );
+        match (d, h) {
+            (0, 0) => format!("{m:02}:{s:02}"),
+            (0, _) => format!("{h:02}:{m:02}:{s:02}"),
+            _ => format!("{d}-{h:02}:{m:02}:{s:02}"),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn etime_never_panics(s in any::<String>()) {
+            let _ = parse_etime(&s);
+        }
+
+        /// Numbers far too big for a real run time give None, not a crash
+        /// from arithmetic overflow.
+        #[test]
+        fn etime_survives_huge_numbers(d: u64, h: u64, m: u64, s: u64) {
+            let _ = parse_etime(&format!("{d}-{h}:{m}:{s}"));
+            let _ = parse_etime(&format!("{h}:{m}:{s}"));
+            let _ = parse_etime(&format!("{m}:{s}"));
+        }
+
+        #[test]
+        fn etime_round_trips(secs in 0u64..100 * 365 * 86400) {
+            prop_assert_eq!(parse_etime(&etime(secs)), Some(secs));
+        }
+
+        #[test]
+        fn ps_line_never_panics(line in any::<String>()) {
+            let _ = parse_ps_line(&line, &HashMap::new());
+        }
+
+        /// A well-formed line comes back with the same pid, parent, tab,
+        /// run time, program name and command line.
+        #[test]
+        fn ps_line_round_trips(
+            pid in 1u32..,
+            ppid: u32,
+            tty in prop_oneof![Just("??".to_string()), "ttys[0-9]{3}", "pts/[0-9]{1,2}"],
+            secs in 0u64..10 * 365 * 86400,
+            words in prop::collection::vec(WORD, 1..4),
+            pad in " {0,6}",
+        ) {
+            let comm = words.join(" ");
+            let line = format!("{pad}{pid} {pad}{ppid} {tty} {} {comm}", etime(secs));
+            let args = HashMap::from([(pid, "the command line".to_string())]);
+            let p = parse_ps_line(&line, &args).expect("a well-formed line parses");
+            prop_assert_eq!(p.pid, pid);
+            prop_assert_eq!(p.ppid, ppid);
+            prop_assert_eq!(p.tty, (tty != "??").then_some(tty));
+            prop_assert_eq!(p.elapsed, secs);
+            prop_assert_eq!(p.name.as_str(), comm.rsplit('/').next().unwrap());
+            prop_assert_eq!(p.args.as_str(), "the command line");
+        }
+
+        /// Only a real ".exe" ending is taken off, and never more than that.
+        #[test]
+        fn strip_exe_only_removes_the_ending(name in any::<String>()) {
+            let out = strip_exe(&name);
+            prop_assert!(name.starts_with(&out));
+            let removed = name.len() - out.len();
+            prop_assert!(removed == 0 || (removed == 4 && name.to_ascii_lowercase().ends_with(".exe")));
+        }
+
+        /// What encode_powershell produces decodes back to the same script
+        /// (checked with a small decoder written just for this test).
+        #[test]
+        fn powershell_encoding_round_trips(script in any::<String>()) {
+            let enc = encode_powershell(&script);
+            prop_assert_eq!(enc.len() % 4, 0);
+            prop_assert_eq!(decode_powershell(&enc), script);
+        }
+    }
+
+    /// Base64, then UTF-16 (little endian), back to text.
+    fn decode_powershell(enc: &str) -> String {
+        const B64: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut bits = 0u32;
+        let mut n = 0;
+        let mut bytes = Vec::new();
+        for c in enc.chars().filter(|c| *c != '=') {
+            bits = bits << 6 | B64.find(c).expect("base64 letter") as u32;
+            n += 6;
+            if n >= 8 {
+                n -= 8;
+                bytes.push((bits >> n) as u8);
+            }
+        }
+        let units: Vec<u16> = bytes
+            .chunks(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        String::from_utf16(&units).expect("valid UTF-16")
+    }
+}

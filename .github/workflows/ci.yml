@@ -1,0 +1,207 @@
+# Runs on every push to main and every pull request, on Linux (Intel and
+# ARM), macOS and Windows. A pull request that only changes documentation
+# (Markdown, docs/, site/, LICENSE, the issue and pull request templates)
+# skips it; a newer push to the same pull request cancels the older run.
+# Pushes to main always run in full.
+#  1. formatting and lint checks (cargo fmt, clippy)
+#  2. the tests: unit and property tests (next to the code in src/) and
+#     integration tests (tests/, which run the real program against
+#     stand-in sessions)
+#  3. an end-to-end smoke test: start a fake "claude" process and check the
+#     tool finds it and reads its status file (smoke-test.sh, or its
+#     PowerShell twin smoke-test.ps1 on Windows)
+#  4. lint the install/test scripts (ShellCheck, PSScriptAnalyzer) and the
+#     workflow files (actionlint); check every library for known
+#     vulnerabilities (cargo audit)
+#  5. on pushes to main only: build the extra targets the release uses
+#     (static Linux, Intel Mac, ARM Windows), so a release can't fail
+#     after it starts
+#  6. on macOS, lint and test the menu bar app; on pushes to main only,
+#     also build it as a universal .app and .dmg, and keep the .dmg as a
+#     downloadable artifact of the run. On Windows and Linux (Intel),
+#     lint, test and build the tray app
+#  7. measure test coverage (how much of the code the tests run) on Linux
+#     and print a summary table; for information only, it never fails the
+#     build
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    # Changes that can't affect the build or tests don't need a run.
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'site/**'
+      - 'LICENSE'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/pull_request_template.md'
+
+permissions:
+  contents: read
+
+# One run per branch or pull request: a newer push cancels the older run,
+# so minutes aren't spent checking a commit that's already been replaced.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+
+      - name: Formatting
+        run: cargo fmt --check
+
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tests (unit, property and integration)
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --locked --release
+
+      - name: Smoke test
+        if: runner.os != 'Windows'
+        run: sh scripts/smoke-test.sh target/release/flockbar
+
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/smoke-test.ps1 target/release/flockbar.exe
+
+      - name: ShellCheck
+        if: matrix.os == 'ubuntu-latest'
+        run: shellcheck install.sh scripts/*.sh
+
+      # Every library the program uses, checked against the RustSec
+      # database of known vulnerabilities. Fails on any vulnerability.
+      - name: Known vulnerabilities (cargo audit)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cargo install --locked cargo-audit --version 0.23.0
+          cargo audit
+
+      - name: Workflow files (actionlint)
+        if: matrix.os == 'ubuntu-latest'
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -no-color
+
+      - name: PSScriptAnalyzer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          # Write-Host is deliberate: the installer talks to a person.
+          $found = 'install.ps1', 'scripts/smoke-test.ps1' | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -ExcludeRule PSAvoidUsingWriteHost }
+          $found | Format-Table -AutoSize
+          if ($found) { exit 1 }
+
+      # The release-only builds below (static Linux, Intel Mac, universal
+      # .dmg, ARM Windows) run on pushes to main, not on pull requests: the
+      # tests above already cover the code, and these take the most time.
+      - name: Static Linux build
+        if: runner.os == 'Linux' && github.event_name != 'pull_request'
+        run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          t="$(uname -m)-unknown-linux-musl"
+          rustup target add "$t"
+          cargo build --locked --release --target "$t"
+
+      # The Linux tray app needs the desktop's GTK 3 and AppIndicator
+      # development files to build. (libxdo isn't used by today's build; it's
+      # installed so turning on the menu library's keyboard support, which
+      # needs it, can't break the build.)
+      - name: Linux tray app (lint + tests + build)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev
+          cargo clippy --locked --all-targets --features menubar -- -D warnings
+          cargo test --locked --features menubar
+          cargo build --locked --release --features menubar --bin flockbar-menu
+
+      - name: Intel Mac build
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
+
+      - name: Menu bar app (lint + tests)
+        if: runner.os == 'macOS'
+        run: |
+          cargo clippy --locked --all-targets --features menubar -- -D warnings
+          cargo test --locked --features menubar
+
+      - name: Menu bar app (universal .dmg)
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          sh scripts/build-macos-app.sh --universal
+          lipo -archs dist/Flockbar.app/Contents/MacOS/flockbar-menu
+
+      - name: Keep the .dmg
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flockbar-macos-dmg
+          path: dist/*.dmg
+          if-no-files-found: error
+
+      - name: Windows tray app (lint + tests + build)
+        if: runner.os == 'Windows'
+        run: |
+          cargo clippy --locked --all-targets --features menubar -- -D warnings
+          cargo test --locked --features menubar
+          cargo build --locked --release --features menubar --bin flockbar-menu
+
+      - name: ARM Windows build
+        if: runner.os == 'Windows' && github.event_name != 'pull_request'
+        run: |
+          rustup target add aarch64-pc-windows-msvc
+          cargo build --locked --release --target aarch64-pc-windows-msvc
+          cargo build --locked --release --target aarch64-pc-windows-msvc --features menubar --bin flockbar-menu
+
+  # Test coverage: which lines of the program the tests actually run.
+  # cargo-llvm-cov runs the whole test suite with the compiler's coverage
+  # instrumentation switched on, then prints a table per file. It's shown
+  # in the run's summary page too. There's no minimum yet, so a drop never
+  # fails the build; it's there so a change that adds untested code is
+  # easy to spot. Even if this job breaks (say the install fails), the run
+  # still counts as passed, so it can't hold up a release; the test job
+  # above is what checks the tests pass.
+  coverage:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (with the LLVM coverage tools)
+        run: |
+          rustup toolchain install stable --profile minimal --component llvm-tools-preview
+          rustup default stable
+
+      - name: Install cargo-llvm-cov
+        run: cargo install --locked cargo-llvm-cov --version 0.9.4
+
+      - name: Coverage summary
+        shell: bash # stops on any failure, even part way along a pipe
+        run: |
+          cargo llvm-cov --locked --no-report
+          cargo llvm-cov report --summary-only | tee coverage.txt
+          { echo '### Test coverage'; echo '~~~'; cat coverage.txt; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"

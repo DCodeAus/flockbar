@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flockbar: keep track of your AI coding agents</title>
+  <meta name="description" content="Flockbar shows every AI coding agent running on your computer, which ones are busy or waiting on you, and how hard your machine is working. Free, open source, and nothing leaves your computer.">
+  <meta name="color-scheme" content="dark light">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="apple-touch-icon" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-row">
+      <a class="brand" href="#top" aria-label="Flockbar home">
+        <img src="favicon.png" alt="" width="28" height="28">
+        <span>Flockbar</span>
+      </a>
+      <nav aria-label="Sections">
+        <ul>
+          <li><a href="#features">What it does</a></li>
+          <li><a href="#install">Install</a></li>
+          <li><a href="#privacy">Privacy</a></li>
+          <li><a href="https://github.com/DCodeAus/flockbar">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <div class="wrap hero-grid">
+        <div class="hero-text">
+          <h1 id="hero-title">Flockbar</h1>
+          <p class="pitch">Keep track of every AI coding agent on your computer, and know the moment one is waiting on you.</p>
+          <p class="lede">Flockbar shows which agents are busy, which are waiting, and how hard your machine is working. It lives in the Mac menu bar, the Windows tray, or your terminal. It's free and open source.</p>
+          <div class="actions">
+            <a class="button primary" href="https://github.com/DCodeAus/flockbar/releases/latest">Download for Mac</a>
+            <ul class="secondary-links" aria-label="Other ways to get Flockbar">
+              <li><a href="#install-windows">Windows</a></li>
+              <li><a href="#install-homebrew">Homebrew</a></li>
+              <li><a href="https://github.com/DCodeAus/flockbar">GitHub</a></li>
+            </ul>
+          </div>
+        </div>
+        <img class="hero-icon" src="icon.png" alt="Flockbar icon: a rose terminal prompt with an orange busy light on a dark plum tile" width="256" height="256">
+      </div>
+    </section>
+
+    <!-- Screenshots -->
+    <section class="preview" aria-labelledby="preview-title">
+      <div class="wrap">
+        <h2 id="preview-title" class="visually-hidden">What it looks like</h2>
+        <figure class="shot">
+          <img src="menu.jpg" width="1400" height="775"
+               alt="The Flockbar menu open in the Mac menu bar, listing sessions grouped by project, with the Details submenu showing each session's folder">
+          <figcaption>The Mac menu bar app. The readout shows busy sessions, CPU and GPU. Click it to see every session and jump to one.</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="notification.png" width="700" height="128" style="max-width:350px"
+               alt="A Mac notification: Add login page is waiting for you">
+          <figcaption>A notification when an agent has finished and is waiting for you.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <h2 id="features-title">What it does</h2>
+        <ul class="tiles">
+          <li class="tile">
+            <h3>See every agent</h3>
+            <p>Claude Code, Codex, Gemini, Copilot and more, in one list, with the folder, app, CPU and memory for each. Agents in Docker containers show up too.</p>
+          </li>
+          <li class="tile">
+            <h3>Know who's waiting on you</h3>
+            <p>See at a glance which Claude Code sessions are busy and which are idle. When one finishes a turn that took 20 seconds or more, you get a notification.</p>
+          </li>
+          <li class="tile">
+            <h3>Jump to any session</h3>
+            <p>Click a session to go straight to it. Flockbar finds the exact tab in iTerm, Terminal, Ghostty and tmux, and brings other apps forward.</p>
+          </li>
+          <li class="tile">
+            <h3>Watch your machine</h3>
+            <p>CPU, GPU, memory, battery and heat on a Mac. A high GPU figure with low CPU usually means a local model is answering.</p>
+          </li>
+          <li class="tile">
+            <h3>Local models too</h3>
+            <p>If LM Studio, Ollama or llama.cpp is running, you'll see which models it has loaded and how big they are.</p>
+          </li>
+          <li class="tile">
+            <h3>Works in any terminal</h3>
+            <p>Ghostty, iTerm, VS Code, tmux, ssh, Windows Terminal: wherever your agents run. There's a command-line version for scripts and Linux.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Install -->
+    <section id="install" aria-labelledby="install-title">
+      <div class="wrap narrow">
+        <h2 id="install-title">Install</h2>
+        <p>Flockbar runs on macOS, Linux (including Raspberry Pi) and Windows 10/11. Pick whichever suits you.</p>
+
+        <article class="install" id="install-mac">
+          <h3>Mac app</h3>
+          <p>Download <code>flockbar-&lt;version&gt;.dmg</code> from the <a href="https://github.com/DCodeAus/flockbar/releases/latest">latest release</a>, open it and drag Flockbar into Applications.</p>
+          <p class="note"><strong>The first time only:</strong> the app isn't notarised by Apple yet, so macOS may say it can't check it. Go to System Settings › Privacy &amp; Security, scroll down and click <strong>Open Anyway</strong>. When it asks about notifications, click <strong>Allow</strong> so it can tell you when an agent is waiting.</p>
+        </article>
+
+        <article class="install" id="install-homebrew">
+          <h3>Homebrew <span class="badge">Coming soon</span></h3>
+          <p>Once the project is public, this installs the app and the <code>flockbar</code> command, and <code>brew upgrade</code> keeps them current.</p>
+          <div class="code"><pre tabindex="0"><code>brew install --cask dcodeaus/tap/flockbar</code></pre></div>
+        </article>
+
+        <article class="install" id="install-windows">
+          <h3>Windows</h3>
+          <p>Paste this into PowerShell. It installs the tray app and the <code>flockbar</code> command, adds Flockbar to the Start menu and starts it.</p>
+          <div class="code"><pre tabindex="0"><code>irm https://raw.githubusercontent.com/DCodeAus/flockbar/main/install.ps1 | iex</code></pre></div>
+        </article>
+
+        <article class="install" id="install-cli">
+          <h3>macOS or Linux command line</h3>
+          <p>Paste this into Terminal.</p>
+          <div class="code"><pre tabindex="0"><code>curl -fsSL https://raw.githubusercontent.com/DCodeAus/flockbar/main/install.sh | sh</code></pre></div>
+        </article>
+
+        <p class="small">The one-liners download the right build, check it and install it for your user only. No admin rights needed. You can read <a href="https://github.com/DCodeAus/flockbar/blob/main/install.sh">install.sh</a> and <a href="https://github.com/DCodeAus/flockbar/blob/main/install.ps1">install.ps1</a> first. Other downloads and building from source are covered in the <a href="https://github.com/DCodeAus/flockbar#install">README</a>.</p>
+      </div>
+    </section>
+
+    <!-- Privacy -->
+    <section id="privacy" class="privacy" aria-labelledby="privacy-title">
+      <div class="wrap narrow">
+        <h2 id="privacy-title">Private by design</h2>
+        <ul class="checks">
+          <li><strong>It only reads.</strong> It never starts, stops or types into a session.</li>
+          <li><strong>Nothing leaves your computer.</strong> The only network traffic is asking local model servers that are already running what they've loaded, at 127.0.0.1 (your own machine).</li>
+          <li><strong>Your conversations stay yours.</strong> It never reads conversation history, keys or credentials.</li>
+          <li><strong>No admin rights, no background services.</strong> It installs nothing beyond itself.</li>
+          <li><strong>This page doesn't track you either.</strong> No analytics, cookies, trackers or outside fonts.</li>
+        </ul>
+        <p><a href="https://github.com/DCodeAus/flockbar/blob/main/SECURITY.md">SECURITY.md</a> lists exactly what Flockbar touches and how to report a problem privately.</p>
+      </div>
+    </section>
+
+    <!-- Supported tools -->
+    <section id="supported" aria-labelledby="supported-title">
+      <div class="wrap narrow">
+        <h2 id="supported-title">What it finds</h2>
+        <h3>AI coding tools</h3>
+        <ul class="chips">
+          <li>Claude Code</li>
+          <li>Codex CLI</li>
+          <li>Gemini CLI</li>
+          <li>Copilot CLI</li>
+          <li>Cursor Agent</li>
+          <li>opencode</li>
+          <li>Aider</li>
+          <li>Mistral Vibe</li>
+          <li>Qwen Code</li>
+          <li>Amp</li>
+          <li>Crush</li>
+        </ul>
+        <p class="small">Busy or idle is only shown for Claude Code, because the others don't report it.</p>
+        <h3>Local model servers</h3>
+        <ul class="chips">
+          <li>LM Studio</li>
+          <li>Ollama</li>
+          <li>llama.cpp</li>
+        </ul>
+        <p class="small">LM Studio only answers when its server is on (Developer tab › Start server).</p>
+        <h3>Where it runs</h3>
+        <p>The menu bar on macOS, the system tray on Windows 10/11, and the command line on macOS, Linux and Windows. On Windows, battery, GPU and heat aren't shown yet, and jumping to a session doesn't work on Linux yet.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>Flockbar is free and open source under the <a href="https://github.com/DCodeAus/flockbar/blob/main/LICENSE">MIT licence</a>. <a href="https://github.com/DCodeAus/flockbar">Source on GitHub</a>.</p>
+      <p class="small">Unofficial community tool. Not made by or affiliated with Anthropic, OpenAI, Google, GitHub, Cursor or any other vendor.</p>
+    </div>
+  </footer>
+
+  <!-- Optional: adds "Copy" buttons to the commands. Without JavaScript the
+       commands are still there to select and copy by hand. -->
+  <script>
+    if (navigator.clipboard) {
+      document.querySelectorAll('.code').forEach(function (box) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'copy';
+        btn.textContent = 'Copy';
+        btn.addEventListener('click', function () {
+          navigator.clipboard.writeText(box.querySelector('code').textContent).then(function () {
+            btn.textContent = 'Copied';
+            setTimeout(function () { btn.textContent = 'Copy'; }, 2000);
+          });
+        });
+        box.appendChild(btn);
+      });
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,301 @@
+# Contributing to Flockbar
+
+Thanks for helping out. Flockbar lists every AI coding agent session running
+on your computer (Claude Code, Codex, Gemini and others), whatever terminal or
+app it's in. It comes as a command-line tool (`flockbar`) and as a macOS menu
+bar / Windows and Linux tray app (`flockbar-menu`), both written in Rust.
+
+New to the code? Start with **[How it works](docs/HOW-IT-WORKS.md)**. It walks
+through every step in plain English, and its
+**[Map of the code](docs/HOW-IT-WORKS.md#map-of-the-code)** says what each
+file does. You don't need to know much Rust to fix a bug or improve the docs:
+every file starts with a plain-English header, and the comments explain why
+the code does what it does.
+
+## Setting up
+
+1. **Install Rust.** The easiest way on any system is [rustup.rs](https://rustup.rs).
+   On a Mac, `brew install rust` also works; on Windows,
+   `winget install Rustlang.Rustup`. Flockbar needs Rust 1.95 or newer
+   (`rustc --version` tells you what you have).
+2. **Get the code:**
+
+   ```sh
+   git clone https://github.com/DCodeAus/flockbar
+   cd flockbar
+   ```
+
+3. **Build and run the command-line tool:**
+
+   ```sh
+   cargo build              # compile it (the result is target/debug/flockbar)
+   cargo run                # build and show the list once
+   cargo run -- --watch     # live view; Ctrl+C to quit
+   cargo run -- --json      # anything after `--` goes to flockbar itself
+   ```
+
+4. **Build and run the menu bar app (macOS).** You also need Xcode Command Line
+   Tools (`xcode-select --install`).
+
+   ```sh
+   sh scripts/build-macos-app.sh   # makes dist/Flockbar.app and a .dmg
+   open dist/Flockbar.app          # start it
+   ```
+
+   Quit any installed copy of Flockbar first: only one copy runs at a time.
+
+5. **Build the tray app (Windows):**
+
+   ```powershell
+   cargo build --features menubar --bin flockbar-menu
+   .\target\debug\flockbar-menu.exe
+   ```
+
+6. **Build the tray app (Linux).** It needs the GTK 3 and AppIndicator
+   development files. On Debian or Ubuntu:
+
+   ```sh
+   sudo apt install libgtk-3-dev libayatana-appindicator3-dev libxdo-dev
+   cargo build --features menubar --bin flockbar-menu
+   ./target/debug/flockbar-menu &
+   ```
+
+   (Fedora: `sudo dnf install gtk3-devel libayatana-appindicator-gtk3-devel`.)
+   You need a desktop that shows tray icons; on GNOME that means the
+   AppIndicator extension. Running it needs `libayatana-appindicator3-1`
+   (or the older `libappindicator3-1`), which it loads at start-up.
+
+   The menu bar / tray app is only built with `--features menubar`, so the
+   command-line tool never needs the GUI libraries.
+
+## Checks to run before a pull request
+
+These are the same checks CI runs (see
+[.github/workflows/ci.yml](.github/workflows/ci.yml)) on Linux, macOS and
+Windows. Running them first saves a round trip.
+
+```sh
+cargo fmt --check                                              # formatting (run `cargo fmt` to fix)
+cargo clippy --locked --all-targets -- -D warnings             # lint the command-line tool
+cargo clippy --locked --all-targets --features menubar -- -D warnings   # lint the menu bar / tray app (Linux needs the packages in step 6)
+cargo test --locked                                            # unit, property and integration tests
+cargo test --locked --features menubar                         # plus the menu bar / tray app's own tests
+cargo build --locked --release
+sh scripts/smoke-test.sh target/release/flockbar               # end-to-end test, macOS / Linux (needs a C compiler, `cc`)
+```
+
+On Windows the smoke test is the PowerShell twin:
+
+```powershell
+pwsh -File scripts/smoke-test.ps1 target\release\flockbar.exe
+```
+
+If you changed a script or a workflow, CI also runs these. They're optional
+locally (each needs a tool installed), but CI will fail if they complain:
+
+- **ShellCheck** for shell scripts: `shellcheck install.sh scripts/*.sh`
+- **PSScriptAnalyzer** for PowerShell scripts (in PowerShell, after
+  `Install-Module PSScriptAnalyzer -Scope CurrentUser`):
+  `Invoke-ScriptAnalyzer -Path install.ps1 -ExcludeRule PSAvoidUsingWriteHost`
+  (and the same for `scripts/smoke-test.ps1`)
+- **cargo audit** for libraries with known vulnerabilities:
+  `cargo install --locked cargo-audit`, then `cargo audit`
+- **actionlint** for the workflow files in `.github/workflows/`: `actionlint`
+  (CI runs it in Docker)
+
+To keep runs short, CI on a pull request:
+
+- doesn't run at all if the pull request only changes documentation
+  (Markdown files, `docs/`, `site/`, `LICENSE`, or the issue and pull
+  request templates);
+- cancels its older run when you push again to the same pull request;
+- skips the release-only builds (the universal macOS `.dmg`, the Intel Mac,
+  ARM Windows and static Linux builds). Those run on every push to `main`
+  instead, before the release workflow uses them, so a problem there shows
+  up on `main` rather than in your pull request. If you change
+  `scripts/build-macos-app.sh` or the release targets, run
+  `sh scripts/build-macos-app.sh --universal` locally on a Mac first.
+
+## House rules
+
+Flockbar is meant to be easy to read and safe to trust. Please keep it that way.
+
+**Comments in plain English.**
+
+- Every file opens with a short header saying what it does and why.
+- Functions get a doc comment (`///`) that explains *why*, not just what.
+  Someone new to Rust should be able to follow along.
+- Scripts get a header with these sections, like the existing ones in
+  `scripts/` and `install.sh`: **WHAT IT DOES**, **WHAT YOU NEED FIRST**,
+  **HOW TO RUN IT**, **WHAT IT ASKS**, **WHAT IT PRODUCES**, **WHAT NEXT**.
+- Use Australian spelling (colour, licence, organise).
+
+**Twins change together.** `install.sh` / `install.ps1` and
+`scripts/smoke-test.sh` / `scripts/smoke-test.ps1` do the same job on
+different systems. If you change one, change the other the same way, with
+the same comments.
+
+**Privacy and safety.** These are promises made in [SECURITY.md](SECURITY.md):
+
+- Never read Claude Code's `.key` files, conversation history or any
+  credentials. Only the `.json` status files in `~/.claude/sessions`.
+- Run other programs only through `procs::system_tool` / `procs::run` in
+  [src/procs.rs](src/procs.rs). These find system tools by full path and pass
+  arguments as a list, with no shell, so nothing in a session name or folder
+  can turn into a command.
+- When a value goes to PowerShell or AppleScript, pass it as a separate
+  argument or an environment variable. Never paste it into the script text.
+- The only network traffic allowed is to `127.0.0.1` (this computer), with a
+  timeout, and only to servers that are already running. Nothing leaves the
+  computer.
+- Flockbar only reads. It must never start, stop or type into a session.
+
+**Keep the docs true.** If you change what Flockbar does, update
+[README.md](README.md), [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) and, if it
+touches what Flockbar reads, runs or changes, [SECURITY.md](SECURITY.md).
+
+**Add tests.** New parsing or logic gets unit tests next to the code (look
+for `#[cfg(test)] mod tests` at the bottom of each file). Tests must not need
+real external tools or real sessions: give them sample text or fake
+processes (`procs::fake`) instead, the way the existing tests do. A new
+parser of anything that comes from outside (a command's output, a file, a
+server's reply) also gets a property test in that file's `mod props`. See
+[Tests](#tests) below.
+
+## Tests
+
+There are five layers. `cargo test` runs the first three, on every system.
+
+| Layer | Where | What it checks | Run it |
+|-------|-------|----------------|--------|
+| **Unit** | `mod tests` at the bottom of each file in `src/` | One function at a time, with hand-picked examples: a real `ps` line, a real `docker top` table, a real server reply | `cargo test --lib --bins tests::` |
+| **Property** | `mod props` at the bottom of each file in `src/` | Rules that must hold for *any* input. The [proptest](https://docs.rs/proptest) library makes up hundreds of inputs per test (random text, and random but well-formed command output) and checks, for example, that odd output never crashes flockbar and that what's written comes back the same when read. If one fails, it shrinks the input to the smallest one that still fails and prints it | `cargo test --lib props::` |
+| **Integration** | `tests/` | The real `flockbar` program, end to end. Each test starts harmless stand-in programs named like AI tools (`claude`, `codex`, ...), points flockbar at a throwaway Claude config folder with fake status files, and checks the table, `--json`, `--agent`, `--by-project`, `focus`, `uninstall`, colour and local model servers. Helpers are in `tests/common/mod.rs` | `cargo test --test cli` (also `--test json_contract`, `--test models`) |
+| **Smoke** | `scripts/smoke-test.sh` / `.ps1` | A quick end-to-end check of a release build, the way CI does it | `sh scripts/smoke-test.sh target/release/flockbar` |
+| **Coverage** | CI's `coverage` job | Which lines the tests run, as a table per file. For information; it never fails the build | see below |
+
+A few things worth knowing:
+
+- **Your real sessions are safe.** The integration tests set
+  `CLAUDE_CONFIG_DIR` to a throwaway folder, so `~/.claude` is never read,
+  and every stand-in and temporary folder is cleaned up when a test ends,
+  even if it fails. They look for their own stand-ins by process id, so
+  they pass with real Claude sessions open (even when run from inside one).
+- **Stand-ins are a three-line C program that waits**, compiled with `cc`
+  (on a Mac, from Xcode Command Line Tools). Without `cc`, macOS skips
+  those tests (they print "skipping" and pass) and Linux uses a renamed
+  copy of `sleep` instead. Windows always uses a copy of its own `ping`.
+  `sleep` and `ping` can't accept a `--port` option, so with them the
+  llama.cpp end-to-end test is skipped; `tests/models.rs` covers that
+  part on every system.
+- **`tests/json_contract.rs` pins the fields of `--json`.** People build
+  scripts on that output, so if you rename, remove or add a field, that
+  test fails until you update its list. Prefer adding a field to renaming
+  one, and mention the change in the pull request.
+- **A property test failure** prints the smallest failing input, and
+  proptest saves it under `proptest-regressions/` so it's tried first next
+  time. Fix the bug, then add that input as an ordinary unit test.
+
+**Coverage locally** (optional). Install the tool once, then run it:
+
+```sh
+rustup component add llvm-tools-preview         # with rustup
+cargo install --locked cargo-llvm-cov
+cargo llvm-cov --summary-only                    # runs every test, prints the table
+cargo llvm-cov --open                            # the same as a web page, line by line
+```
+
+With Homebrew's Rust (no rustup), `brew install llvm` and point the tool at
+it first: `export LLVM_COV=$(brew --prefix llvm)/bin/llvm-cov
+LLVM_PROFDATA=$(brew --prefix llvm)/bin/llvm-profdata`. Its version needs to
+match `rustc -vV`'s LLVM version.
+
+## Adding support for another AI tool
+
+The list of tools lives in the `AGENTS` table at the top of
+[src/agents.rs](src/agents.rs). Each entry says how to spot that tool in the
+process list:
+
+- **`programs`**: the name of its own native program, e.g. `codex`. Matched
+  exactly.
+- **`packages`**: text that appears in the command line when it runs from an
+  npm or other package, e.g. `@openai/codex`. This is the safest match.
+- **`scripts`**: the script name when node, bun or python runs it, e.g.
+  `gemini` for `node /usr/local/bin/gemini`.
+
+Take the names from the tool's published package (for npm tools,
+`npm view <package> bin`). Avoid names that are common words or another
+popular program (`amp`, `goose`): match those by package path only, so
+unrelated programs never show up. Then add cases to the tests at the bottom
+of `agents.rs`: one showing the tool is found, and one showing a look-alike
+isn't. Add the tool to the list in the README too.
+
+## How changes become releases
+
+You don't need to do anything to release. When a pull request is merged into
+`main` and CI passes, the release workflow
+([.github/workflows/release.yml](.github/workflows/release.yml)) builds every
+download and publishes a new release.
+
+The version number comes from
+[scripts/next-version.sh](scripts/next-version.sh):
+
+- normally the newest release plus one in the last number (v0.1.6 → v0.1.7);
+- if `version` in `Cargo.toml` has been raised above the newest release (say
+  to `0.2.0`), that version is used, starting a new series. Leave this to the
+  maintainer unless asked.
+
+If only documentation changed since the last release (`.md` files, `docs/`,
+`LICENSE`), no release is made.
+
+## Maintainer notes
+
+### Releases
+
+Every change merged into main is released automatically once its checks pass
+(v0.1.0, v0.1.1, …). Documentation-only changes are skipped. To start a new
+series, raise `version` in `Cargo.toml`. To release by hand: Actions ›
+release › Run workflow.
+
+### Homebrew
+
+Each release writes the cask recipe (`scripts/make-cask.sh`) and attaches
+`flockbar.rb`. Once the tap is set up, it also publishes the recipe to
+`DCodeAus/homebrew-tap`. One-time setup:
+
+1. Create the public repo `DCodeAus/homebrew-tap` (empty is fine).
+2. Create a fine-grained token with access to only that repo, with
+   Contents: Read and write, and an expiry date.
+3. Save it in this repo as the Actions secret `HOMEBREW_TAP_TOKEN`.
+
+Until then the tap step is skipped. Homebrew can only download releases once
+this repo is public.
+
+### Build notes
+
+- `install.sh`/`install.ps1` and the `scripts/smoke-test` pair are twins.
+  Change one, change the other.
+- `sh scripts/build-macos-app.sh` builds the menu bar app and .dmg (it needs
+  `--features menubar`, which the script adds).
+- The Linux command-line builds are static (musl) and run on any distro.
+  The Linux tray app can't be: it links to the desktop's GTK 3, so releases
+  build it on Ubuntu 22.04 (older glibc, so it also runs on newer systems).
+- After editing `scripts/make-icon.swift`, run `sh scripts/make-icon.sh`.
+- The one-page website lives in `site/`. `.github/workflows/pages.yml`
+  publishes it to GitHub Pages when it changes on main (turn on Settings ›
+  Pages › Source: GitHub Actions once the repo is public).
+
+## Reporting a security problem
+
+Please **don't** open a public issue. Follow [SECURITY.md](SECURITY.md) to
+report it privately (**Security › Report a vulnerability** on GitHub).
+
+## Where to start
+
+Look for issues labelled
+[**good first issue**](https://github.com/DCodeAus/flockbar/labels/good%20first%20issue).
+If you'd like to work on one, say so in the issue so nobody doubles up. Bug
+reports, testing on a system we haven't tried, and clearer docs are all
+welcome too. With a bug report, please include the output of
+`flockbar doctor --redact`: it shows what Flockbar can see on your computer,
+without session names or folders.

@@ -1,0 +1,320 @@
+//! flockbar — list every AI coding session running on this machine.
+//!
+//! WHAT IT DOES
+//!   Shows one row per running session of Claude Code (and other AI coding
+//!   tools: Codex CLI, Gemini CLI, Copilot CLI, Cursor Agent, opencode,
+//!   Aider, Mistral Vibe, Qwen Code, Amp, Crush), whichever app it lives in: Ghostty,
+//!   iTerm, Terminal, the VS Code / Cursor terminal, the Claude desktop app,
+//!   tmux, ssh, and so on. Each row shows its process id, the tool, the app,
+//!   the terminal tab, whether it is busy or idle (Claude Code only), the
+//!   CPU and memory it's using, how long it has run, its version, its
+//!   folder and its name. Underneath: the whole machine (CPU, GPU, memory,
+//!   battery, heat) and any local model servers that are running.
+//!
+//! WHAT YOU NEED FIRST
+//!   macOS, Linux or Windows 10/11. Nothing else: it reads the process list,
+//!   the small status files Claude Code keeps in ~/.claude/sessions
+//!   (%USERPROFILE%\.claude\sessions on Windows), and the system's own
+//!   readings. Nothing leaves your computer; the only connections are to
+//!   local model servers that are already running, at 127.0.0.1. If Docker
+//!   is installed and running, it also asks Docker which AI tools are
+//!   running inside containers.
+//!
+//! HOW TO RUN IT
+//!   flockbar               print the table once
+//!   flockbar --watch       keep it on screen, refreshing (Ctrl+C stops)
+//!   flockbar --json        the same data as JSON, for other tools
+//!   flockbar --agent codex only one tool's sessions
+//!   flockbar --by-project  group the table by project (git repository)
+//!   flockbar focus <PID>   bring that session's window to the front
+//!   flockbar doctor        a health report to paste into a bug report
+//!                          (add --redact to hide session names and folders)
+//!   flockbar uninstall     remove flockbar from this computer
+//!
+//! WHAT IT ASKS
+//!   Nothing. Apart from `focus` (which brings a window forward), it never
+//!   changes, stops or talks to any session. `doctor` only looks.
+//!
+//! WHAT IT PRODUCES / WHAT NEXT
+//!   The table on screen. Use `focus <PID>` to jump to a session, or the PID
+//!   to stop a stuck one with `kill <pid>`.
+//!
+//! The finding-sessions code is shared with the menu bar app and lives in
+//! src/lib.rs and the files it lists. This file is just the command line:
+//! options, watch mode, and the uninstall command (uninstall.rs). The
+//! doctor report lives in src/doctor.rs.
+
+mod uninstall;
+
+use clap::{Parser, Subcommand};
+use flockbar::text::safe_text;
+use flockbar::{agents, collect, doctor, focus, snapshot, table, usage};
+use std::io::{IsTerminal, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// The version shown by --version. Release builds are stamped with their
+/// release number (the release workflow sets FLOCKBAR_VERSION, e.g.
+/// "0.1.7"); a build from source shows the version in Cargo.toml.
+const VERSION: &str = match option_env!("FLOCKBAR_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+/// List every Claude Code (and other AI coding tool) session running on this
+/// machine, whichever terminal or app it lives in.
+#[derive(Parser)]
+#[command(
+    version = VERSION,
+    about,
+    args_conflicts_with_subcommands = true,
+    after_help = "\
+Columns:
+  PID      process id (use with `focus` to jump to it, or `kill` to stop it)
+  AGENT    which tool: Claude Code, Codex CLI, Gemini CLI, Aider...
+  APP      the app it runs in: Ghostty, iTerm, Terminal, VS Code, tmux, ssh...
+  TTY      the terminal tab it's attached to, e.g. ttys004
+  STATUS   busy = Claude is working, idle = waiting for you
+           (other tools don't report this, so they show ?)
+  CPU      processor use of the session and everything it started
+           (100% = one core fully busy, like Activity Monitor)
+  MEM      memory in use by the session and everything it started
+  UPTIME   how long the session has been open
+  VERSION  Claude Code version
+  FOLDER   the folder it's working in
+  NAME     the session's title"
+)]
+struct Cli {
+    /// Keep the table on screen and refresh it (Ctrl+C to stop)
+    #[arg(short, long)]
+    watch: bool,
+
+    /// Seconds between refreshes in --watch mode
+    #[arg(short = 'n', long, default_value_t = 2.0, value_name = "SECS")]
+    interval: f64,
+
+    /// Print JSON instead of a table
+    #[arg(short, long, conflicts_with = "watch")]
+    json: bool,
+
+    /// Don't use colour (also honours the NO_COLOR variable)
+    #[arg(long)]
+    no_color: bool,
+
+    /// Only show one tool's sessions: claude, codex, gemini, copilot,
+    /// cursor, opencode, aider, vibe, qwen, amp, crush
+    #[arg(short, long, value_name = "TOOL", value_parser = parse_agent)]
+    agent: Option<String>,
+
+    /// Group sessions by project: the git repository each one is working in
+    /// (or its folder, outside a repository), with a heading per project
+    #[arg(short = 'p', long, conflicts_with = "json")]
+    by_project: bool,
+
+    #[command(subcommand)]
+    command: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Bring a session's window to the front (exact tab where the app allows it)
+    Focus {
+        /// The session's PID, from the first column of the table
+        pid: u32,
+    },
+    /// Print a health report to paste into a bug report: what Flockbar can
+    /// see on this computer, and why
+    Doctor {
+        /// Replace session names, folders, tmux session names and container
+        /// names with placeholders
+        #[arg(long)]
+        redact: bool,
+    },
+    /// Remove flockbar from this computer (Claude Code is not touched)
+    Uninstall {
+        /// Don't ask "are you sure?" first
+        #[arg(short, long)]
+        yes: bool,
+    },
+}
+
+/// Check the --agent value is a tool we know, so a typo gets a helpful
+/// message listing the real names instead of silently showing nothing.
+fn parse_agent(s: &str) -> Result<String, String> {
+    agents::by_id(s).map(|a| a.id.to_string()).ok_or_else(|| {
+        let ids: Vec<&str> = agents::AGENTS.iter().map(|a| a.id).collect();
+        format!("unknown tool '{s}'; choose one of: {}", ids.join(", "))
+    })
+}
+
+fn main() {
+    let cli = Cli::parse();
+
+    match cli.command {
+        Some(Cmd::Uninstall { yes }) => std::process::exit(uninstall::run(yes)),
+        Some(Cmd::Focus { pid }) => std::process::exit(focus_pid(pid)),
+        Some(Cmd::Doctor { redact }) => {
+            // Symbols and colour only on a terminal that shows them, and
+            // never with NO_COLOR; piped into a bug report it's plain text.
+            let fancy = std::env::var_os("NO_COLOR").is_none()
+                && std::io::stdout().is_terminal()
+                && ansi_ok();
+            std::process::exit(doctor::run(VERSION, redact, fancy))
+        }
+        None => {}
+    }
+    let only = cli.agent.as_deref();
+
+    if cli.json {
+        let out = serde_json::to_string_pretty(&collect(only)).expect("sessions serialise");
+        println!("{out}");
+        return;
+    }
+
+    let stdout = std::io::stdout();
+    let colour = !cli.no_color
+        && std::env::var_os("NO_COLOR").is_none()
+        && stdout.is_terminal()
+        && ansi_ok();
+
+    if !cli.watch {
+        let mut sampler = usage::Sampler::new();
+        let snap = snapshot(only, &mut sampler);
+        let mut lines = draw(&snap, colour, cli.by_project);
+        lines.extend(table::model_lines(&snap.models, colour));
+        for l in lines {
+            println!("{l}");
+        }
+        return;
+    }
+
+    watch(cli.interval.max(0.5), colour, only, cli.by_project);
+}
+
+/// The table for one snapshot: plain, or grouped by project.
+fn draw(snap: &flockbar::Snapshot, colour: bool, by_project: bool) -> Vec<String> {
+    let render = if by_project {
+        table::render_by_project
+    } else {
+        table::render
+    };
+    render(&snap.sessions, width(), colour, Some(&snap.machine))
+}
+
+/// Watch mode: draw on a separate screen (like `top` does) so your scrollback
+/// is untouched, redraw in place to avoid flicker, and put the terminal back
+/// exactly as it was when you press Ctrl+C.
+fn watch(interval: f64, colour: bool, only: Option<&str>, by_project: bool) {
+    // Windows consoles need switching into a mode that understands the
+    // redraw codes below, even when colour is off.
+    let _ = ansi_ok();
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let stop = stop.clone();
+        // If this fails we still work; Ctrl+C just won't tidy up the screen.
+        let _ = ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst));
+    }
+
+    // One sampler for the whole watch, so CPU is measured over each refresh
+    // interval rather than a fresh fifth of a second each time.
+    let mut sampler = usage::Sampler::new();
+
+    let mut out = std::io::stdout().lock();
+    // Switch to the alternate screen and hide the cursor.
+    let _ = write!(out, "\x1b[?1049h\x1b[?25l");
+
+    while !stop.load(Ordering::SeqCst) {
+        let mut frame = String::from("\x1b[H"); // cursor to top-left
+        let snap = snapshot(only, &mut sampler);
+        let mut lines = draw(&snap, colour, by_project);
+        lines.extend(table::model_lines(&snap.models, colour));
+        for l in lines {
+            frame.push_str(&l);
+            frame.push_str("\x1b[K\r\n"); // clear the rest of each line
+        }
+        frame.push_str(&format!(
+            "\r\n\x1b[2mRefreshing every {interval}s · Ctrl+C to quit\x1b[0m\x1b[K\x1b[J"
+        ));
+        let _ = out.write_all(frame.as_bytes());
+        let _ = out.flush();
+
+        // Sleep in short steps so Ctrl+C feels instant.
+        let mut waited = 0.0;
+        while waited < interval && !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(100));
+            waited += 0.1;
+        }
+    }
+
+    // Show the cursor again and go back to the normal screen.
+    let _ = write!(out, "\x1b[?25h\x1b[?1049l");
+    let _ = out.flush();
+}
+
+/// `flockbar focus <PID>`: bring that session's window forward.
+fn focus_pid(pid: u32) -> i32 {
+    let Some(s) = collect(None).into_iter().find(|s| s.pid == pid) else {
+        eprintln!("No AI coding session with PID {pid} is running. Run `flockbar` to see them.");
+        return 1;
+    };
+    // These messages repeat the session's name, app and folder, which come
+    // from outside, so they're cleaned of control characters first.
+    match focus::focus(&s) {
+        Ok(focus::Focused::Tab) => {
+            println!(
+                "Switched to {} ({}).",
+                safe_text(&label(&s)),
+                safe_text(&s.host.label)
+            );
+            0
+        }
+        Ok(focus::Focused::App(app)) => {
+            println!(
+                "Brought {} to the front (couldn't pick out the exact tab).",
+                safe_text(&app)
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("{}", safe_text(&e));
+            1
+        }
+    }
+}
+
+/// How to refer to a session in a message: its name, or the tool and
+/// folder when it has no name.
+fn label(s: &flockbar::Session) -> String {
+    if s.name.is_empty() {
+        format!("{} in {}", s.agent_name, table::tilde(&s.cwd))
+    } else {
+        format!("\"{}\"", s.name)
+    }
+}
+
+/// Can this terminal show colours and redraw in place? Always on macOS and
+/// Linux. On Windows the console has to be told to understand them first;
+/// Windows 10 and later can, older consoles can't.
+fn ansi_ok() -> bool {
+    #[cfg(windows)]
+    {
+        enable_ansi_support::enable_ansi_support().is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+/// Width of the terminal window. When the output goes to a file or another
+/// program (e.g. `| grep`), nothing is shortened.
+fn width() -> usize {
+    if !std::io::stdout().is_terminal() {
+        return usize::MAX / 4;
+    }
+    match terminal_size::terminal_size() {
+        Some((terminal_size::Width(w), _)) => w as usize,
+        None => usize::MAX / 4,
+    }
+}

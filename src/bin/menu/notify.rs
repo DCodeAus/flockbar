@@ -1,0 +1,286 @@
+//! "Waiting for you" notifications.
+//!
+//! macOS: the system's own notifications (UserNotifications). The first
+//! time, macOS asks whether Flockbar may send them; the answer can be
+//! changed later in System Settings › Notifications › Flockbar. Clicking a
+//! notification jumps to that session.
+//!
+//! Windows: a standard Windows notification (toast), shown through Windows
+//! PowerShell. Clicking it doesn't jump to the session yet.
+//!
+//! Linux: the desktop's own notifications, through the standard
+//! `notify-send` command (package libnotify-bin on Debian and Ubuntu,
+//! libnotify elsewhere). If it isn't installed, notifications are off and
+//! the menu says so. Clicking one doesn't jump to the session (jumping
+//! isn't available on Linux yet).
+
+use super::AppEvent;
+use flockbar::Session;
+use std::sync::{Mutex, OnceLock};
+use tao::event_loop::EventLoopProxy;
+
+/// Where clicked notifications are reported (the app's event loop).
+static PROXY: OnceLock<Mutex<EventLoopProxy<AppEvent>>> = OnceLock::new();
+
+pub fn set_proxy(p: EventLoopProxy<AppEvent>) {
+    let _ = PROXY.set(Mutex::new(p));
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn clicked(pid: u32) {
+    if let Some(p) = PROXY.get() {
+        if let Ok(p) = p.lock() {
+            let _ = p.send_event(AppEvent::NotificationClicked(pid));
+        }
+    }
+}
+
+// ---------------------------------------------------------------- macOS
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use block2::{DynBlock, RcBlock};
+    use objc2::rc::Retained;
+    use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
+    use objc2::{define_class, msg_send, AllocAnyThread};
+    use objc2_foundation::{NSBundle, NSError, NSString};
+    use objc2_user_notifications::{
+        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
+        UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
+        UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    };
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements, and this
+        // class has no fields and doesn't implement Drop.
+        #[unsafe(super(NSObject))]
+        #[name = "FlockbarNotificationDelegate"]
+        struct Delegate;
+
+        unsafe impl NSObjectProtocol for Delegate {}
+
+        unsafe impl UNUserNotificationCenterDelegate for Delegate {
+            /// A notification was clicked: report which session.
+            #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+            fn did_receive(
+                &self,
+                _center: &UNUserNotificationCenter,
+                response: &UNNotificationResponse,
+                completion: &DynBlock<dyn Fn()>,
+            ) {
+                let id = response.notification().request().identifier().to_string();
+                // Ids look like "session:22572:3" (pid, then a counter).
+                let pid = id
+                    .strip_prefix("session:")
+                    .and_then(|rest| rest.split(':').next())
+                    .and_then(|p| p.parse().ok());
+                if let Some(pid) = pid {
+                    super::clicked(pid);
+                }
+                completion.call(());
+            }
+
+            /// Show notifications as banners even while Flockbar is the
+            /// active app.
+            #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+            fn will_present(
+                &self,
+                _center: &UNUserNotificationCenter,
+                _notification: &UNNotification,
+                completion: &DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
+            ) {
+                completion.call((UNNotificationPresentationOptions::Banner
+                    | UNNotificationPresentationOptions::List
+                    | UNNotificationPresentationOptions::Sound,));
+            }
+        }
+    );
+
+    impl Delegate {
+        fn new() -> Retained<Self> {
+            let this = Self::alloc().set_ivars(());
+            // SAFETY: NSObject's init, for a class with no fields.
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    pub struct Notifier {
+        center: Retained<UNUserNotificationCenter>,
+        // macOS only keeps a weak reference to the delegate, so it's
+        // held here for as long as notifications are on.
+        _delegate: Retained<Delegate>,
+    }
+
+    impl Notifier {
+        /// Set up notifications (and ask permission the first time).
+        /// Returns None when not running as the Flockbar app (e.g. a
+        /// development build outside the .app), where macOS doesn't
+        /// allow notifications.
+        pub fn start() -> Option<Self> {
+            NSBundle::mainBundle().bundleIdentifier()?;
+            let center = UNUserNotificationCenter::currentNotificationCenter();
+            let delegate = Delegate::new();
+            center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            // Note the answer in the log (Console.app, search "Flockbar")
+            // so a refusal can be diagnosed; the app works either way.
+            let answered = RcBlock::new(|granted: Bool, error: *mut NSError| {
+                if !granted.as_bool() {
+                    // SAFETY: macOS passes either null or a valid NSError.
+                    let why = unsafe { error.as_ref() }
+                        .map(|e| e.localizedDescription().to_string())
+                        .unwrap_or_else(|| "not allowed in System Settings".into());
+                    eprintln!("Flockbar: notifications are off ({why})");
+                }
+            });
+            center.requestAuthorizationWithOptions_completionHandler(
+                UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+                &answered,
+            );
+            Some(Notifier {
+                center,
+                _delegate: delegate,
+            })
+        }
+
+        pub fn send(&self, title: &str, body: &str, pid: u32) {
+            let content = UNMutableNotificationContent::new();
+            content.setTitle(&NSString::from_str(title));
+            content.setBody(&NSString::from_str(body));
+            content.setSound(Some(&UNNotificationSound::defaultSound()));
+            // The id carries the session, for when it's clicked, plus a
+            // counter. Each one must be new: macOS quietly swaps in a
+            // notification that reuses an id still in Notification Centre,
+            // with no banner, so a second finished turn would go unseen.
+            static SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = SENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let id = NSString::from_str(&format!("session:{pid}:{n}"));
+            let request =
+                UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
+            let done = RcBlock::new(|error: *mut NSError| {
+                // SAFETY: macOS passes either null or a valid NSError.
+                if let Some(e) = unsafe { error.as_ref() } {
+                    eprintln!(
+                        "Flockbar: couldn't show a notification ({})",
+                        e.localizedDescription()
+                    );
+                }
+            });
+            self.center
+                .addNotificationRequest_withCompletionHandler(&request, Some(&done));
+        }
+    }
+}
+
+// -------------------------------------------------------------- Windows
+
+#[cfg(windows)]
+mod win {
+    /// A Windows toast, built and shown by Windows PowerShell. The text
+    /// goes in through environment variables (never into the script),
+    /// and the script is passed encoded, so nothing in a session name
+    /// can change what runs.
+    const SCRIPT: &str = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+$xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+$lines = $xml.GetElementsByTagName('text')
+$lines.Item(0).AppendChild($xml.CreateTextNode($env:FB_TITLE)) | Out-Null
+$lines.Item(1).AppendChild($xml.CreateTextNode($env:FB_BODY)) | Out-Null
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+$app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show($toast)
+"#;
+
+    pub struct Notifier;
+
+    impl Notifier {
+        pub fn start() -> Option<Self> {
+            Some(Notifier)
+        }
+
+        pub fn send(&self, title: &str, body: &str, _pid: u32) {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let _ = std::process::Command::new(flockbar::procs::system_tool("powershell.exe"))
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-EncodedCommand",
+                    &flockbar::procs::encode_powershell(SCRIPT),
+                ])
+                .env("FB_TITLE", title)
+                .env("FB_BODY", body)
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        }
+    }
+}
+
+// ------------------------------------------------------- Linux and others
+
+// Built on every system (only used off macOS and Windows), so a Mac or
+// Windows build still checks it compiles.
+#[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
+mod other {
+    pub struct Notifier {
+        /// Full path of `notify-send`.
+        tool: String,
+    }
+
+    impl Notifier {
+        /// Returns None if `notify-send` isn't installed in a system
+        /// folder. (system_tool falls back to the bare name when it finds
+        /// nothing; that would search PATH, so it's not accepted here.)
+        pub fn start() -> Option<Self> {
+            let tool = flockbar::procs::system_tool("notify-send");
+            let path = std::path::Path::new(&tool);
+            (path.is_absolute() && path.is_file()).then_some(Notifier { tool })
+        }
+
+        pub fn send(&self, title: &str, body: &str, _pid: u32) {
+            let tool = self.tool.clone();
+            let (title, body) = (title.to_string(), body.to_string());
+            // Run it on a short-lived thread that waits for it to finish:
+            // on Linux a finished program that nobody waits for lingers in
+            // the process list (a "zombie"). The text goes in as separate
+            // arguments, never through a shell, and after "--" so a session
+            // name starting with "-" can't be read as an option.
+            std::thread::spawn(move || {
+                let _ = std::process::Command::new(tool)
+                    .args([
+                        "--app-name=Flockbar",
+                        "--icon=flockbar",
+                        "--",
+                        &title,
+                        &body,
+                    ])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            });
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+use mac as imp;
+#[cfg(not(any(target_os = "macos", windows)))]
+use other as imp;
+#[cfg(windows)]
+use win as imp;
+
+/// Sends "waiting for you" notifications on this system.
+pub struct Notifier(imp::Notifier);
+
+impl Notifier {
+    pub fn start() -> Option<Self> {
+        imp::Notifier::start().map(Notifier)
+    }
+
+    /// "Add login page is waiting for you" / "Claude Code in Ghostty · ~/code/app".
+    pub fn send(&self, s: &Session) {
+        let (title, body) = flockbar::waiting::message(s);
+        self.0.send(&title, &body, s.pid);
+    }
+}

@@ -1,0 +1,58 @@
+# Publishes the website in site/ to GitHub Pages.
+#
+# BEFORE IT CAN WORK
+#   Pages must be turned on: Settings > Pages > Source: GitHub Actions.
+#   GitHub Pages only works on a public repository (or a paid plan); while
+#   the repository is private the deploy step is skipped.
+#
+# WHEN IT RUNS
+#   On every push to main that changes something in site/ (or this file),
+#   and by hand: Actions > pages > Run workflow.
+#
+# WHAT IT DOES
+#   Uploads the site/ folder exactly as it is (no build step) and deploys it.
+#   Website changes don't cut a new app release (see release.yml).
+name: pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+# Only what Pages needs: read the code, write to Pages, and prove to Pages
+# that this workflow is who it says it is (id-token).
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deploy at a time; a newer push replaces one that's still waiting.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # Pages only works once the repository is public, so until then this is
+    # skipped (shown as skipped, not failed).
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
