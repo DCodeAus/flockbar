@@ -2,7 +2,8 @@
 # them as a GitHub Release, automatically, once a week.
 #
 # WHEN IT RUNS
-#   Every Monday morning (Canberra time), with two retries that afternoon
+#   Every Monday at 9am Queensland time (UTC+10 all year, no daylight
+#   saving, so it never shifts), with retries at 1pm and 5pm
 #   in case the checks were still running or GitHub had no machine free.
 #   It releases only if something
 #   people download has changed since the last release (documentation-only
@@ -39,11 +40,11 @@ name: release
 
 on:
   schedule:
-    - cron: "0 22 * * 0" # Sunday 22:00 UTC = Monday 9am AEDT (8am AEST)
-    # Retries on Monday afternoon (1pm and 5pm AEDT). They release only if
-    # the 9am run didn't, so there's still at most one release a week.
-    - cron: "0 2 * * 1"
-    - cron: "0 6 * * 1"
+    - cron: "0 23 * * 0" # Sunday 23:00 UTC = Monday 9am Queensland
+    # Retries at 1pm and 5pm Queensland time. They release only if the 9am
+    # run didn't, so there's still at most one release a week.
+    - cron: "0 3 * * 1"
+    - cron: "0 7 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -107,7 +108,7 @@ jobs:
 
           # A Monday retry (1pm or 5pm) only releases if nothing was released
           # in the last 12 hours, i.e. the 9am run didn't manage it.
-          if [ "$release" = true ] && [ "$EVENT" = schedule ] && [ "$(date -u +%H)" != 22 ]; then
+          if [ "$release" = true ] && [ "$EVENT" = schedule ] && [ "$(date -u +%H)" != 23 ]; then
             published=$(gh api "repos/$REPO/releases/latest" --jq '.published_at' 2>/dev/null || true)
             if [ -n "$published" ] && [ $(( $(date -u +%s) - $(date -u -d "$published" +%s) )) -lt 43200 ]; then
               reason="Already released this morning ($latest)."
