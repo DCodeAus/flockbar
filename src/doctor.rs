@@ -402,7 +402,7 @@ pub fn classify(f: &FileFacts, by_pid: &HashMap<u32, &Proc>, now_secs: u64) -> F
 /// many other values it holds (not shown; there shouldn't be any). None if
 /// it isn't a JSON object.
 pub fn settings_switches(text: &str) -> Option<(Vec<(String, bool)>, usize)> {
-    let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let v: serde_json::Value = serde_json::from_str(crate::text::strip_bom(text)).ok()?;
     let obj = v.as_object()?;
     let mut switches = Vec::new();
     let mut other = 0;
@@ -584,7 +584,7 @@ fn scan(dir: &Path) -> Vec<FileFacts> {
         let parsed = if pid.is_some() && !oversized {
             std::fs::read_to_string(&path)
                 .ok()
-                .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok())
+                .and_then(|t| serde_json::from_str(crate::text::strip_bom(&t)).ok())
         } else {
             None
         };

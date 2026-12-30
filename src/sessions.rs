@@ -63,7 +63,7 @@ pub fn read_all() -> HashMap<u32, SessionFile> {
         if let Ok(text) = std::fs::read_to_string(&path) {
             // Some Windows tools put an invisible "BOM" marker at the start
             // of a file; JSON readers reject it, so skip past it.
-            let text = text.trim_start_matches('\u{feff}');
+            let text = crate::text::strip_bom(&text);
             if let Ok(file) = serde_json::from_str::<SessionFile>(text) {
                 map.insert(pid, file);
             }

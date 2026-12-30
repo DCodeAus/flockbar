@@ -64,8 +64,15 @@ fn path() -> Option<PathBuf> {
 pub fn load() -> Settings {
     path()
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| serde_json::from_str(&t).ok())
+        .map(|t| parse(&t))
         .unwrap_or_default()
+}
+
+/// Settings from the file's text, or the defaults if it isn't valid. A
+/// file someone edited by hand in Windows Notepad may start with a byte
+/// order mark, which is skipped (the same way `flockbar doctor` reads it).
+fn parse(text: &str) -> Settings {
+    serde_json::from_str(flockbar::text::strip_bom(text)).unwrap_or_default()
 }
 
 /// Save the settings. Written to a temporary file and then renamed, so
@@ -97,6 +104,16 @@ mod tests {
         assert!(s.show_cpu_gpu);
         assert!(!s.show_details);
         let s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(s.notify_waiting && s.show_cpu_gpu && !s.show_details);
+    }
+
+    #[test]
+    fn a_file_saved_by_notepad_still_loads() {
+        // Notepad's "UTF-8 with BOM" puts U+FEFF before the text.
+        let s = parse("\u{feff}{ \"notify_waiting\": false, \"show_details\": true }");
+        assert!(!s.notify_waiting && s.show_details);
+        // Not JSON at all: the defaults.
+        let s = parse("not json");
         assert!(s.notify_waiting && s.show_cpu_gpu && !s.show_details);
     }
 }

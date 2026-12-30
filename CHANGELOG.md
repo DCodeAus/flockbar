@@ -24,6 +24,8 @@ and each release on GitHub also lists the pull requests it includes.
 - The command-line table's "busy" and "idle" counts (in the footer and the
   `--by-project` headings) now count only sessions you started, like the
   menu bar; helper agents are shown separately as "(N helpers)".
+- The menu bar / tray app now reads a settings file saved by Windows
+  Notepad (with a byte order mark), instead of quietly using the defaults.
 
 ## [0.1.0] - 2026-12-30
 
