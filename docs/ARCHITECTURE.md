@@ -43,7 +43,7 @@ for the menu, with `src/bin/menu/view.rs` as a thin adaptor onto `tray-icon`.
 
 ```mermaid
 flowchart TD
-    PS["procs::read_process_table<br/>ps -A (unix) / sysinfo (Windows)"] --> ID
+    PS["procs::read_process_table<br/>sysctl (macOS) / /proc (Linux) / sysinfo (Windows)<br/>ps -A fallback"] --> ID
     SF["sessions::read_all<br/>~/.claude/sessions/&lt;pid&gt;.json"] --> ID
     ID["agents::identify<br/>+ npm launcher de-dup<br/>+ sessions::belongs_to"] --> HP
     HP["helpers::find_parents<br/>(all tools, before --agent)"] --> F["--agent filter"]
@@ -189,17 +189,38 @@ be deliberate and recorded in `CHANGELOG.md`.
 
 ### 4.1 Process table
 
-- **macOS / Linux:** two `ps` calls (`src/procs.rs:43`, `:46`). The first
-  takes `pid=,ppid=,tty=,etime=,comm=` with `comm` last because macOS paths
-  contain spaces; the second takes `pid=,args=` for full command lines.
-  They are joined by pid, so a process that starts or exits between the two
-  calls simply has empty `args`. `-ww` disables truncation.
-- `parse_ps_line` (`src/procs.rs:117-137`) maps `??`, `?` and `-` to no
-  tty, and `parse_etime` (`:186-206`) uses checked arithmetic so absurd
-  values return `None` instead of overflowing.
-- On Linux, `comm` is only the short name, so `full_exe` reads
-  `/proc/<pid>/exe` (`src/procs.rs:142-148`). That's what lets `host.rs`
-  name apps by path.
+- **macOS** (`src/procs/macos.rs`): no `ps`. One `sysctl`
+  `KERN_PROC_ALL` call returns a `struct kinfo_proc` per process, read at
+  fixed byte offsets (module `kinfo`; a test checks them against
+  `proc_pidinfo` for the test's own process) for pid, ppid, `e_tdev` and
+  `p_starttime`. Then one `sysctl` `KERN_PROCARGS2` per process gives
+  argv. `argv[0]` becomes `comm` (so `exe` and `name` are what `ps -o comm`
+  printed: `claude`, `-/bin/zsh`, a full app path; `proc_pidpath` would give
+  Claude Code's versioned file name instead). Only the `argc` words are
+  parsed; the environment that follows in the same buffer is never read
+  (ADR 0002). `args` is argv joined with spaces and trimmed, as `ps -o args`
+  shows it, except that control characters are no longer escaped. The tty
+  name comes from `devname_r` (`NODEV` is no tty). Elapsed is
+  `now - p_starttime` in whole seconds, as `etime`. `KERN_PROCARGS2` is
+  refused for other users' processes (`ps` is setuid root and isn't), so
+  for those `comm` and `args` are the `proc_pidpath` path, or the 16-letter
+  `p_comm` if even that is refused. `proc_pidinfo` isn't used for the list
+  because it refuses other users' processes outright, which would drop
+  `login` from every terminal's chain.
+- **Linux** (`src/procs/linux.rs`): no `ps`. `/proc/<pid>/stat` gives comm
+  (between the first `(` and the last `)`), ppid, `tty_nr` (decoded to
+  `pts/N`, `ttyN`, `ttySN`; other kinds are `None`) and start time in clock
+  ticks (elapsed is `/proc/uptime` minus that over `sysconf(_SC_CLK_TCK)`).
+  `/proc/<pid>/cmdline` gives `args` (`[comm]` for kernel threads, as `ps`
+  shows them), and `full_exe` reads `/proc/<pid>/exe` as before. The parsers
+  are plain functions, built and tested on every system.
+- **Fallback:** if the direct reading comes back empty, `read_with_ps` runs
+  the two old `ps` calls: `pid=,ppid=,tty=,etime=,comm=` with `comm` last
+  because macOS paths contain spaces, and `pid=,args=` for full command
+  lines, joined by pid. `parse_ps_line` maps `??`, `?` and `-` to no tty,
+  and `parse_etime` uses checked arithmetic so absurd values return `None`.
+  Both paths build their `Proc` through `procs::from_parts`, so names and
+  paths come out the same way.
 - **Windows:** `sysinfo` with exe and cmd only (`src/procs.rs:62-103`);
   `.exe` is stripped from names (`strip_exe`, `:107-114`) so tables are
   shared across platforms. `tty` is always `None`.
@@ -369,7 +390,7 @@ API token", "unexpected reply"); the server is still listed.
 
 | Concern | Mechanism | Code |
 |---|---|---|
-| Processes | `/bin/ps` twice | `src/procs.rs:39-58` |
+| Processes | `sysctl` `KERN_PROC_ALL` and `KERN_PROCARGS2` (`/bin/ps` as a fallback) | `src/procs/macos.rs` |
 | cwd fallback | `lsof -Fn` | `src/procs.rs:175-181` |
 | GPU | `ioreg -r -d 1 -c IOAccelerator`, busiest `"Device Utilization %"` | `src/usage.rs:285-310` |
 | Battery / thermal | `pmset -g batt`, `pmset -g therm` | `src/usage.rs:316-341`, `:385-412` |
@@ -440,7 +461,7 @@ strips it again defensively.
 
 | Concern | Mechanism | Code |
 |---|---|---|
-| Processes | `ps`, plus `/proc/<pid>/exe` | `src/procs.rs:39-58`, `:142-148` |
+| Processes | `/proc/<pid>/stat`, `cmdline` and `exe` (`ps` as a fallback) | `src/procs/linux.rs`, `full_exe` in `src/procs.rs` |
 | cwd fallback | `/proc/<pid>/cwd` | `src/procs.rs:169-174` |
 | Battery | first `type=Battery` in `/sys/class/power_supply` without `scope=Device` | `src/usage.rs:343-374` |
 | Tray | `tray-icon` (GTK 3 + libayatana-appindicator, loaded at runtime); panic caught into a readable message | `build_tray` in `src/bin/menu/main.rs` |
@@ -562,7 +583,7 @@ The policy is stated in [SECURITY.md](../SECURITY.md) and ADRs
 
 | Input | Controlled by | Where it's parsed | Guards |
 |---|---|---|---|
-| `ps` / `sysinfo` output, process names, args | any local process | `procs.rs` | never panics (property tests); args never printed |
+| Process list (`sysctl` buffers, `/proc` files, `ps` / `sysinfo` output), process names, args | any local process | `procs.rs`, `procs/macos.rs`, `procs/linux.rs` | never panics (property tests); args never printed |
 | Status files | Claude Code, or anything that can write to `~/.claude/sessions` | `sessions.rs:35-73` | 1 MiB cap before read, numeric stem, serde with all-optional fields, start-time check |
 | `.git` files | project contents | `project.rs:54-63` | read only if `.git` is a file; no git invoked |
 | HTTP replies | any process listening on the port | `models.rs:206-342` | loopback only, timeouts, 8 MiB cap, 200 only |
@@ -1110,7 +1131,8 @@ talking about scale. For Flockbar they are:
 
 Cost per refresh:
 
-- one process listing (two `ps` calls on unix, `sysinfo` on Windows) and
+- one process listing (`sysctl` on macOS, `/proc` on Linux, `sysinfo` on
+  Windows) and
   one `Sampler::sample`, both linear in N;
 - building `children` and `by_pid` in `snapshot`, linear in N;
 - per session, an ancestor walk capped at 64 hops (`find_host`,

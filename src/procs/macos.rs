@@ -403,6 +403,19 @@ mod tests {
     #[ignore]
     fn matches_ps() {
         use std::collections::HashMap;
+        use std::time::Instant;
+        let runs = 20;
+        let t = Instant::now();
+        for _ in 0..runs {
+            std::hint::black_box(super::super::read_with_ps());
+        }
+        let with_ps = t.elapsed() / runs;
+        let t = Instant::now();
+        for _ in 0..runs {
+            std::hint::black_box(read());
+        }
+        let direct = t.elapsed() / runs;
+        println!("time per listing: ps {with_ps:?}, direct {direct:?}");
         let ps: HashMap<u32, Proc> = super::super::read_with_ps()
             .into_iter()
             .map(|p| (p.pid, p))

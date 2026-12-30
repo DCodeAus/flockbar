@@ -73,8 +73,9 @@ over 127.0.0.1 (your own computer) which models it has loaded.
 
 ## Step 1: list every running program
 
-**What happens.** On macOS and Linux the program runs the built-in `ps`
-command twice:
+**What happens.** The program asks the operating system for the same
+details the built-in `ps` command prints, which you can see for yourself
+with:
 
 ```sh
 ps -A -ww -o pid=,ppid=,tty=,etime=,comm=   # number, parent, tab, run time, program
@@ -84,15 +85,26 @@ ps -A -ww -o pid=,args=                     # number, full command line
 - `-A` means *all* processes, not just this terminal's.
 - `-ww` means "don't cut long lines short".
 - `etime` is how long each has been running, like `02:04:59` or `35-19:27:53`
-  (35 days, 19 hours...). It's converted to seconds.
-- The program path comes last because it can contain spaces
-  (`/Applications/Visual Studio Code.app/...`).
-- The second call gets the full command line, which step 2 needs for tools
-  that run under `node` or `python`.
+  (35 days, 19 hours...).
+- The full command line is what step 2 needs for tools that run under
+  `node` or `python`.
 
-On **Linux**, `ps` only prints a short program name, so the full path is read
-from `/proc/<pid>/exe` instead. On **Windows** there is no `ps`; the program
-asks Windows directly for the same information (using the `sysinfo` library).
+It used to run exactly those two commands every refresh. Starting `ps`
+twice every 3 seconds turned out to cost more CPU than everything else the
+menu bar app does, so now it asks directly:
+
+- On **macOS**, through the same system calls `ps` uses: one call lists
+  every process with its parent, terminal and start time, and one more per
+  process reads its command line. macOS keeps other users' command lines
+  private (`ps` can see them because it's installed with administrator
+  rights), so for those, mostly system services, only the program's path is
+  known. That never matters for finding sessions.
+- On **Linux**, by reading `/proc/<pid>/stat` and `/proc/<pid>/cmdline`, the
+  files `ps` reads, and `/proc/<pid>/exe` for the full program path.
+- On **Windows** there is no `ps`; the program asks Windows directly for the
+  same information (using the `sysinfo` library).
+
+If asking directly ever fails on macOS or Linux, it runs `ps` as before.
 
 > **Try it yourself** (macOS / Linux)
 > ```sh
@@ -571,8 +583,8 @@ same code for steps 1–7. What's different is how it runs:
   to happen (a click, a new list of sessions) and reacting to each event.
   The `tao` library provides that loop; `tray-icon` provides the icon and
   menu.
-- **A background thread.** Finding sessions runs `ps`, which takes a moment.
-  It runs on a separate thread every 3 seconds and posts the result to the
+- **A background thread.** Finding sessions reads the process list and runs
+  a few system tools, which takes a moment. It runs on a separate thread every 3 seconds and posts the result to the
   loop, so the menu never freezes.
 - **Only rebuild when something changed.** Each update is compared with what
   the menu currently shows. If nothing changed, the menu is left alone, so it

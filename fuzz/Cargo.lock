@@ -198,6 +198,7 @@ dependencies = [
  "clap",
  "ctrlc",
  "enable-ansi-support",
+ "libc",
  "serde",
  "serde_json",
  "sysinfo",
