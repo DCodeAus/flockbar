@@ -17,9 +17,12 @@
 #  3. an end-to-end smoke test: start a fake "claude" process and check the
 #     tool finds it and reads its status file (smoke-test.sh, or its
 #     PowerShell twin smoke-test.ps1 on Windows)
-#  4. lint the install/test scripts (ShellCheck, PSScriptAnalyzer) and the
-#     workflow files (actionlint); check every library for known
-#     vulnerabilities (cargo audit)
+#  4. on Linux, check the docs still match the code (check-docs.sh: links,
+#     file paths and flockbar options) and that the release version picker
+#     (next-version.sh) gives the right answers; lint the install/test
+#     scripts (ShellCheck, PSScriptAnalyzer) and the workflow files
+#     (actionlint); check every library for known vulnerabilities
+#     (cargo audit)
 #  5. on pushes to main only: build the extra targets the release uses
 #     (static Linux, Intel Mac, ARM Windows), so a release can't fail
 #     after it starts
@@ -157,6 +160,16 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/smoke-test.ps1 target/release/flockbar.exe
+
+      # The docs still match the code: every link to a file in the repo and
+      # every repo path written as code (`src/...`, `scripts/...`) exists,
+      # and every `flockbar ...` command and option the docs mention is one
+      # the program just built really has (from its own --help). Needs the
+      # build above. Documentation-only pull requests skip this job (see
+      # "changes"), so run it yourself when you only change docs.
+      - name: Docs check
+        if: matrix.os == 'ubuntu-latest'
+        run: sh scripts/check-docs.sh
 
       - name: ShellCheck
         if: matrix.os == 'ubuntu-latest'

@@ -362,7 +362,7 @@ tap step is skipped and the release still goes out.
 
 ### Build notes
 
-- `install.sh`/`install.ps1` and the `scripts/smoke-test` pair are twins.
+- `install.sh`/`install.ps1` and `scripts/smoke-test.sh`/`.ps1` are twins.
   Change one, change the other.
 - `sh scripts/build-macos-app.sh` builds the menu bar app and .dmg (it needs
   `--features menubar`, which the script adds).
