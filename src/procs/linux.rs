@@ -206,7 +206,9 @@ mod tests {
     #[test]
     fn finished_processes_are_recognised() {
         // A stand-in "codex" that has exited but hasn't been collected.
-        let z = parse_stat("5659 (codex) Z 1 5600 5600 0 -1 4227084 0 0 0 0 0 0 0 0 20 0 1 0 900 0 0").unwrap();
+        let z =
+            parse_stat("5659 (codex) Z 1 5600 5600 0 -1 4227084 0 0 0 0 0 0 0 0 20 0 1 0 900 0 0")
+                .unwrap();
         assert_eq!(z.state, 'Z');
         assert!(z.has_exited());
         let x = parse_stat("5 (x) X 1 5 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 9 0 0").unwrap();
