@@ -210,9 +210,10 @@ pub fn snapshot(only: Option<&str>, sampler: &mut usage::Sampler) -> Snapshot {
     // session already found above (same process id, same tool) is
     // left out rather than listed twice.
     out.extend(containers::sessions(only).into_iter().filter(|c| {
-        !by_pid
+        let already_listed = by_pid
             .get(&c.pid)
-            .is_some_and(|p| agents::identify(p).is_some_and(|a| a.id == c.agent))
+            .is_some_and(|p| agents::identify(p).is_some_and(|a| a.id == c.agent));
+        !already_listed
     }));
     // Each helper straight after its parent (see helpers.rs).
     let out = helpers::order(out);

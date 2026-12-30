@@ -43,8 +43,8 @@ WORK=$(mktemp -d)
 FAKE_PID=""
 CODEX_PID=""
 cleanup() {
-  [ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null || true
-  [ -n "$CODEX_PID" ] && kill "$CODEX_PID" 2>/dev/null || true
+  if [ -n "$FAKE_PID" ]; then kill "$FAKE_PID" 2>/dev/null || true; fi
+  if [ -n "$CODEX_PID" ]; then kill "$CODEX_PID" 2>/dev/null || true; fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
