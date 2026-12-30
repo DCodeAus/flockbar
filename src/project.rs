@@ -55,7 +55,12 @@ fn worktree_main_repo(dot_git: &Path) -> Option<String> {
     if !dot_git.is_file() {
         return None;
     }
-    let text = std::fs::read_to_string(dot_git).ok()?;
+    main_repo_from_git_file(&std::fs::read_to_string(dot_git).ok()?)
+}
+
+/// The main repository's folder from the text of a worktree's `.git`
+/// file, or None if the text isn't a worktree pointer.
+pub(crate) fn main_repo_from_git_file(text: &str) -> Option<String> {
     let gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
     let normal = gitdir.replace('\\', "/");
     let cut = normal.find("/.git/worktrees/")?;

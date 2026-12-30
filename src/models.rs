@@ -551,7 +551,7 @@ impl Ports {
 }
 
 /// The value after `--flag` (or `--flag=value`) in a command line.
-fn flag_value(args: &str, flag: &str) -> Option<String> {
+pub(crate) fn flag_value(args: &str, flag: &str) -> Option<String> {
     let mut it = args.split_whitespace();
     while let Some(a) = it.next() {
         if a == flag {
@@ -618,7 +618,7 @@ fn get(port: u16, path: &str) -> Result<String, ()> {
 }
 
 /// Ollama: {"models":[{"name":"mistral:latest","size":5137025024,...}]}
-fn parse_ollama(body: &str) -> Option<Vec<LoadedModel>> {
+pub(crate) fn parse_ollama(body: &str) -> Option<Vec<LoadedModel>> {
     let v: Value = serde_json::from_str(body).ok()?;
     Some(
         v.get("models")?
@@ -637,7 +637,7 @@ fn parse_ollama(body: &str) -> Option<Vec<LoadedModel>> {
 /// LM Studio v1: {"models":[{"key":..,"display_name":..,"size_bytes":..,
 /// "loaded_instances":[...]}]}. A model counts as loaded when
 /// loaded_instances isn't empty.
-fn parse_lmstudio_v1(body: &str) -> Option<Vec<LoadedModel>> {
+pub(crate) fn parse_lmstudio_v1(body: &str) -> Option<Vec<LoadedModel>> {
     let v: Value = serde_json::from_str(body).ok()?;
     Some(
         v.get("models")?
@@ -664,7 +664,7 @@ fn parse_lmstudio_v1(body: &str) -> Option<Vec<LoadedModel>> {
 }
 
 /// LM Studio v0: {"data":[{"id":..,"state":"loaded"|"not-loaded",...}]}
-fn parse_lmstudio_v0(body: &str) -> Option<Vec<LoadedModel>> {
+pub(crate) fn parse_lmstudio_v0(body: &str) -> Option<Vec<LoadedModel>> {
     let v: Value = serde_json::from_str(body).ok()?;
     Some(
         v.get("data")?
@@ -683,7 +683,7 @@ fn parse_lmstudio_v0(body: &str) -> Option<Vec<LoadedModel>> {
 
 /// llama.cpp: {"data":[{"id":"../models/x.gguf","meta":{"size":4912898304}}]}
 /// The id is usually the model's file path; show just the file name.
-fn parse_llamacpp(body: &str) -> Option<Vec<LoadedModel>> {
+pub(crate) fn parse_llamacpp(body: &str) -> Option<Vec<LoadedModel>> {
     let v: Value = serde_json::from_str(body).ok()?;
     Some(
         v.get("data")?

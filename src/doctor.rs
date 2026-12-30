@@ -587,7 +587,7 @@ fn scan(dir: &Path) -> Vec<FileFacts> {
         let parsed = if pid.is_some() && !oversized {
             std::fs::read_to_string(&path)
                 .ok()
-                .and_then(|t| serde_json::from_str(crate::text::strip_bom(&t)).ok())
+                .and_then(|t| sessions::parse(&t))
         } else {
             None
         };

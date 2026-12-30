@@ -1,0 +1,1 @@
+gitdir: /code/my-app/.git/worktrees/fix-x

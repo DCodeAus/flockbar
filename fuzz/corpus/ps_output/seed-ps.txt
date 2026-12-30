@@ -1,0 +1,3 @@
+  2389     1 ??       01-01:17:31 /Applications/Visual Studio Code.app/Contents/MacOS/Electron
+22572 22280 ttys000 01:07 claude
+  301   300 pts/2    10:00:00 /usr/bin/node

@@ -1,0 +1,1 @@
+{"models":[{"type":"llm","key":"qwen3-32b","display_name":"Qwen3 32B","size_bytes":19100000000,"loaded_instances":[{"id":"qwen3-32b"}]},{"key":"idle","loaded_instances":[]}]}

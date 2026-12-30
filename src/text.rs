@@ -17,7 +17,7 @@ use std::borrow::Cow;
 
 /// Is this a character that a terminal or text renderer would act on
 /// rather than show?
-fn is_unsafe(c: char) -> bool {
+pub(crate) fn is_unsafe(c: char) -> bool {
     matches!(c,
         // C0 controls: ESC, BEL, backspace, carriage return... Tab and
         // newline too, as they break the table's layout.

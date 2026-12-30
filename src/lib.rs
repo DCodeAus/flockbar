@@ -20,12 +20,18 @@
 //!   text.rs      cleaning control characters out of text before it's shown
 //!   doctor.rs    `flockbar doctor`: a health report for bug reports
 //!   desktop_entry.rs  Linux launcher and autostart files (tray app, uninstall)
+//!   fuzzing.rs   checks run on random input by the fuzz tests (fuzz/) and `cargo test`
 
 pub mod agents;
 pub mod containers;
 pub mod desktop_entry;
 pub mod doctor;
 pub mod focus;
+// Entry points for the fuzz tests in fuzz/. Only built for them (the
+// `fuzzing` feature) and for `cargo test`, so it isn't part of the API.
+#[cfg(any(test, feature = "fuzzing"))]
+#[doc(hidden)]
+pub mod fuzzing;
 pub mod helpers;
 pub mod host;
 pub mod menu_layout;

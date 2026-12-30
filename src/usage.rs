@@ -298,13 +298,15 @@ fn gpu() -> Option<f32> {
 /// Find `"Device Utilization %"=12` in `ioreg` output. Macs with more than
 /// one GPU list each; take the busiest.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn parse_ioreg_gpu(out: &str) -> Option<f32> {
+pub(crate) fn parse_ioreg_gpu(out: &str) -> Option<f32> {
     const KEY: &str = "\"Device Utilization %\"=";
     out.match_indices(KEY)
         .filter_map(|(i, _)| {
             let rest = &out[i + KEY.len()..];
             let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-            digits.parse::<f32>().ok()
+            // A percentage can't be over 100. (A long run of digits would
+            // otherwise read as "infinity" and show as "GPU inf%".)
+            digits.parse::<f32>().ok().map(|p| p.min(100.0))
         })
         .reduce(f32::max)
 }
@@ -322,11 +324,16 @@ fn battery() -> Option<Battery> {
 /// ` -InternalBattery-0 (id=…)<TAB>7%; discharging; 0:46 remaining present: true`.
 /// Desktops (no battery) print no such line, so this returns None.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn parse_pmset_batt(out: &str) -> Option<Battery> {
+pub(crate) fn parse_pmset_batt(out: &str) -> Option<Battery> {
     let line = out.lines().find(|l| l.contains("InternalBattery"))?;
     let after_tab = line.split('\t').nth(1)?;
     let mut fields = after_tab.split(';').map(str::trim);
-    let percent = fields.next()?.trim_end_matches('%').parse().ok()?;
+    let percent = fields
+        .next()?
+        .trim_end_matches('%')
+        .parse::<u8>()
+        .ok()?
+        .min(100);
     let state = fields.next().unwrap_or("").to_string();
     let remaining = fields
         .next()
@@ -398,7 +405,7 @@ fn thermal() -> Option<String> {
 /// `pmset -g therm` says "No thermal warning level has been recorded" when
 /// all is well; otherwise it prints the warning level macOS has set.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn parse_pmset_therm(out: &str) -> String {
+pub(crate) fn parse_pmset_therm(out: &str) -> String {
     let warning = out.lines().map(str::trim).find(|l| {
         l.to_ascii_lowercase().contains("thermal warning level") && !l.starts_with("Note: No")
     });
@@ -474,6 +481,9 @@ mod tests {
         );
         // A desktop Mac: no battery line at all.
         assert_eq!(parse_pmset_batt("Now drawing from 'AC Power'\n"), None);
+        // Nonsense over 100% is capped.
+        let odd = " -InternalBattery-0 (id=4)\t180%; charging; 1:10 remaining\n";
+        assert_eq!(parse_pmset_batt(odd).unwrap().percent, 100);
     }
 
     #[test]
@@ -483,6 +493,10 @@ mod tests {
         let two = r#""Device Utilization %"=3 ... "Device Utilization %"=87"#;
         assert_eq!(parse_ioreg_gpu(two), Some(87.0));
         assert_eq!(parse_ioreg_gpu("nothing here"), None);
+        // Nonsense numbers are capped at 100%, never "inf".
+        let huge = format!("\"Device Utilization %\"={}", "9".repeat(60));
+        assert_eq!(parse_ioreg_gpu(&huge), Some(100.0));
+        assert_eq!(parse_ioreg_gpu("\"Device Utilization %\"=250"), Some(100.0));
     }
 
     #[test]
@@ -679,7 +693,9 @@ mod props {
     proptest! {
         #[test]
         fn pmset_batt_never_panics(out in any::<String>()) {
-            let _ = parse_pmset_batt(&out);
+            if let Some(b) = parse_pmset_batt(&out) {
+                prop_assert!(b.percent <= 100, "{}", b.percent);
+            }
         }
 
         /// A well-formed battery line comes back as the same reading.
@@ -718,7 +734,9 @@ mod props {
 
         #[test]
         fn ioreg_gpu_never_panics(out in any::<String>()) {
-            let _ = parse_ioreg_gpu(&out);
+            if let Some(g) = parse_ioreg_gpu(&out) {
+                prop_assert!((0.0..=100.0).contains(&g), "{}", g);
+            }
         }
 
         /// With several GPUs listed among other text, the busiest one wins.

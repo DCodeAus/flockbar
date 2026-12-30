@@ -10,3 +10,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # The fuzz-testing crate in fuzz/ has its own lock file.
+  - package-ecosystem: cargo
+    directory: /fuzz
+    schedule:
+      interval: weekly

@@ -3,3 +3,11 @@ dist/
 
 # macOS Finder metadata
 .DS_Store
+
+# Fuzz testing (fuzz/): the build, crash reports, coverage, and the inputs
+# libFuzzer adds to the corpus as it runs. Only the seed-* inputs are kept.
+fuzz/target/
+fuzz/artifacts/
+fuzz/coverage/
+fuzz/corpus/*/*
+!fuzz/corpus/*/seed-*

@@ -70,5 +70,10 @@ menubar = [
     "dep:block2",
 ]
 
+# Only for the fuzz tests in fuzz/ (see CONTRIBUTING.md): makes the
+# parsers reachable from there. Off by default; it adds nothing to the
+# programs.
+fuzzing = []
+
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }

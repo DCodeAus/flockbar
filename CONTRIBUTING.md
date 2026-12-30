@@ -174,7 +174,7 @@ server's reply) also gets a property test in that file's `mod props`. See
 
 ## Tests
 
-There are five layers. `cargo test` runs the first three, on every system.
+There are six layers. `cargo test` runs the first three, on every system.
 
 | Layer | Where | What it checks | Run it |
 |-------|-------|----------------|--------|
@@ -182,6 +182,7 @@ There are five layers. `cargo test` runs the first three, on every system.
 | **Property** | `mod props` at the bottom of each file in `src/` | Rules that must hold for *any* input. The [proptest](https://docs.rs/proptest) library makes up hundreds of inputs per test (random text, and random but well-formed command output) and checks, for example, that odd output never crashes flockbar and that what's written comes back the same when read. If one fails, it shrinks the input to the smallest one that still fails and prints it | `cargo test --lib props::` |
 | **Integration** | `tests/` | The real `flockbar` program, end to end. Each test starts harmless stand-in programs named like AI tools (`claude`, `codex`, ...), points flockbar at a throwaway Claude config folder with fake status files, and checks the table, `--json`, `--agent`, `--by-project`, `focus`, `uninstall`, colour and local model servers. Helpers are in `tests/common/mod.rs` | `cargo test --test cli` (also `--test json_contract`, `--test models`) |
 | **Smoke** | `scripts/smoke-test.sh` / `.ps1` | A quick end-to-end check of a release build, the way CI does it | `sh scripts/smoke-test.sh target/release/flockbar` |
+| **Fuzz** | `fuzz/`, with the checks in `src/fuzzing.rs` | The same "never crash" rules for every parser of outside text, searched far longer: cargo-fuzz generates millions of inputs, guided by which code each one reaches. Runs weekly in CI ([fuzz.yml](.github/workflows/fuzz.yml)); `cargo test` runs the same checks on random input | see [Fuzz testing](#fuzz-testing) |
 | **Coverage** | CI's `coverage` job | Which lines the tests run, as a table per file. For information; it never fails the build | see below |
 
 A few things worth knowing:
@@ -219,6 +220,41 @@ With Homebrew's Rust (no rustup), `brew install llvm` and point the tool at
 it first: `export LLVM_COV=$(brew --prefix llvm)/bin/llvm-cov
 LLVM_PROFDATA=$(brew --prefix llvm)/bin/llvm-profdata`. Its version needs to
 match `rustc -vV`'s LLVM version.
+
+### Fuzz testing
+
+Optional locally; CI runs every target for a minute each week. It needs
+nightly Rust through rustup (Homebrew's Rust can't do it) and runs on macOS
+and Linux:
+
+```sh
+rustup toolchain install nightly --profile minimal
+cargo install --locked cargo-fuzz
+cargo +nightly fuzz list                            # the targets
+cargo +nightly fuzz run ps_output                   # runs until stopped (Ctrl-C) or a crash
+cargo +nightly fuzz run ps_output -- -max_total_time=60   # one minute, as CI does
+```
+
+Each target is a one-line file in `fuzz/fuzz_targets/` that calls a check
+in [src/fuzzing.rs](src/fuzzing.rs); the checks run the parsers and assert
+rules that must always hold (no crash, no control characters left by
+`safe_text`, percentages from 0 to 100, and so on). The property tests at
+the bottom of that file run the same checks in `cargo test`, so a new
+parser of outside text gets a check there and, if it's a new kind of
+input, a new target. `fuzz/` is its own Cargo project, kept out of the
+main build; `cargo check --manifest-path fuzz/Cargo.toml` type-checks it on
+stable Rust.
+
+Each target starts from the `seed-*` files in `fuzz/corpus/<target>/`
+(small real examples) and adds the new inputs it finds there; those extra
+files are ignored by git. A crash is saved under `fuzz/artifacts/<target>/`
+(in CI, as the run's "fuzz-artifacts" download). To reproduce and fix one:
+
+```sh
+cargo +nightly fuzz run ps_output fuzz/artifacts/ps_output/crash-<hash>
+```
+
+then fix the bug and add that input as an ordinary unit test.
 
 ## Adding support for another AI tool
 
