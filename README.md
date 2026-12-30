@@ -285,13 +285,13 @@ drag Flockbar from Applications to the Bin.
 
 ## Contributing
 
-Help is welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), and see
-[How it works](docs/HOW-IT-WORKS.md) for a plain-English tour of the code.
-[Decision records](docs/decisions/README.md) explain the big choices, like
-why it's written in Rust and why it never reads conversations.
-New to Rust? [Onboarding](docs/ONBOARDING.md) gets you from clone to first change.
+Help is welcome. Pick the guide that fits:
 
-For engineers: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- [CONTRIBUTING.md](CONTRIBUTING.md): setting up, the checks to run, and the house rules.
+- [Onboarding](docs/ONBOARDING.md): new to Rust or this codebase? From clone to your first change, fast.
+- [Architecture](docs/ARCHITECTURE.md): the engineer's deep dive into how every part fits together.
+- [How it works](docs/HOW-IT-WORKS.md): a plain-English tour for anyone curious.
+- [Decision records](docs/decisions/README.md): why it's written in Rust, why it never reads conversations, and other big choices.
 
 ## For maintainers
 
