@@ -744,16 +744,16 @@ pub struct Timeline {
 }
 
 impl Timeline {
-    /// Start recording into `dir`: delete files that are too old, and load
-    /// what's already been recorded today (the app may have been
-    /// restarted).
+    /// Start recording into `dir`, loading what's already been recorded
+    /// today (the app may have been restarted). Old files aren't deleted
+    /// here: the menu bar app does that once a day, whether or not it's
+    /// recording (`tidy_timeline` in its main.rs, calling `prune`).
     pub fn start(dir: PathBuf, now: i64) -> Timeline {
         let today = local_day(now);
         // The folder is made here (and after clearing), never by a write:
         // if it's deleted while the app runs (by uninstall, or by hand),
         // it stays deleted.
         let _ = ensure_dir(&dir);
-        prune(&dir, today);
         let events = read_day(&dir, today);
         Timeline {
             dir,
@@ -768,9 +768,8 @@ impl Timeline {
     pub fn observe(&mut self, sessions: &[Session], now: i64) {
         let day = local_day(now);
         if day != self.today {
-            // A new day: tidy up old files once a day, and start today's
-            // summary from nothing.
-            prune(&self.dir, day);
+            // A new day: start today's summary from nothing. (Old files
+            // are tidied by the app once a day; see `start`.)
             self.today = day;
             self.events.clear();
         }
@@ -1389,6 +1388,30 @@ mod tests {
     }
 
     #[test]
+    fn a_new_day_leaves_old_files_to_the_daily_tidy() {
+        let dir = std::env::temp_dir().join(format!("fb-timeline-newday-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let now = now();
+        let mut tl = Timeline::start(dir.clone(), now);
+        tl.observe(&[session(1, "a", "busy")], now);
+        let old = Day {
+            year: 2001,
+            month: 1,
+            day: 1,
+        };
+        std::fs::write(dir.join(old.file_name()), "").unwrap();
+        // Two days on (whatever the time zone), the day rolls over and the
+        // summary starts again, but the old file is still there: only the
+        // app's once-a-day tidy (`prune`) deletes it.
+        let later = now + 2 * 86_400;
+        tl.observe(&[session(1, "a", "busy")], later);
+        assert!(dir.join(old.file_name()).is_file());
+        prune(&dir, local_day(later));
+        assert!(!dir.join(old.file_name()).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn files_are_written_read_capped_and_cleared() {
         let root = std::env::temp_dir().join(format!("fb-timeline-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1427,9 +1450,12 @@ mod tests {
         assert!(text.len() as u64 <= DAY_CAP);
         assert_eq!(text.matches("\"full\"").count(), 1);
 
-        // Old files go at start-up.
+        // Starting (or a new day) leaves old files to `prune`, which the
+        // app runs once a day.
         assert_eq!(days_stored(&dir), 2);
         let _ = Timeline::start(dir.clone(), now);
+        assert_eq!(days_stored(&dir), 2);
+        prune(&dir, local_day(now));
         assert_eq!(days_stored(&dir), 1);
 
         // Clearing deletes only our files, and keeps a folder with others.

@@ -543,16 +543,32 @@ fn start_timeline() -> Option<Timeline> {
 }
 
 /// Delete timeline files older than 14 days, at most once per local day
-/// (`tidied` remembers the last one), and only if the folder exists.
+/// (`tidied` remembers the last one), and only if the folder exists. This
+/// is the only place old files are deleted (timeline::Timeline doesn't),
+/// so they go even while the timeline is off.
 fn tidy_timeline(tidied: &mut Option<timeline::Day>) {
-    let day = timeline::local_day(timeline::now());
+    tidy_timeline_in(
+        tidied,
+        timeline::local_day(timeline::now()),
+        timeline::dir(),
+    );
+}
+
+/// `tidy_timeline` for a given day and folder (so a test can use its own).
+/// True if it tidied.
+fn tidy_timeline_in(
+    tidied: &mut Option<timeline::Day>,
+    day: timeline::Day,
+    dir: Option<std::path::PathBuf>,
+) -> bool {
     if *tidied == Some(day) {
-        return;
+        return false;
     }
     *tidied = Some(day);
-    if let Some(dir) = timeline::dir().filter(|d| d.is_dir()) {
+    if let Some(dir) = dir.filter(|d| d.is_dir()) {
         timeline::prune(&dir, day);
     }
+    true
 }
 
 /// The Today submenu's lines, or None when the timeline is off.
@@ -681,6 +697,41 @@ mod tests {
         assert_eq!(long.chars().count(), view::NOTE_MAX);
         assert!(long.ends_with('…'));
         assert_eq!(view::short_note("T", "No full stop"), "T: No full stop");
+    }
+
+    #[test]
+    fn old_timeline_files_are_tidied_once_a_day() {
+        use flockbar::timeline::{days_stored, Day};
+        let dir = std::env::temp_dir().join(format!("fb-tidy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = |day| Day {
+            year: 2001,
+            month: 1,
+            day,
+        };
+        let today = Day {
+            year: 2026,
+            month: 12,
+            day: 31,
+        };
+        std::fs::write(dir.join(old(1).file_name()), "").unwrap();
+        let mut tidied = None;
+        assert!(tidy_timeline_in(&mut tidied, today, Some(dir.clone())));
+        assert_eq!(days_stored(&dir), 0);
+        // Later the same day: not again.
+        std::fs::write(dir.join(old(2).file_name()), "").unwrap();
+        assert!(!tidy_timeline_in(&mut tidied, today, Some(dir.clone())));
+        assert_eq!(days_stored(&dir), 1);
+        // The next day: yes.
+        let tomorrow = Day {
+            year: 2027,
+            month: 1,
+            day: 1,
+        };
+        assert!(tidy_timeline_in(&mut tidied, tomorrow, Some(dir.clone())));
+        assert_eq!(days_stored(&dir), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
