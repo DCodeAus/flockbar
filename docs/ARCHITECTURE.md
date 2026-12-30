@@ -282,8 +282,10 @@ ignored file.
 
 ### 4.5 Host app and tmux
 
-`host::find_host` (`src/host.rs:97-147`) walks parents from the session's
-ppid, up to 64 hops, stopping at pid 1. At each step:
+`host::find_host` (`src/host.rs:97-157`) first checks whether the session
+itself is a tmux pane's process (`tmux new -s work claude`, no shell in
+between), then walks parents from the session's ppid, up to 64 hops,
+stopping at pid 1. At each step:
 
 - a parent that started after the session (`q.elapsed < p.elapsed`)
   means the real parent exited and the pid was reused, so the walk

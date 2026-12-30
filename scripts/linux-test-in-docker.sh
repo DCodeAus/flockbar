@@ -12,7 +12,9 @@
 #     4. a release build, and scripts/smoke-test.sh against it
 #     5. ShellCheck on install.sh and scripts/*.sh
 #   It uses Rust 1.95, the oldest version Flockbar supports, so it also
-#   catches code that needs a newer Rust.
+#   catches code that needs a newer Rust. CI uses the newest Rust, whose
+#   clippy has newer lints, so CI can still flag something this run
+#   doesn't (and the other way round).
 #
 # WHAT YOU NEED FIRST
 #   Docker running (Docker Desktop on a Mac). Run it from the top folder of
