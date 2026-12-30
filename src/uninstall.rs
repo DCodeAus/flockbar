@@ -220,7 +220,7 @@ if ($loc -and ($loc.TrimEnd('\') -eq $dir) -and -not (Test-Path -LiteralPath $di
 
     match spawned {
         Ok(_) => {
-            println!("Removing {} ...", shown(exe));
+            println!("Removing {} ...", shown(&exe));
             println!("flockbar will be gone in a moment, including its PATH entry and its");
             println!("Installed apps entry. Open a new terminal afterwards. (Claude Code itself was not touched.)");
             0
