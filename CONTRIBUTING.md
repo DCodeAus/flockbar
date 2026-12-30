@@ -134,9 +134,9 @@ To keep runs short, CI on a pull request:
   documentation (Markdown files, `docs/`, `site/`, `LICENSE`, or the issue
   and pull request templates). The first job, `changes`, compares the
   pull request with its base to decide; **CI passed** still reports a
-  result, so a documentation-only pull request isn't left waiting. That
-  includes the docs check (`sh scripts/check-docs.sh`), so run it yourself
-  when you change only docs;
+  result, so a documentation-only pull request isn't left waiting. The
+  docs check (`sh scripts/check-docs.sh`) has a job of its own that always
+  runs, so it checks documentation-only pull requests too;
 - cancels its older run when you push again to the same pull request;
 - skips the release-only builds (the universal macOS `.dmg`, the Intel Mac,
   ARM Windows and static Linux builds). Those run on every push to `main`
