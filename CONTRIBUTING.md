@@ -18,6 +18,8 @@ only talks to this computer) are written up as
 proposing a change that goes against one, and add a new record when you make
 a choice like that yourself.
 
+For engineers: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## Setting up
 
 1. **Install Rust.** The easiest way on any system is [rustup.rs](https://rustup.rs).
@@ -319,6 +321,8 @@ Please **don't** open a public issue. Follow [SECURITY.md](SECURITY.md) to
 report it privately (**Security › Report a vulnerability** on GitHub).
 
 ## Where to start
+
+New to Rust or to this codebase? Read [Onboarding](docs/ONBOARDING.md) first.
 
 Look for issues labelled
 [**good first issue**](https://github.com/DCodeAus/flockbar/labels/good%20first%20issue).

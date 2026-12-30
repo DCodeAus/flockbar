@@ -6,6 +6,8 @@ You don't need to know Rust. Each step has a **Try it yourself** box with
 commands you can paste into your own terminal to watch that step happen by
 hand. They only *read* things; none of them change anything.
 
+For engineers: [docs/ARCHITECTURE.md](ARCHITECTURE.md).
+
 - [The big picture](#the-big-picture)
 - [Words you'll see](#words-youll-see)
 - [Step 1: list every running program](#step-1-list-every-running-program)
