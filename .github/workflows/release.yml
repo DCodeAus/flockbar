@@ -51,6 +51,9 @@ concurrency:
 jobs:
   # Decide whether to release, and what to call it.
   plan:
+    # Only ever release main. Every job then checks out the commit this run
+    # started from (github.sha), never a commit worked out along the way.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -63,7 +66,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: main
           fetch-depth: 0 # all history and tags, to find the newest release
 
       - name: Decide
@@ -134,7 +136,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.sha }}
 
       # musl gives a fully static Linux binary that runs on any distro.
       - name: musl tools
@@ -193,7 +194,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.sha }}
 
       - name: Rust toolchain
         run: |
@@ -236,7 +236,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.sha }}
 
       - name: GTK and AppIndicator development files
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev
@@ -296,7 +295,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ needs.plan.outputs.version }}
-          SHA: ${{ needs.plan.outputs.sha }}
+          SHA: ${{ github.sha }}
           REPO: ${{ github.repository }}
         run: gh release create "$TAG" dist/* --repo "$REPO" --target "$SHA" --title "$TAG" --generate-notes
 
