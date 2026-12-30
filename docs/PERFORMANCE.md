@@ -23,9 +23,12 @@ for containers), and how many sessions have no Claude Code status file
 
 From `snapshot` in `src/lib.rs`:
 
-1. **Read the process list** from the operating system. On macOS and Linux
-   that's two runs of `ps` (`src/procs.rs`); on Windows, the `sysinfo`
-   library.
+1. **Read the process list** from the operating system (`src/procs.rs`).
+   On macOS that's `sysctl` calls, the same ones `ps` makes
+   (`src/procs/macos.rs`); on Linux, the files in `/proc`
+   (`src/procs/linux.rs`); on Windows, the `sysinfo` library. Until
+   recently macOS and Linux ran `ps` twice instead, which is still the
+   fallback if the direct reading fails (see "Before and after" below).
 2. **Take CPU and memory readings** for every process (`src/usage.rs`, via
    `sysinfo`). A fresh reading needs two samples a moment apart, so a
    one-off `flockbar` waits 200 ms between them. The menu bar app and
@@ -96,18 +99,24 @@ refresh together (detect, link, building each session, ordering).
 | 5,000 | 50 | 489 µs | 513 µs | 648 µs |
 | 5,000 | 200 | 578 µs | 677 µs | 866 µs |
 
-The steps that only look at the sessions (N doesn't matter to them):
+The steps that only look at the sessions (N doesn't matter to them),
+after grouping and the menu were made linear (before in brackets, measured
+the same day; see "Before and after"):
 
 | S sessions | project::group | table | table by project | menu (simple) | menu (detailed) |
 |-----------:|---------------:|------:|-----------------:|--------------:|----------------:|
-| 5 | 0.7 µs | 16 µs | 15 µs | 12 µs | 7 µs |
-| 50 | 48 µs | 131 µs | 179 µs | 305 µs | 179 µs |
-| 200 | 712 µs | 541 µs | 1.4 ms | 3.7 ms | 1.5 ms |
+| 5 | 0.6 µs (0.6 µs) | 13 µs | 16 µs (16 µs) | 10 µs (11 µs) | 7 µs (7 µs) |
+| 50 | 7.5 µs (51 µs) | 120 µs | 156 µs (182 µs) | 100 µs (293 µs) | 65 µs (167 µs) |
+| 200 | 28 µs (935 µs) | 470 µs | 609 µs (1.1 ms) | 390 µs (2.9 ms) | 256 µs (1.8 ms) |
+
+The plain table didn't change (it doesn't group).
 
 ### `flockbar --json` end to end
 
-About 750 to 790 processes, 3 sessions, 10 runs, done twice about half an
-hour apart (the second set in brackets):
+The first measurements, while the process list still came from `ps`. About
+750 to 790 processes, 3 sessions, 10 runs, done twice about half an hour
+apart (the second set in brackets). The current numbers are under "Before
+and after".
 
 | | median | range |
 |---|---:|---:|
@@ -127,8 +136,8 @@ Where the time goes, from timing each outside command on its own:
 |------|-------:|
 | Wait between the two CPU samples (one-off runs only) | 200 ms |
 | `docker ps` (only when Docker is installed) | 136 ms |
-| `ps` for the short columns | 59 ms |
-| `ps` for the full command lines | 55 ms |
+| `ps` for the short columns (now replaced, see below) | 59 ms |
+| `ps` for the full command lines (now replaced) | 55 ms |
 | `ioreg` (GPU) | 25 ms |
 | `pmset -g batt` and `pmset -g therm` | 22 ms |
 | `sysctl` (memory pressure) | 3 ms |
@@ -137,7 +146,8 @@ Where the time goes, from timing each outside command on its own:
 
 ### Menu bar app at rest
 
-Started as above and left alone for 2 minutes, sampled every 5 seconds
+The first measurements, with `ps`; the current ones are under "Before and
+after". Started as above and left alone for 2 minutes, sampled every 5 seconds
 (24 samples). It found the 3 real Claude Code sessions by name, without
 their status files.
 
@@ -161,8 +171,8 @@ to about 5 ms):
 
 | Command, per refresh | CPU |
 |------|----:|
-| `ps` for the short columns | 55 ms |
-| `ps` for the full command lines | 50 ms |
+| `ps` for the short columns (now replaced) | 55 ms |
+| `ps` for the full command lines (now replaced) | 50 ms |
 | `docker ps` (only when Docker is installed) | 30 ms |
 | `ioreg` (GPU) | 20 ms |
 | `pmset -g batt` and `pmset -g therm` | 15 ms |
@@ -175,24 +185,82 @@ one (the empty config folder), which explains most of the gap up to 10%.
 In normal use, with status files, the estimate is about 170 ms every 3
 seconds plus the app's own 1.2%: **about 7% of one core**.
 
+### Before and after
+
+Two changes came out of the numbers above: reading the process list
+directly instead of running `ps` twice (macOS and Linux), and building the
+lookups for grouping and the menu once per refresh instead of once per
+session. Measured on the same Mac and day as each other, about 770 to 790
+processes, 3 Claude Code sessions. "Before" is the build just before the
+change; the two builds were run alternately (one-off runs) or side by side
+(menu bar app) so both saw the same load.
+
+**Reading the process list** (20 times each in one test process, release
+build; `cargo test --release --lib matches_ps -- --ignored --nocapture`):
+
+| | Before (`ps` twice) | After (direct) |
+|---|---:|---:|
+| Time per listing | 112 ms | 15 ms |
+| CPU per listing | about 110 ms (in two `ps` processes) | about 15 ms (in Flockbar) |
+
+**`flockbar --json`**, 10 runs each, alternating, after one untimed warm-up
+run of each:
+
+| | Before | After |
+|---|---:|---:|
+| Wall time, median | 0.55 s (0.53 to 0.57) | 0.47 s (0.44 to 0.47) |
+| CPU time (user + system, with the commands it runs), median | 0.19 s | 0.11 s |
+| Maximum resident set size | 30.6 MB | 30.8 MB |
+
+The rest of a one-off run is mostly the 200 ms wait between CPU samples
+and `docker ps`.
+
+**Menu bar app**, both builds running side by side for 123 s under
+`/usr/bin/time -l` (which adds up the CPU of the app and every command it
+ran), with the Mac kept awake (`caffeinate -i`; an earlier attempt was
+thrown away because the Mac slept part way through). Run twice: once with
+status files for the 3 sessions, as in normal use, and once with an empty
+config folder as in the first measurements, which adds an `lsof` per
+session per refresh:
+
+| | Before | After |
+|---|---:|---:|
+| With status files: the app and its commands | 7.7 s of CPU: **6.3% of one core** | 4.3 s: **3.5% of one core** |
+| With status files: the app's own CPU | 1.4 s: 1.1% | 2.1 s: 1.7% |
+| No status files: the app and its commands | 11.7 s: 9.5% | 8.8 s: 7.1% |
+| Resident memory (RSS) at the end | 80 MB | 79 MB |
+
+The app's own CPU goes up a little because it now does the listing itself,
+but that's far less than the two `ps` processes it no longer starts. (The
+status files were made up for the test: the right process ids and start
+times, a placeholder name and folder.)
+
+**What the direct listing gives up.** macOS shows a process's command line
+only to its owner and to root, and `ps` is installed setuid root. So for
+other users' processes, mostly system services, Flockbar now knows the
+program's path but not its options. None of those are sessions or the apps
+sessions live in. Comparing the two listings field by field on this Mac
+(the `matches_ps` test), the parent, terminal, run time, name and path
+agreed for every process of the user's own, and only those other users'
+options differed. (One more small difference: `ps` writes control
+characters in a command line as `\012` and so on; the direct listing keeps
+them as they are. Command lines are never shown.)
+
 ## What dominates
 
 **The operating system, not Flockbar's own code.** On this Mac a one-off
-`flockbar` takes about 0.58 s, and the in-memory work is about 0.1 ms of
-that. The rest is the 200 ms CPU-sampling wait, running `ps` twice
-(about 115 ms), `docker ps` when Docker is installed (about 135 ms), and
-the machine readings.
+`flockbar` takes about 0.47 s, and the in-memory work is about 0.1 ms of
+that. The rest is the 200 ms CPU-sampling wait, `docker ps` when Docker
+is installed (about 135 ms), the machine readings, and reading the process
+list (about 15 ms, down from about 115 ms for the two `ps` runs it
+replaced).
 
-The menu bar app skips the wait but runs the same commands every 3
-seconds. Those commands, mostly the two `ps` runs, use far more CPU than
-the app itself: about 7% of one core in all, against 1.2% for the app.
-That's the part worth making cheaper.
+The menu bar app skips the wait but runs the remaining commands every 3
+seconds. With the process list read directly, the app and its commands
+use about 3.5% of one core in normal use, down from about 6%.
 
-Ways to make it cheaper, roughly in order of payoff:
+Ways to make it cheaper still, roughly in order of payoff:
 
-- Read the process list with one `ps` call instead of two, or ask the
-  system directly (as the Windows build already does through `sysinfo`)
-  instead of starting `ps` at all.
 - Remember each session's folder instead of running `lsof` for it on
   every refresh (a process's folder rarely changes).
 - Ask Docker less often than every refresh, or only when Docker Desktop
@@ -202,19 +270,21 @@ Ways to make it cheaper, roughly in order of payoff:
 ## How it scales
 
 - **With N (processes):** linear. Detecting AI tools costs about 0.1 µs
-  per process (480 µs for 5,000). `ps` itself also grows with N.
+  per process (480 µs for 5,000). Reading the process list also grows with
+  N: on macOS it reads one command line per process.
 - **With S (sessions):** the walks up the process tree are capped at 64
   steps per session (`host::find_host`, `helpers::find_parents`), so
   linking grows linearly with S.
-- **Grouping by project and laying out the menu grow faster than S.**
-  `project::group` and the menu's session lines call
-  `helpers::top_level` once per session, and each call builds a lookup
-  table of every session again, so the cost grows with S squared: going
-  from 50 to 200 sessions (4 times as many) made `project::group` 15 times
-  slower and the simple menu 12 times slower. At 200 sessions the simple
-  menu takes 3.7 ms, still small next to `ps`, and few people run more
-  than a handful of sessions. If it ever needs fixing, build the parent
-  table once and pass it in.
+- **Grouping by project and laying out the menu** are linear in S. They
+  used to grow with S squared: `project::group` and the menu's session
+  lines called `helpers::top_level` once per session, and each call built
+  a lookup table of every session again (and the project view of the
+  table searched the list for each row). Going from 50 to 200 sessions
+  made `project::group` about 18 times slower and the simple menu 10 times
+  slower. Now `helpers::Tree` and the other lookups are built once per
+  call, and the same step takes about 4 times as long for 4 times the
+  sessions (see the table above). A property test checks the results are
+  the same as the old code's on random session lists.
 
 ## Reproducing
 
@@ -223,12 +293,18 @@ Ways to make it cheaper, roughly in order of payoff:
 cargo bench
 cargo bench -- detect          # just one step
 
-# 2. flockbar --json end to end
+# 2. The process list, read directly and through ps, compared field by
+#    field and timed (macOS)
+cargo test --release --lib matches_ps -- --ignored --nocapture
+
+# 3. flockbar --json end to end
 cargo build --locked --release
 ps -A | wc -l                  # processes on the machine (minus 1 for the header)
 for i in $(seq 10); do /usr/bin/time -l target/release/flockbar --json >/dev/null; done
 
-# 3. The menu bar app at rest (macOS). An empty config folder means no
+# 4. The menu bar app at rest (macOS). Keep the Mac awake for the whole
+#    run (caffeinate -i in front of the commands below), or a sleep in the
+#    middle makes the CPU share look smaller than it is. An empty config folder means no
 #    status files; a separate HOME keeps it apart from an installed copy.
 sh scripts/build-macos-app.sh
 scratch=$(mktemp -d)
@@ -254,8 +330,9 @@ too noisy for timings.
 ## Caveats
 
 - One machine, one day. A quieter Mac, an Intel Mac, Linux (which reads
-  folders from `/proc` instead of running `lsof`) and Windows (no `ps`)
-  will all differ. Numbers from other machines are welcome.
+  processes and folders from `/proc` instead of running `ps` and `lsof`)
+  and Windows (`sysinfo`) will all differ. The Linux listing hasn't been
+  timed yet. Numbers from other machines are welcome.
 - The machine was busy during the measurements. That makes the
   end-to-end times a little slower than on an idle machine.
 - CPU times of the outside commands come from the system's process

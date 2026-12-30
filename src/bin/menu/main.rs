@@ -48,9 +48,10 @@
 //!   * The menu bar needs an "event loop": the app sits waiting for things
 //!     to happen (a click, a new list of sessions) and reacts to each one.
 //!     `tao` provides that loop; `tray-icon` provides the icon and menu.
-//!   * Finding sessions runs `ps`, which takes a moment. It runs on a
-//!     separate background thread every few seconds and posts the result to
-//!     the event loop, so the menu never freezes while it works.
+//!   * Finding sessions reads the process list and runs a few system
+//!     tools, which takes a moment. It runs on a separate background thread
+//!     every few seconds and posts the result to the event loop, so the
+//!     menu never freezes while it works.
 //!   * When only the numbers change, each line's text is updated in place;
 //!     the menu is only rebuilt when a session starts or ends (or a setting
 //!     changes). So it doesn't flicker or close while you're looking at it.

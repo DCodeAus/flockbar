@@ -10,6 +10,13 @@ release on GitHub also lists the pull requests it includes.
 
 ### Changed
 
+- Lighter on CPU. On macOS and Linux the process list is now read
+  straight from the system instead of by running `ps` twice every
+  refresh. That nearly halves the menu bar app's CPU use (from about 6% of
+  one core to about 3.5%, counting the commands it runs) and takes about
+  85 ms off a one-off `flockbar`. Grouping sessions by project
+  and laying out the menu no longer slow down sharply with many sessions
+  (the menu is about 7 times faster with 200).
 - Releases now go out once a week (Mondays at 9am Queensland time, with
   retries that afternoon) when something has changed, instead of after
   every merge.
