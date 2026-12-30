@@ -38,6 +38,11 @@ jobs:
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # A fixed nightly, so a change in nightly Rust can't break the run
+      # from one week to the next. Bump the date now and then (Dependabot
+      # doesn't update Rust toolchains).
+      FUZZ_TOOLCHAIN: nightly-2026-12-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,7 +52,7 @@ jobs:
       # options). The pinned version of cargo-fuzz is built from source.
       - name: Rust toolchain and cargo-fuzz
         run: |
-          rustup toolchain install nightly --profile minimal
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
           cargo install cargo-fuzz --locked --version 0.13.2
 
       # Every target runs even if an earlier one fails, so one crash
@@ -55,9 +60,9 @@ jobs:
       - name: Fuzz each target for 60 seconds
         run: |
           failed=""
-          for target in $(cargo +nightly fuzz list); do
+          for target in $(cargo "+$FUZZ_TOOLCHAIN" fuzz list); do
             echo "::group::$target"
-            if ! cargo +nightly fuzz run "$target" -- -max_total_time=60; then
+            if ! cargo "+$FUZZ_TOOLCHAIN" fuzz run "$target" -- -max_total_time=60; then
               failed="$failed $target"
             fi
             echo "::endgroup::"
