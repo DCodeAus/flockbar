@@ -385,11 +385,12 @@ pub fn run(cmd: &str, args: &[&str]) -> String {
     run_for(cmd, args, RUN_LIMIT).unwrap_or_default()
 }
 
-/// How long we wait for the rest of a tool's output once it has exited
-/// (or been stopped). Normally the pipe closes the moment the tool ends.
+/// The least time we wait for the rest of a tool's output once it has
+/// exited (otherwise we wait until its time limit runs out). Normally the
+/// pipe closes the moment the tool ends and the output is there at once.
 /// It only stays open if the tool left a program of its own running in
-/// the background, holding the pipe; then we stop waiting after this long
-/// instead of waiting for that program to finish.
+/// the background, holding the pipe; then we stop waiting instead of
+/// waiting for that program to finish.
 const DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Like `run`, but gives up after `limit`: the tool is stopped and None
@@ -446,10 +447,15 @@ pub fn run_for(cmd: &str, args: &[&str], limit: std::time::Duration) -> Option<S
     }
     // It has exited. Its output is normally complete at once, but a
     // program it left running in the background could hold the pipe open
-    // for ever, so wait only a little. If that happens the output may be
-    // incomplete, so we give nothing rather than half an answer; the
+    // for ever, so wait only until the time limit (or at least
+    // DRAIN_LIMIT, so a busy computer that is slow to run the helper
+    // thread doesn't lose a tool's answer). If that happens the output may
+    // be incomplete, so we give nothing rather than half an answer; the
     // helper thread is left behind and ends when the pipe finally closes.
-    let out = output.recv_timeout(DRAIN_LIMIT).ok()?;
+    let wait = deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .max(DRAIN_LIMIT);
+    let out = output.recv_timeout(wait).ok()?;
     Some(String::from_utf8_lossy(&out).into_owned())
 }
 
@@ -605,9 +611,10 @@ mod tests {
     fn tools_that_leave_a_background_program_holding_the_output() {
         use std::time::{Duration, Instant};
         // `sh` exits at once, but the `sleep` it started keeps the output
-        // pipe open. We must not wait the 10 seconds for it.
+        // pipe open. We must not wait the 30 seconds for it, only until
+        // the time limit.
         let started = Instant::now();
-        let out = run_for("sh", &["-c", "sleep 10 & echo hi"], Duration::from_secs(2));
+        let out = run_for("sh", &["-c", "sleep 30 & echo hi"], Duration::from_secs(1));
         assert_eq!(out, None);
         assert!(
             started.elapsed() < Duration::from_secs(3),
@@ -629,8 +636,12 @@ mod tests {
         );
         // `run` has a limit too, and gives "" for a tool it gave up on.
         let started = Instant::now();
-        assert_eq!(run("sh", &["-c", "sleep 10 & echo hi"]), "");
-        assert!(started.elapsed() < RUN_LIMIT, "{:?}", started.elapsed());
+        assert_eq!(run("sh", &["-c", "sleep 30 & echo hi"]), "");
+        assert!(
+            started.elapsed() < RUN_LIMIT + Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
         // An ordinary tool still gives its whole output.
         assert_eq!(run("sh", &["-c", "echo one; echo two"]), "one\ntwo\n");
     }
