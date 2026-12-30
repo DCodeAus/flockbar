@@ -17,7 +17,8 @@
 //! HELPERS DON'T WAIT FOR YOU
 //!   A helper agent (a session started by another session, see helpers.rs)
 //!   reports back to the session that started it, not to you. So helpers
-//!   never trigger a notification; only top-level sessions do.
+//!   never trigger a notification; only top-level sessions do. A helper
+//!   whose parent isn't listed (it has exited) counts as top-level.
 
 use crate::Session;
 use std::collections::HashMap;
@@ -44,9 +45,19 @@ impl Watcher {
     /// from busy to idle after working for at least the minimum time.
     pub fn update(&mut self, sessions: &[Session], now: u64) -> Vec<Session> {
         let mut finished = Vec::new();
-        // Helpers are skipped entirely (see the note at the top).
-        for s in sessions.iter().filter(|s| s.parent_pid.is_none()) {
+        // Helpers are skipped (see the note at the top). A helper whose
+        // parent isn't in the list (hidden, or it has exited) counts as
+        // top-level, the same rule the table and menu use.
+        let depths = crate::helpers::depths(sessions);
+        for (s, depth) in sessions.iter().zip(depths) {
             let key = key(s);
+            if depth > 0 {
+                // Forget any turn it started while it was top-level, so it
+                // can't send a stale notification if it becomes top-level
+                // again later.
+                self.busy_since.remove(&key);
+                continue;
+            }
             match s.status.as_str() {
                 "busy" => {
                     self.busy_since.entry(key).or_insert(now);
@@ -203,6 +214,31 @@ mod tests {
         parent.status = "idle".into();
         let done = w.update(&[parent, helper], 210);
         assert_eq!(done.iter().map(|s| s.pid).collect::<Vec<_>>(), [12]);
+    }
+
+    #[test]
+    fn a_turn_from_before_it_became_a_helper_is_forgotten() {
+        let mut w = Watcher::new(20);
+        let parent = session(12, "idle");
+        let mut s = session(34, "busy");
+        // Busy while top-level (its parent wasn't listed yet)...
+        w.update(&[s.clone()], 100);
+        // ...then shown as a helper for a while...
+        s.parent_pid = Some(12);
+        w.update(&[parent.clone(), s.clone()], 110);
+        // ...then top-level again and idle: that old turn doesn't count.
+        s.status = "idle".into();
+        assert!(w.update(&[s], 200).is_empty());
+    }
+
+    #[test]
+    fn a_helper_whose_parent_is_gone_counts_as_top_level() {
+        let mut w = Watcher::new(20);
+        let mut s = session(34, "busy");
+        s.parent_pid = Some(12); // 12 isn't in the list
+        w.update(&[s.clone()], 100);
+        s.status = "idle".into();
+        assert_eq!(w.update(&[s], 200).len(), 1);
     }
 
     #[test]

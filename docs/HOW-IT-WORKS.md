@@ -154,7 +154,8 @@ Here 34 is a helper of 12. This is what happens when a session runs
   under its parent with `└ ` before its name, also with `--by-project` (it
   goes in its parent's project even if its folder is elsewhere). The totals
   say how many there are: "5 sessions (2 helpers)". `flockbar doctor`
-  mentions them under "Finding sessions".
+  mentions them under "Finding sessions". The menu bar's "2 busy" (and the
+  busy and idle counts in the menu) count top-level sessions only.
 - **No double counting.** A parent's CPU and memory leave out its helpers
   and what they started; each helper's row has its own. Adding up every row
   counts each process once.
@@ -162,7 +163,12 @@ Here 34 is a helper of 12. This is what happens when a session runs
   menu (or `flockbar focus <its pid>`) jumps to the top-level session's
   window.
 - **No "waiting for you".** A helper reports back to the session that
-  started it, not to you, so it never sends a notification.
+  started it, not to you, so it never sends a notification. One whose
+  parent has gone counts as top-level again.
+- **With `--agent`.** Helpers are found among every session, so
+  `parent_pid` is still set when the parent is hidden; the helper is then
+  drawn as top-level, and its CPU and memory are counted in its own row
+  only. A hidden helper's use stays in its parent's row.
 - **Why stop at an app.** If a session opens a new terminal window and
   someone starts an agent in it, that agent has its own window: it's a
   session of its own, not a helper.

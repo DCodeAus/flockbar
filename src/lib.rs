@@ -158,15 +158,16 @@ pub fn snapshot(only: Option<&str>, sampler: &mut usage::Sampler) -> Snapshot {
     // Which sessions were started by another one (see helpers.rs).
     let pids: Vec<u32> = found.iter().map(|(p, _, _)| p.pid).collect();
     let parents = helpers::find_parents(&pids, &by_pid);
+    // Now keep only the tools asked for (`--agent`).
+    found.retain(|(_, agent, _)| only.is_none_or(|o| o.eq_ignore_ascii_case(agent.id)));
     // Each row counts its own processes only: a parent's CPU and memory
-    // leave out its helpers, which have rows of their own.
-    let all_sessions: HashSet<u32> = pids.iter().copied().collect();
+    // leave out its helpers, which have rows of their own. Only helpers
+    // that are shown are left out; a helper hidden by `--agent` stays in
+    // its parent's figure, so its use isn't lost from the table.
+    let shown: HashSet<u32> = found.iter().map(|(p, _, _)| p.pid).collect();
 
     let mut out = Vec::new();
     for (p, agent, file) in found {
-        if only.is_some_and(|o| !o.eq_ignore_ascii_case(agent.id)) {
-            continue;
-        }
         let f = file.cloned().unwrap_or_default();
         let host = host::find_host(p, &by_pid, &tmux);
         let cwd = f.cwd.or_else(|| procs::cwd_of(p.pid)).unwrap_or_default();
@@ -188,7 +189,7 @@ pub fn snapshot(only: Option<&str>, sampler: &mut usage::Sampler) -> Snapshot {
             kind: f.kind.unwrap_or_default(),
             entrypoint: f.entrypoint.unwrap_or_default(),
             session_id: f.session_id.unwrap_or_default(),
-            usage: sampler.tree_without(p.pid, &children, &all_sessions),
+            usage: sampler.tree_without(p.pid, &children, &shown),
             host,
         });
     }

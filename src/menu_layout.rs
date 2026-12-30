@@ -181,16 +181,28 @@ pub fn title(sessions: &[Session], m: &Machine, opts: Options) -> String {
     parts.join(" · ")
 }
 
-/// How many sessions are busy.
+/// How many top-level sessions are busy. Helper agents (see helpers.rs)
+/// aren't counted: "2 busy" in the menu bar means two sessions you started
+/// are working, however many helpers they've handed work to.
 pub fn busy_count(sessions: &[Session]) -> usize {
-    sessions.iter().filter(|s| s.status == "busy").count()
+    status_count(sessions, "busy")
+}
+
+/// How many top-level sessions have this status.
+fn status_count(sessions: &[Session], status: &str) -> usize {
+    sessions
+        .iter()
+        .zip(crate::helpers::depths(sessions))
+        .filter(|(s, depth)| *depth == 0 && s.status == status)
+        .count()
 }
 
 /// "3 sessions · 1 busy · 2 idle", "5 sessions (2 helpers) · 1 busy ·
-/// 4 idle", or "No AI coding sessions running".
+/// 2 idle", or "No AI coding sessions running". Busy and idle count
+/// top-level sessions only, like the menu bar title.
 pub fn session_count(sessions: &[Session]) -> String {
     let busy = busy_count(sessions);
-    let idle = sessions.iter().filter(|s| s.status == "idle").count();
+    let idle = status_count(sessions, "idle");
     if sessions.is_empty() {
         return "No AI coding sessions running".to_string();
     }
@@ -568,7 +580,7 @@ mod tests {
         assert_eq!(
             texts(&l.main),
             vec![
-                vec!["3 sessions (2 helpers) · 2 busy · 1 idle · CPU 23% · GPU 11%"],
+                vec!["3 sessions (2 helpers) · 1 busy · 0 idle · CPU 23% · GPU 11%"],
                 vec![
                     "●  Add login page — Ghostty",
                     "    └ ●  Run the tests — Ghostty",
@@ -576,6 +588,13 @@ mod tests {
                 ],
             ]
         );
+        // The menu bar counts only the top-level session as busy.
+        assert_eq!(busy_count(&s), 1);
+        let hide = Options {
+            cpu_gpu_in_title: false,
+            ..SIMPLE
+        };
+        assert_eq!(title(&s, &machine(), hide), "1 busy");
         // Every line jumps to the top-level session's window.
         assert!(l.main[1].iter().all(|x| x.jump == Some(12)));
         // Each keeps its own key, so the menu can tell them apart.

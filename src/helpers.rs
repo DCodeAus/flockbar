@@ -50,6 +50,8 @@ pub fn find_parents(sessions: &[u32], by_pid: &HashMap<u32, &Proc>) -> HashMap<u
             continue;
         };
         let mut cur = by_pid.get(&p.ppid).copied();
+        // How long the process one step down the chain has been running.
+        let mut below = p.elapsed;
         let mut hops = 0;
         while let Some(q) = cur {
             hops += 1;
@@ -58,12 +60,14 @@ pub fn find_parents(sessions: &[u32], by_pid: &HashMap<u32, &Proc>) -> HashMap<u
             if hops > 64 || q.pid <= 1 || q.pid == pid {
                 break;
             }
-            // A parent must have started before its child. If it didn't,
-            // the real parent has exited and its id was given to an
-            // unrelated program, so stop rather than guess.
-            if q.elapsed < p.elapsed {
+            // A parent must have started before its child, at every step
+            // up the chain. If it didn't, the real parent has exited and
+            // its id was given to an unrelated program, so stop rather
+            // than guess.
+            if q.elapsed < below {
                 break;
             }
+            below = q.elapsed;
             if known.contains(&q.pid) {
                 out.insert(pid, q.pid);
                 break;
@@ -259,6 +263,20 @@ pub(crate) mod tests {
             proc(34, 33, "codex", 600),
         ];
         let parents = find_parents(&[12, 22, 32, 34], &table(&procs));
+        assert!(parents.is_empty(), "{parents:?}");
+    }
+
+    #[test]
+    fn a_reused_id_higher_up_the_chain_breaks_it() {
+        let procs = [
+            // 12 is an old session. Its shell 13 exited and the id went
+            // to a newer shell, which looks like the parent of 20's shell.
+            proc(12, 1, "claude", 900),
+            proc(13, 12, "zsh", 100),
+            proc(14, 13, "zsh", 500),
+            proc(20, 14, "claude", 50),
+        ];
+        let parents = find_parents(&[12, 20], &table(&procs));
         assert!(parents.is_empty(), "{parents:?}");
     }
 
