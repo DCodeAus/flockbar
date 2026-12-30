@@ -21,6 +21,9 @@ and each release on GitHub also lists the pull requests it includes.
   `--watch` mode): it swaps the new file into place instead of copying over
   the old one. On Windows, `install.ps1` says to close it first instead of
   stopping with Windows' own error.
+- The command-line table's "busy" and "idle" counts (in the footer and the
+  `--by-project` headings) now count only sessions you started, like the
+  menu bar; helper agents are shown separately as "(N helpers)".
 
 ## [0.1.0] - 2026-12-30
 
