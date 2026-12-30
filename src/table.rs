@@ -385,18 +385,19 @@ fn cut_right(s: &str, max: usize) -> String {
     if width_of(s) <= max {
         return s.to_string();
     }
-    let mut keep = String::new();
+    // Room for the "…" (one column) must be left. A character's width
+    // depends only on the ones before it, so the part kept is exactly as
+    // wide as counted here.
+    let mut end = 0;
     let mut used = 0;
-    for c in s.chars() {
-        let w = char_width(c);
-        // Room for the "…" (one column) must be left.
+    for (i, w) in widths(s) {
         if used + w + 1 > max {
             break;
         }
-        keep.push(c);
         used += w;
+        end = i + s[i..].chars().next().map_or(0, char::len_utf8);
     }
-    format!("{keep}…")
+    format!("{}…", &s[..end])
 }
 
 /// Shorten from the start, so the end of a path stays visible:
@@ -408,15 +409,24 @@ fn cut_left(s: &str, max: usize) -> String {
     }
     let mut start = s.len();
     let mut used = 0;
-    for (i, c) in s.char_indices().rev() {
-        let w = char_width(c);
+    for (i, w) in widths(s).into_iter().rev() {
         if used + w + 1 > max {
             break;
         }
         start = i;
         used += w;
     }
-    format!("…{}", &s[start..])
+    // Starting part-way through an emoji can make the result wider than
+    // counted above (a skin tone on its own takes two columns, and a
+    // U+FE0F straight after the "…" widens it), so check, and drop
+    // characters from the front until it fits.
+    loop {
+        let out = format!("…{}", &s[start..]);
+        if start >= s.len() || width_of(&out) <= max.max(1) {
+            return out;
+        }
+        start += s[start..].chars().next().map_or(1, char::len_utf8);
+    }
 }
 
 /// How many columns a terminal gives this text. Most characters take
@@ -424,17 +434,40 @@ fn cut_left(s: &str, max: usize) -> String {
 /// two, and accents written as separate marks take none, so counting
 /// characters would push the following columns out of line.
 ///
-/// This covers the common cases without pulling in a library: it is a
-/// close match for what terminals do, not an exact one. An emoji built
-/// from several joined emoji (a family, a flag) counts as each of its
-/// parts, so it can come out wider than the terminal draws it; the row
-/// then has a little extra space, never too little.
+/// This covers the common cases without pulling in a library. Where it
+/// can't be exact it errs on the wide side, so a row may get a little
+/// extra space but never too little: an emoji built from several joined
+/// emoji (a family, a flag) counts as each of its parts, and a symbol
+/// asked to be drawn as an emoji (with U+FE0F after it, as in ❤️) counts
+/// as two columns even in terminals that draw it in one.
 fn width_of(s: &str) -> usize {
-    s.chars().map(char_width).sum()
+    widths(s).into_iter().map(|(_, w)| w).sum()
 }
 
-// Marks drawn on the character before (accents, emoji colour and
-// style selectors) and invisible joiners take no room.
+/// Each character's place in `s` (in bytes) and its width in columns,
+/// taking the character before it into account:
+///   * U+FE0F after a one-column symbol asks for it to be drawn as an
+///     emoji, two columns, so it adds the missing column;
+///   * a skin tone after an emoji is part of that emoji (no extra
+///     columns), but on its own it is drawn as a two-column swatch.
+fn widths(s: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut before: Option<char> = None;
+    for (i, c) in s.char_indices() {
+        let w = match c {
+            '\u{FE0F}' => usize::from(before.is_some_and(|b| char_width(b) == 1)),
+            '\u{1F3FB}'..='\u{1F3FF}' if before.is_some_and(|b| char_width(b) == 2) => 0,
+            _ => char_width(c),
+        };
+        out.push((i, w));
+        before = Some(c);
+    }
+    out
+}
+
+// Marks drawn on the character before (accents, emoji and text style
+// selectors) and invisible joiners take no room. (U+FE0F, the emoji
+// style selector, can add a column: see `widths`.)
 const ZERO_WIDTH: &[(u32, u32)] = &[
     (0x0300, 0x036F),   // combining accents
     (0x0483, 0x0489),   // Cyrillic marks
@@ -450,7 +483,6 @@ const ZERO_WIDTH: &[(u32, u32)] = &[
     (0x20D0, 0x20FF),   // marks for symbols (as in keycap emoji)
     (0xFE00, 0xFE0F),   // variation selectors (emoji or text style)
     (0xFE20, 0xFE2F),   // half marks
-    (0x1F3FB, 0x1F3FF), // emoji skin tones
     (0xE0100, 0xE01EF), // more variation selectors
 ];
 // East Asian wide and full-width letters, and emoji.
@@ -517,6 +549,7 @@ const WIDE: &[(u32, u32)] = &[
     (0x1F3E0, 0x1F3F0),
     (0x1F3F4, 0x1F3F4),
     (0x1F3F8, 0x1F3FA),
+    (0x1F3FB, 0x1F3FF), // skin tones on their own (see `widths`)
     (0x1F400, 0x1F43E), // animals
     (0x1F440, 0x1F440),
     (0x1F442, 0x1F4FC), // people, objects
@@ -641,7 +674,21 @@ mod tests {
         assert_eq!(width_of("ＡＢ"), 4);
         assert_eq!(width_of("🚀 ship"), 7);
         assert_eq!(width_of("👍🏽"), 2);
-        assert_eq!(width_of("❤\u{fe0f}"), 1);
+        // A symbol drawn as an emoji takes two columns; plain, one.
+        assert_eq!(width_of("❤\u{fe0f}"), 2);
+        assert_eq!(width_of("❤"), 1);
+        assert_eq!(width_of("1\u{fe0f}\u{20e3}"), 2);
+        // U+FE0F after something already wide adds nothing.
+        assert_eq!(width_of("🚀\u{fe0f}"), 2);
+        assert_eq!(width_of("\u{fe0f}"), 0);
+        // A skin tone on its own is a two-column swatch.
+        assert_eq!(width_of("\u{1F3FD}"), 2);
+        assert_eq!(width_of("a\u{1F3FD}"), 3);
+        // Cutting never splits off a skin tone that would then be wider.
+        assert_eq!(cut_left("ab👍🏽", 2), "…");
+        assert_eq!(cut_left("ab👍🏽", 3), "…👍🏽");
+        assert_eq!(cut_right("❤\u{fe0f}ab", 3), "❤\u{fe0f}…");
+        assert_eq!(cut_right("❤\u{fe0f}ab", 2), "❤…");
         assert_eq!(width_of("e\u{301}"), 1);
         assert_eq!(width_of("…"), 1);
         // Cutting stops before a wide character that wouldn't fit.
@@ -1072,6 +1119,18 @@ mod props {
         #[test]
         fn widths_are_0_1_or_2(c: char) {
             prop_assert!(char_width(c) <= 2);
+        }
+
+        /// The same with text made of the awkward cases: wide letters,
+        /// emoji, skin tones, U+FE0F and accents, in any order.
+        #[test]
+        fn cutting_emoji_respects_the_limit(
+            s in "[a修🚀👍❤\u{FE0F}\u{1F3FD}\u{301}\u{200D}]{0,12}",
+            max in 0usize..20,
+        ) {
+            for out in [cut_left(&s, max), cut_right(&s, max)] {
+                prop_assert!(width_of(&out) <= max.max(1), "{:?} -> {:?}", s, out);
+            }
         }
 
         #[test]

@@ -140,25 +140,55 @@ pub fn read_process_table() -> Vec<Proc> {
         .collect()
 }
 
-/// Join a process's arguments into one command line, putting double
-/// quotes round any argument with a space in it (as Windows itself
-/// writes them), so `C:\Program Files\nodejs\node.exe` stays one word
-/// for agents.rs, which reads the script path back out of the line.
-/// Windows only hands us the arguments as a list, so this is where the
-/// line is made.
+/// Join a process's arguments into one command line, the way Windows
+/// itself writes them, so agents.rs can split it back into the same
+/// arguments (`agents::words`): `C:\Program Files\nodejs\node.exe`
+/// stays one word. Windows only hands us the arguments as a list, so this
+/// is where the line is made.
+///
+/// An argument that is empty or has a space or a `"` in it goes in double
+/// quotes. Inside, a `"` is written `\"`, and backslashes just before a
+/// `"` (or before the closing quote) are doubled, so they aren't read as
+/// escaping it. Other backslashes, as in paths, are left as they are.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn join_args<S: AsRef<str>>(args: impl IntoIterator<Item = S>) -> String {
     args.into_iter()
-        .map(|a| {
-            let a = a.as_ref();
-            if a.contains(char::is_whitespace) && !a.contains('"') {
-                format!("\"{a}\"")
-            } else {
-                a.to_string()
-            }
-        })
+        .map(|a| quote_arg(a.as_ref()))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// One argument, quoted if it needs to be (see `join_args`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn quote_arg(a: &str) -> String {
+    if !a.is_empty() && !a.contains(|c: char| c.is_whitespace() || c == '"') {
+        return a.to_string();
+    }
+    let mut out = String::with_capacity(a.len() + 2);
+    out.push('"');
+    let mut slashes = 0;
+    for c in a.chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                // Each backslash before it doubled, then one more to make
+                // the quote an ordinary character.
+                out.extend(std::iter::repeat_n('\\', slashes * 2 + 1));
+                slashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat_n('\\', slashes));
+                slashes = 0;
+            }
+        }
+        if c != '\\' {
+            out.push(c);
+        }
+    }
+    // Backslashes before the closing quote are doubled too.
+    out.extend(std::iter::repeat_n('\\', slashes * 2));
+    out.push('"');
+    out
 }
 
 /// "claude.exe" -> "claude", "WindowsTerminal.exe" -> "WindowsTerminal".
@@ -459,21 +489,6 @@ pub fn run_for(cmd: &str, args: &[&str], limit: std::time::Duration) -> Option<S
     Some(String::from_utf8_lossy(&out).into_owned())
 }
 
-/// Run a system tool (found by full path, as in `run`) with arguments
-/// passed as a list, no shell, and say whether it succeeded. For commands
-/// whose output doesn't matter but whose success does, such as tmux
-/// selecting a pane. Its output is thrown away.
-pub fn run_ok(cmd: &str, args: &[&str]) -> bool {
-    Command::new(system_tool(cmd))
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|st| st.success())
-        .unwrap_or(false)
-}
-
 /// PowerShell's -EncodedCommand format: the script as UTF-16 (little
 /// endian), then Base64. Passing a script this way avoids Windows'
 /// command-line quoting rules, which can mangle quotes inside it.
@@ -659,6 +674,11 @@ mod tests {
         );
         assert_eq!(join_args(["claude", "--resume"]), "claude --resume");
         assert_eq!(join_args(Vec::<String>::new()), "");
+        // Quotes and the backslashes before them, the Windows way.
+        assert_eq!(join_args([r#"say "hi""#]), r#""say \"hi\"""#);
+        assert_eq!(join_args([r"C:\My Dir\"]), r#""C:\My Dir\\""#);
+        assert_eq!(join_args([r#"a\"b"#]), r#""a\\\"b""#);
+        assert_eq!(join_args(["", "x"]), r#""" x"#);
     }
 
     #[test]
@@ -772,6 +792,18 @@ mod props {
             prop_assert_eq!(p.elapsed, secs);
             prop_assert_eq!(p.name.as_str(), comm.rsplit('/').next().unwrap());
             prop_assert_eq!(p.args.as_str(), "the command line");
+        }
+
+        /// A command line made by join_args splits back into exactly the
+        /// same arguments, whatever is in them.
+        #[test]
+        fn joined_arguments_split_back_the_same(
+            args in prop::collection::vec(
+                prop_oneof![any::<String>(), r#"[a-z \\"]{0,8}"#],
+                0..6,
+            ),
+        ) {
+            prop_assert_eq!(crate::agents::words(&join_args(&args)), args);
         }
 
         /// Only a real ".exe" ending is taken off, and never more than that.

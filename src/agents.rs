@@ -139,14 +139,15 @@ pub fn identify(p: &Proc) -> Option<&'static Agent> {
         return None;
     }
     // Windows paths use "\", npm package names use "/": compare with "/".
-    let args = p.args.replace('\\', "/");
-    let exe = p.exe.replace('\\', "/");
+    // (Only after the line is split into words: a "\" before a quote is
+    // part of Windows' quoting rules, see `words`.)
     let has_package = |text: &str| {
+        let text = text.replace('\\', "/");
         AGENTS
             .iter()
             .find(|a| a.packages.iter().any(|pkg| text.contains(pkg)))
     };
-    let script = script_path(&exe, &args);
+    let script = script_path(&p.exe, &p.args);
     if let Some(a) = script.as_deref().and_then(has_package) {
         return Some(a);
     }
@@ -155,7 +156,7 @@ pub fn identify(p: &Proc) -> Option<&'static Agent> {
             return Some(a);
         }
     }
-    has_package(&args)
+    has_package(&p.args)
 }
 
 /// Programs that run scripts: node (and bun/deno) for npm tools, python for
@@ -173,7 +174,7 @@ fn is_interpreter(name: &str) -> bool {
 /// quoted word counts as one word. If the interpreter's own path has a
 /// space and isn't quoted, it's recognised by matching `exe` (the
 /// program's full path) at the start, so its second half isn't taken for
-/// the script. Both are expected with "/" already in place of "\".
+/// the script.
 fn script_path(exe: &str, args: &str) -> Option<String> {
     let rest = args
         .strip_prefix(exe)
@@ -193,14 +194,38 @@ fn script_path(exe: &str, args: &str) -> Option<String> {
 }
 
 /// The words of a command line, split at spaces except inside double
-/// quotes, with the quotes taken off: `"C:/Program Files/a.js" -p` ->
-/// ["C:/Program Files/a.js", "-p"].
-fn words(line: &str) -> Vec<String> {
+/// quotes, with the quotes taken off: `"C:\Program Files\a.js" -p` ->
+/// ["C:\Program Files\a.js", "-p"].
+///
+/// Backslashes follow Windows' rules, the ones `procs::join_args` writes
+/// by: backslashes are ordinary characters except just before a `"`,
+/// where each pair stands for one backslash and an odd one left over
+/// makes the `"` an ordinary character rather than a quote. Paths
+/// ("C:\Users\sam") are unaffected, as they have no `"` in them.
+pub(crate) fn words(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut word = String::new();
     let (mut quoted, mut in_word) = (false, false);
-    for c in line.chars() {
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
+            '\\' => {
+                let mut n = 1;
+                while chars.peek() == Some(&'\\') {
+                    chars.next();
+                    n += 1;
+                }
+                in_word = true;
+                if chars.peek() == Some(&'"') {
+                    word.extend(std::iter::repeat_n('\\', n / 2));
+                    if n % 2 == 1 {
+                        chars.next();
+                        word.push('"');
+                    }
+                } else {
+                    word.extend(std::iter::repeat_n('\\', n));
+                }
+            }
             '"' => {
                 quoted = !quoted;
                 in_word = true;
@@ -404,6 +429,35 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn crush_from_its_npm_package() {
+        assert_eq!(
+            id(
+                "node",
+                "node /usr/local/lib/node_modules/@charmland/crush/bin/crush.js"
+            ),
+            Some("crush")
+        );
+        assert_eq!(
+            id(
+                "node",
+                r"node C:\Users\sam\AppData\Roaming\npm\node_modules\@charmland\crush\run.js"
+            ),
+            Some("crush")
+        );
+        // Its own program, too.
+        assert_eq!(id("/opt/homebrew/bin/crush", "crush"), Some("crush"));
+    }
+
+    #[test]
+    fn windows_quoting_rules() {
+        assert_eq!(words(r#"a\"b"#), [r#"a"b"#]);
+        assert_eq!(words(r#""a\\" b"#), [r"a\", "b"]);
+        assert_eq!(words(r#""say \"hi\"" x"#), [r#"say "hi""#, "x"]);
+        assert_eq!(words(r"C:\Users\sam\x.js"), [r"C:\Users\sam\x.js"]);
+        assert_eq!(words(r"a\\b"), [r"a\\b"]);
     }
 
     #[test]

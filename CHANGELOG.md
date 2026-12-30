@@ -63,6 +63,8 @@ release on GitHub also lists the pull requests it includes.
   Korean text or emoji, which take two columns in a terminal.
 - A system tool that hangs (tmux, lsof, ps and others) can no longer
   freeze the refresh: each is stopped after a few seconds.
+- On Windows, an Ollama server installed under a folder with a space in
+  its name (such as a user folder) is now recognised.
 - `flockbar uninstall` no longer deletes the command from inside
   `Flockbar.app` (the .dmg or Homebrew cask install), which broke the app.
   It now says to remove the whole app instead.
@@ -95,7 +97,6 @@ release on GitHub also lists the pull requests it includes.
 - `flockbar doctor` now says how many lines of the optional timeline were
   skipped (from a newer version, or cut short by a crash), since their time
   isn't counted in the totals.
-
 - Jumping to a Ghostty tab now prefers the tab titled exactly with the
   session's name, so a session called "tests" no longer misses its tab
   because another is titled "Fix tests".

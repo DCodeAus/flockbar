@@ -111,8 +111,10 @@ fn classify(p: &Proc) -> Option<Kind> {
     // hand). Not `ollama run` / `ollama ps` (the command-line client) and
     // not `ollama runner` (a worker the server starts per model).
     if p.name == "ollama" {
-        let first = p.args.split_whitespace().nth(1).unwrap_or("");
-        if first == "serve" {
+        // Split the way agents.rs does, so a quoted Windows path with
+        // spaces ("C:\Users\Sam Lee\...\ollama.exe" serve) is one word.
+        let words = crate::agents::words(&p.args);
+        if words.get(1).map(String::as_str) == Some("serve") {
             return Some(Kind::Ollama);
         }
     }
@@ -817,6 +819,25 @@ mod tests {
         );
         assert_eq!(
             classify(&fake(4, 1, "/usr/local/bin/ollama", "ollama run llama3")),
+            None
+        );
+        // Windows, installed under a user folder with a space in its name.
+        let windows = |args: &str| {
+            let mut p = fake(
+                6,
+                1,
+                r"C:\Users\Sam Lee\AppData\Local\Programs\Ollama\ollama.exe",
+                args,
+            );
+            p.name = "ollama".into();
+            classify(&p)
+        };
+        assert_eq!(
+            windows(r#""C:\Users\Sam Lee\AppData\Local\Programs\Ollama\ollama.exe" serve"#),
+            Some(Kind::Ollama)
+        );
+        assert_eq!(
+            windows(r#""C:\Users\Sam Lee\AppData\Local\Programs\Ollama\ollama.exe" run llama3"#),
             None
         );
         assert_eq!(

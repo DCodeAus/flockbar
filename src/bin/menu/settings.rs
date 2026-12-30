@@ -115,10 +115,29 @@ pub fn save(s: &Settings) {
     };
     let tmp = p.with_extension("json.tmp");
     if write_synced(&tmp, text.as_bytes()).is_ok() {
-        let _ = std::fs::rename(&tmp, &p);
+        if std::fs::rename(&tmp, &p).is_ok() {
+            sync_folder(&p);
+        }
     } else {
         let _ = std::fs::remove_file(&tmp);
     }
+}
+
+/// Make the rename in `save` itself stick. On macOS and Linux a rename is
+/// a change to the folder, and until the folder is written to the disk a
+/// power cut can bring back the old file. Flushing the folder fixes that.
+/// (Windows has no way to open a folder like this; there the rename is
+/// left to Windows.) Errors are ignored: the new file is already in
+/// place, this only makes it last through a power cut.
+fn sync_folder(file: &std::path::Path) {
+    #[cfg(unix)]
+    if let Some(dir) = file.parent() {
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = file;
 }
 
 /// Write `bytes` to `file` and wait until they're on the disk (sync_all),

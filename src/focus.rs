@@ -48,6 +48,10 @@ const TOOL_LIMIT: Duration = Duration::from_secs(5);
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const OSASCRIPT_LIMIT: Duration = Duration::from_secs(30);
 
+/// The least time `run_limited` waits for a finished program's output
+/// (see there).
+const DRAIN_LIMIT: Duration = Duration::from_millis(200);
+
 /// What running a program with a time limit gave.
 #[derive(Debug, PartialEq, Eq)]
 enum Ran {
@@ -77,12 +81,16 @@ fn run_limited(mut cmd: std::process::Command, limit: Duration) -> Ran {
     };
     // Read its output on a helper thread, so a program with a lot to say
     // can't fill the pipe and stall while we wait for it to finish.
-    let reader = child.stdout.take().map(|mut stdout| {
+    // It hands the output back through a channel, so we can stop waiting
+    // for it (see below).
+    let output = child.stdout.take().map(|mut stdout| {
+        let (send, output) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let _ = stdout.read_to_end(&mut buf);
-            buf
-        })
+            let _ = send.send(buf);
+        });
+        output
     });
     let deadline = std::time::Instant::now() + limit;
     let status = loop {
@@ -92,7 +100,9 @@ fn run_limited(mut cmd: std::process::Command, limit: Duration) -> Ran {
                 std::thread::sleep(Duration::from_millis(10));
             }
             // Too slow (or we lost track of it): stop it. Its pipe then
-            // closes, so the helper thread finishes by itself.
+            // usually closes and the helper thread finishes by itself; if
+            // something it started still holds the pipe, the helper is
+            // left to finish whenever that program does.
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -100,8 +110,18 @@ fn run_limited(mut cmd: std::process::Command, limit: Duration) -> Ran {
             }
         }
     };
-    let out = reader
-        .and_then(|r| r.join().ok())
+    // It has finished, so its output is normally all there at once. But a
+    // program it left running in the background (osascript, `open` and
+    // PowerShell can all start one) may hold the pipe open for ever, so
+    // wait only until the time limit, or DRAIN_LIMIT at least, so a busy
+    // computer that's slow to run the helper thread doesn't lose the
+    // answer. If the output doesn't come, it counts as empty: whether the
+    // program succeeded is still known.
+    let wait = deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .max(DRAIN_LIMIT);
+    let out = output
+        .and_then(|o| o.recv_timeout(wait).ok())
         .map(|buf| String::from_utf8_lossy(&buf).into_owned())
         .unwrap_or_default();
     Ran::Finished {
@@ -110,8 +130,8 @@ fn run_limited(mut cmd: std::process::Command, limit: Duration) -> Ran {
     }
 }
 
-/// Like procs::run_ok (a system tool by name, arguments as a list, no
-/// shell; did it succeed?), with TOOL_LIMIT. Too slow counts as failed.
+/// Run a system tool by name (arguments as a list, no shell) and say
+/// whether it succeeded, with TOOL_LIMIT. Too slow counts as failed.
 fn run_ok_for(tool: &str, args: &[&str]) -> bool {
     let mut cmd = std::process::Command::new(system_tool(tool));
     cmd.args(args);
@@ -1128,6 +1148,22 @@ mod tests {
             run_limited(missing, Duration::from_secs(1)),
             Ran::NotStarted(_)
         ));
+        // A program that finishes but leaves one of its own running in the
+        // background, holding the output open: the answer comes at the
+        // time limit, not when the background program ends, and success
+        // is still reported.
+        let started = std::time::Instant::now();
+        let mut leaves_one = sh();
+        leaves_one.args(["-c", "sleep 30 & echo hi"]);
+        assert!(matches!(
+            run_limited(leaves_one, Duration::from_secs(1)),
+            Ran::Finished { ok: true, .. }
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
         assert!(timed_out("tmux", TOOL_LIMIT).contains("timed out"));
     }
 
