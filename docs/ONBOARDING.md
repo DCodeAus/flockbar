@@ -120,11 +120,12 @@ pub fn safe_text(s: &str) -> Cow<'_, str> {
 Ordinary text comes back without any copying.
 
 **A real bug this caused.** `shown` takes a `&Path` (`src/uninstall.rs:25`).
-On Windows, `plain_path` returns an owned `PathBuf` (`src/uninstall.rs:281`),
-and line 150 rebinds `exe` to that `PathBuf`. The call was written
+On Windows, `plain_path` returns an owned `PathBuf`, and the Windows
+`remove` function rebinds `exe` to that `PathBuf`. The call was written
 `shown(exe)`, which passes the `PathBuf` itself where a `&Path` was
 expected. The compiler said "expected `&Path`, found `PathBuf`", and the fix
-was one character, `shown(&exe)` (`src/uninstall.rs:224`). Because that code
+was one character, `shown(&exe)` (the "Removing ..." message in that
+function). Because that code
 is inside `#[cfg(windows)]`, it only failed on the Windows build. Lesson:
 when you see "expected `&X`, found `Y`", try adding `&`; and run CI on every
 platform.
@@ -343,7 +344,7 @@ Code behind a `cfg` for another platform **isn't compiled at all** on yours,
 so it can't fail your build either (see the `&Path` bug above). CI builds on
 macOS, Windows and Linux for this reason. `cfg!(...)` (with `!`) is the
 runtime-looking version that still compiles both branches
-(`src/bin/menu/main.rs:215`).
+(the tray tooltip in `src/bin/menu/main.rs`).
 
 **Features** are optional parts of a crate. `menubar` in `Cargo.toml` pulls
 in the GUI libraries, and the `flockbar-menu` binary has
@@ -356,8 +357,9 @@ without it.
 `unsafe` marks code the compiler can't check, usually calls into the
 operating system. Flockbar keeps it to the menu bar app on macOS:
 `src/bin/menu/login.rs` ("Open at login") and `src/bin/menu/notify.rs`
-(notifications). Each spot has a `SAFETY:` comment saying why it's fine
-(`src/bin/menu/login.rs:14`):
+(notifications). Each `unsafe` block has a `SAFETY:` comment saying why
+it's fine (`src/bin/menu/login.rs:14`); the two `unsafe impl` lines in
+`notify.rs` don't yet, and adding them is a good first change:
 
 ```rust
 // SAFETY: a plain call into Apple's ServiceManagement framework,
@@ -380,8 +382,8 @@ fn ordinary_programs_are_ignored() {
     assert_eq!(id("node", "node /srv/app/index.js --port 3000"), None);
 ```
 
-They never touch real processes: `procs::fake` builds a pretend process
-(`src/procs.rs:297`).
+They never touch real processes: `procs::fake` (in `src/procs.rs`) builds a
+pretend process.
 
 **Property tests** (`mod props`, using the
 [proptest](https://docs.rs/proptest) crate) generate hundreds of random
@@ -557,14 +559,14 @@ git grep -n -i flockbar | wc -l     # the app's own name: lots of hits
 | Version variable | `FLOCKBAR_VERSION` in `src/main.rs:60`, `scripts/build-macos-app.sh`, `.github/workflows/release.yml` |
 | Mac bundle id and app name | `scripts/build-macos-app.sh:51-57` (`APP`, `BIN`, `CLI`) and the Info.plist at `:96-108`, including `io.github.dcodeaus.flockbar` |
 | Icon | `scripts/make-icon.swift`, then `sh scripts/make-icon.sh` to rebuild `assets/AppIcon.icns`, `AppIcon.png` and `AppIcon-512.png` |
-| Settings and lock-file folders | `src/bin/menu/settings.rs:46-60` and `single_instance` in `src/bin/menu/main.rs:352-373` |
-| Tray tooltip and messages | `src/bin/menu/main.rs:175` and `:219`, `src/bin/menu/notify.rs:57`, `:251-252` |
+| Settings and lock-file folders | `src/bin/menu/settings.rs:46-60` and `single_instance` in `src/bin/menu/main.rs` |
+| Tray tooltip and messages | `with_tooltip("Flockbar")` and the `"Flockbar · ..."` tooltip in `src/bin/menu/main.rs`; `src/bin/menu/notify.rs:57` and the `--app-name` / `--icon` arguments for `notify-send` |
 | Login item / startup entry | `RUN_NAME` in `src/bin/menu/login.rs:25` |
 | Linux launcher | `src/desktop_entry.rs:21-28` and `:131`, `assets/flockbar.desktop` |
 | Windows notifications | No app id of its own: toasts borrow PowerShell's (`src/bin/menu/notify.rs:190`). Register your own AppUserModelID if you want your name on them |
 | Install scripts | `REPO` in `install.sh:51`, `$Repo` and `Publisher` in `install.ps1:48` and `:125`, plus the one-liners in their headers |
-| Homebrew cask and tap | `scripts/make-cask.sh:30-39`, the tap steps in `.github/workflows/release.yml:283-300`, the `brew install --cask dcodeaus/tap/flockbar` line in README, `docs/HOW-IT-WORKS.md` and `src/doctor.rs:994` |
-| Uninstall messages | `src/uninstall.rs:60` and `:66` (`brew` / `cargo uninstall flockbar`) |
+| Homebrew cask and tap | `scripts/make-cask.sh:30-39`, the `homebrew` job in `.github/workflows/release.yml`, the `brew trust --cask` / `brew install --cask dcodeaus/tap/flockbar` lines in README, `docs/HOW-IT-WORKS.md` and `src/doctor.rs:994` |
+| Uninstall messages | `managed_elsewhere` in `src/uninstall.rs` (`brew` / `cargo uninstall flockbar`) |
 | GitHub bits | README badges (lines 3-7), `.github/CODEOWNERS`, `.github/ISSUE_TEMPLATE/config.yml`, links in `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, `docs/HOW-IT-WORKS.md` |
 | Website | `site/index.html` (URLs and `og:` tags) |
 
