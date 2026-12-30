@@ -61,6 +61,11 @@ pub fn read_process_table() -> Vec<Proc> {
     read_with_ps()
 }
 
+/// How long each `ps` call in the fallback may take. Listing every
+/// process normally takes a few hundredths of a second.
+#[cfg(unix)]
+const PS_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Run `ps` and return every process on the machine. The fallback when the
 /// system can't be asked directly. We use `ps` (on every Mac and Linux box)
 /// because it sees every app's processes and also gives us the terminal
@@ -70,10 +75,13 @@ pub(crate) fn read_with_ps() -> Vec<Proc> {
     // First call: the short columns, with the program last because its path
     // can contain spaces ("Visual Studio Code.app"). `-A` = all processes,
     // `-ww` = don't cut long lines short.
-    let main = run("ps", &["-A", "-ww", "-o", "pid=,ppid=,tty=,etime=,comm="]);
+    // Each call gets `PS_LIMIT`, so a stuck `ps` costs one refresh at
+    // most a few seconds instead of hanging it.
+    let ps = |cols: &str| run_for("ps", &["-A", "-ww", "-o", cols], PS_LIMIT).unwrap_or_default();
+    let main = ps("pid=,ppid=,tty=,etime=,comm=");
     // Second call: full command lines, to recognise npm installs of Claude
     // that run as `node .../@anthropic-ai/claude-code/cli.js`.
-    let args = parse_ps_args(&run("ps", &["-A", "-ww", "-o", "pid=,args="]));
+    let args = parse_ps_args(&ps("pid=,args="));
 
     main.lines()
         .filter_map(|line| parse_ps_line(line, &args))
@@ -126,15 +134,31 @@ pub fn read_process_table() -> Vec<Proc> {
                 elapsed: p.run_time(),
                 name: strip_exe(&p.name().to_string_lossy()),
                 exe,
-                args: p
-                    .cmd()
-                    .iter()
-                    .map(|a| a.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join(" "),
+                args: join_args(p.cmd().iter().map(|a| a.to_string_lossy())),
             }
         })
         .collect()
+}
+
+/// Join a process's arguments into one command line, putting double
+/// quotes round any argument with a space in it (as Windows itself
+/// writes them), so `C:\Program Files\nodejs\node.exe` stays one word
+/// for agents.rs, which reads the script path back out of the line.
+/// Windows only hands us the arguments as a list, so this is where the
+/// line is made.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn join_args<S: AsRef<str>>(args: impl IntoIterator<Item = S>) -> String {
+    args.into_iter()
+        .map(|a| {
+            let a = a.as_ref();
+            if a.contains(char::is_whitespace) && !a.contains('"') {
+                format!("\"{a}\"")
+            } else {
+                a.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// "claude.exe" -> "claude", "WindowsTerminal.exe" -> "WindowsTerminal".
@@ -346,24 +370,35 @@ pub fn system_tool(name: &str) -> String {
     find_tool(name).unwrap_or_default()
 }
 
+/// How long `run` lets a tool take before giving up on it. The tools run
+/// this way (ps, lsof, tmux, ioreg, pmset, sysctl, reg) answer in well
+/// under a second; a stuck one (tmux waiting on a dead server, say) must
+/// not freeze the refresh, so after this long we stop it and carry on as
+/// if it printed nothing.
+pub const RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Run a system tool and return what it printed, or "" if it isn't
-/// installed. Arguments are passed directly (no shell), so nothing in them
-/// can be interpreted as extra commands.
+/// installed or takes longer than `RUN_LIMIT`. Arguments are passed
+/// directly (no shell), so nothing in them can be interpreted as extra
+/// commands.
 pub fn run(cmd: &str, args: &[&str]) -> String {
-    Command::new(system_tool(cmd))
-        .args(args)
-        .stderr(std::process::Stdio::null())
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+    run_for(cmd, args, RUN_LIMIT).unwrap_or_default()
 }
+
+/// How long we wait for the rest of a tool's output once it has exited
+/// (or been stopped). Normally the pipe closes the moment the tool ends.
+/// It only stays open if the tool left a program of its own running in
+/// the background, holding the pipe; then we stop waiting after this long
+/// instead of waiting for that program to finish.
+const DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Like `run`, but gives up after `limit`: the tool is stopped and None
 /// is returned, so a stuck tool can't hold up the refresh. Also None if it
-/// couldn't be started. Its output is returned whatever its exit code
-/// (lsof, for one, exits with 1 when it finds nothing). (containers.rs
-/// has its own version for Docker, which shares one deadline across
-/// several calls.)
+/// couldn't be started, or if it exited but something it started in the
+/// background kept its output open. Its output is returned whatever its
+/// exit code (lsof, for one, exits with 1 when it finds nothing).
+/// (containers.rs has its own version for Docker, which shares one
+/// deadline across several calls.)
 pub fn run_for(cmd: &str, args: &[&str], limit: std::time::Duration) -> Option<String> {
     use std::io::Read;
     use std::process::Stdio;
@@ -382,12 +417,14 @@ pub fn run_for(cmd: &str, args: &[&str], limit: std::time::Duration) -> Option<S
     let mut child = command.spawn().ok()?;
     // Read what it prints on a helper thread. A tool with a lot to say
     // would otherwise fill the pipe and stall, waiting for us to read,
-    // while we wait for it to finish.
+    // while we wait for it to finish. The helper hands the output back
+    // through a channel, so we can stop waiting for it (see DRAIN_LIMIT).
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    let (send, output) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout.read_to_end(&mut buf);
-        buf
+        let _ = send.send(buf);
     });
     let deadline = std::time::Instant::now() + limit;
     loop {
@@ -397,7 +434,9 @@ pub fn run_for(cmd: &str, args: &[&str], limit: std::time::Duration) -> Option<S
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             // Too slow (or we lost track of it): stop it. Its pipe then
-            // closes, so the helper thread finishes by itself.
+            // usually closes and the helper thread finishes by itself; if
+            // something it started still holds the pipe, the helper is
+            // left to finish whenever that program does.
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -405,7 +444,12 @@ pub fn run_for(cmd: &str, args: &[&str], limit: std::time::Duration) -> Option<S
             }
         }
     }
-    let out = reader.join().ok()?;
+    // It has exited. Its output is normally complete at once, but a
+    // program it left running in the background could hold the pipe open
+    // for ever, so wait only a little. If that happens the output may be
+    // incomplete, so we give nothing rather than half an answer; the
+    // helper thread is left behind and ends when the pipe finally closes.
+    let out = output.recv_timeout(DRAIN_LIMIT).ok()?;
     Some(String::from_utf8_lossy(&out).into_owned())
 }
 
@@ -554,6 +598,56 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn tools_that_leave_a_background_program_holding_the_output() {
+        use std::time::{Duration, Instant};
+        // `sh` exits at once, but the `sleep` it started keeps the output
+        // pipe open. We must not wait the 10 seconds for it.
+        let started = Instant::now();
+        let out = run_for("sh", &["-c", "sleep 10 & echo hi"], Duration::from_secs(2));
+        assert_eq!(out, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        // The same when it's stopped for taking too long.
+        let started = Instant::now();
+        let out = run_for(
+            "sh",
+            &["-c", "sleep 10 & sleep 10"],
+            Duration::from_millis(200),
+        );
+        assert_eq!(out, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        // `run` has a limit too, and gives "" for a tool it gave up on.
+        let started = Instant::now();
+        assert_eq!(run("sh", &["-c", "sleep 10 & echo hi"]), "");
+        assert!(started.elapsed() < RUN_LIMIT, "{:?}", started.elapsed());
+        // An ordinary tool still gives its whole output.
+        assert_eq!(run("sh", &["-c", "echo one; echo two"]), "one\ntwo\n");
+    }
+
+    #[test]
+    fn arguments_with_spaces_are_quoted() {
+        assert_eq!(
+            join_args([
+                r"C:\Program Files\nodejs\node.exe",
+                r"C:\Users\Sam Lee\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js",
+                "--model",
+                "o3",
+            ]),
+            r#""C:\Program Files\nodejs\node.exe" "C:\Users\Sam Lee\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js" --model o3"#
+        );
+        assert_eq!(join_args(["claude", "--resume"]), "claude --resume");
+        assert_eq!(join_args(Vec::<String>::new()), "");
     }
 
     #[test]
