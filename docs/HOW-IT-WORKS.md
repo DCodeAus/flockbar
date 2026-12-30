@@ -839,6 +839,7 @@ a vulnerability.
 | [`tests/`](../tests) | Integration tests: run the real program against stand-in sessions (see [Tests](../CONTRIBUTING.md#tests)) |
 | [`benches/refresh.rs`](../benches/refresh.rs) | Benchmarks of the in-memory steps of a refresh, on made-up process lists (see [Performance](PERFORMANCE.md)) |
 | [`scripts/smoke-test.sh`](../scripts/smoke-test.sh) / [`.ps1`](../scripts/smoke-test.ps1) | End-to-end checks (twins) |
+| [`scripts/linux-test-in-docker.sh`](../scripts/linux-test-in-docker.sh) | Runs the Linux build and checks in a Docker container, from a Mac |
 | [`scripts/build-macos-app.sh`](../scripts/build-macos-app.sh) | Builds the menu bar `.app` and `.dmg` |
 | [`scripts/make-icon.swift`](../scripts/make-icon.swift) / [`make-icon.sh`](../scripts/make-icon.sh) | Draws the app icon and packs `assets/AppIcon.icns` |
 | [`scripts/next-version.sh`](../scripts/next-version.sh) | Picks the next release's version number |

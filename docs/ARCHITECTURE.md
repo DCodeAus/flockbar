@@ -212,8 +212,11 @@ be deliberate and recorded in `CHANGELOG.md`.
   `pts/N`, `ttyN`, `ttySN`; other kinds are `None`) and start time in clock
   ticks (elapsed is `/proc/uptime` minus that over `sysconf(_SC_CLK_TCK)`).
   `/proc/<pid>/cmdline` gives `args` (`[comm]` for kernel threads, as `ps`
-  shows them), and `full_exe` reads `/proc/<pid>/exe` as before. The parsers
-  are plain functions, built and tested on every system.
+  shows them), and `full_exe` reads `/proc/<pid>/exe` as before. Processes
+  in state `Z` (zombie, `<defunct>` in `ps`) or `X` are skipped: they have
+  exited, and in a container with no init they are never reaped. The parsers
+  are plain functions, built and tested on every system;
+  `linux::tests::matches_ps` (ignored) compares the result with `ps`.
 - **Fallback:** if the direct reading comes back empty, `read_with_ps` runs
   the two old `ps` calls: `pid=,ppid=,tty=,etime=,comm=` with `comm` last
   because macOS paths contain spaces, and `pid=,args=` for full command
@@ -279,8 +282,10 @@ ignored file.
 
 ### 4.5 Host app and tmux
 
-`host::find_host` (`src/host.rs:97-147`) walks parents from the session's
-ppid, up to 64 hops, stopping at pid 1. At each step:
+`host::find_host` (`src/host.rs:97-157`) first checks whether the session
+itself is a tmux pane's process (`tmux new -s work claude`, no shell in
+between), then walks parents from the session's ppid, up to 64 hops,
+stopping at pid 1. At each step:
 
 - a parent that started after the session (`q.elapsed < p.elapsed`)
   means the real parent exited and the pid was reused, so the walk

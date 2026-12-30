@@ -95,6 +95,11 @@ cargo build --locked --release
 sh scripts/smoke-test.sh target/release/flockbar               # end-to-end test, macOS / Linux (needs a C compiler, `cc`)
 ```
 
+On a Mac (or anywhere with Docker), `sh scripts/linux-test-in-docker.sh`
+runs all of the above, plus ShellCheck, in a Linux container, so you can
+check the Linux code without a Linux machine. `--clean` removes what it
+made.
+
 On Windows the smoke test is the PowerShell twin:
 
 ```powershell

@@ -100,6 +100,12 @@ pub fn find_host(p: &Proc, by_pid: &HashMap<u32, &Proc>, tmux: &HashMap<u32, Str
     // the chain stops there rather than reaching Ghostty or iTerm.
     let mut via: Vec<String> = Vec::new();
     let mut tmux_target = None;
+    // A session started as the pane's own program (`tmux new -s work
+    // claude`) has no shell in between: the session itself is the pane.
+    if let Some(target) = tmux.get(&p.pid) {
+        via.push(format!("tmux {target}"));
+        tmux_target = Some(target.clone());
+    }
     let mut cur = by_pid.get(&p.ppid).copied();
     // How long the process one step down the chain has been running.
     let mut below = p.elapsed;
@@ -258,6 +264,13 @@ mod tests {
             &[(11, "work:2.0")],
         );
         assert_eq!(h, "tmux work:2.0");
+    }
+
+    #[test]
+    fn tmux_pane_running_the_session_itself() {
+        // `tmux new-window claude`: no shell, the session is the pane.
+        let h = host_of(&[(10, 1, "tmux"), (12, 10, "claude")], &[(12, "work:1.0")]);
+        assert_eq!(h, "tmux work:1.0");
     }
 
     #[test]
