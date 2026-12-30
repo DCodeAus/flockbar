@@ -74,8 +74,9 @@ so the numbers are what a busy laptop sees, not a quiet one.
    at a scratch folder (so it doesn't clash with an installed copy's
    single-instance lock or settings). It still finds real `claude`
    processes by name; it just can't read their status. RSS and CPU were
-   sampled with `ps -o rss,%cpu -p <pid>`, and total CPU time was read with
-   `ps -o time` at the start and end.
+   sampled with `ps -o rss,%cpu -p <pid>`, the app's total CPU time was
+   read with `ps -o time` at the start and end, and a second run under
+   `/usr/bin/time -l` counted the CPU of the commands it starts as well.
 
 ## Results
 
@@ -136,22 +137,43 @@ Where the time goes, from timing each outside command on its own:
 
 ### Menu bar app at rest
 
-Started as above and left alone. The samples were meant to be 5 seconds
-apart, but on the busy machine the sampling loop itself ran slowly, so 24
-samples covered 29 minutes rather than 2. That is a longer and more useful
-test, but the gaps between samples are uneven.
+Started as above and left alone for 2 minutes, sampled every 5 seconds
+(24 samples). It found the 3 real Claude Code sessions by name, without
+their status files.
 
 | | Value |
 |---|---:|
-| Resident memory (RSS) | 78 to 83 MB (first sample 81 MB, last 78 MB) |
-| `%cpu` per sample | 0.0 in 17 of 24 samples, highest 11.2 |
-| Average CPU over the whole run | 1.6 s of CPU in 1,735 s: **0.09% of one core** |
+| Resident memory (RSS) | 78 to 83 MB (first sample 83 MB, last 79 MB) |
+| `%cpu` per sample | 0.0 to 7.6 |
+| The app's own CPU | 1.46 s of CPU in 120 s: **1.2% of one core** |
+| Including the commands it runs | 6.2 s of CPU in 62 s: **10% of one core** |
 
-Memory went up by about 2.5 MB in the first ten minutes and then dropped
-back, so there's no sign of a leak. Most of the 78 to 83 MB is the macOS
-menu and drawing libraries every menu bar app loads. The CPU figure is the
-app's own work; the `ps`, `ioreg`, `pmset` and `docker` it runs each
-refresh are separate processes and aren't included in it.
+Memory didn't grow over the run, so there's no sign of a leak. Most of the
+78 to 83 MB is the macOS menu and drawing libraries every menu bar app
+loads.
+
+The app's own CPU leaves out the `ps`, `ioreg`, `pmset`, `docker` and
+`lsof` runs it starts every refresh, which are separate processes. The
+second figure counts them too: it comes from a separate 62-second run
+under `/usr/bin/time -l`, which adds up the CPU of the app and every
+command it ran. Timing the CPU of each command on its own (10 runs each,
+to about 5 ms):
+
+| Command, per refresh | CPU |
+|------|----:|
+| `ps` for the short columns | 55 ms |
+| `ps` for the full command lines | 50 ms |
+| `docker ps` (only when Docker is installed) | 30 ms |
+| `ioreg` (GPU) | 20 ms |
+| `pmset -g batt` and `pmset -g therm` | 15 ms |
+| `sysctl` (memory pressure) | under 5 ms |
+| `lsof`, once per session without a Claude Code status file | 40 ms each |
+
+So a refresh costs about 170 ms of CPU in outside commands, plus 40 ms for
+each session without a status file. In this test all 3 sessions lacked
+one (the empty config folder), which explains most of the gap up to 10%.
+In normal use, with status files, the estimate is about 170 ms every 3
+seconds plus the app's own 1.2%: **about 7% of one core**.
 
 ## What dominates
 
@@ -159,14 +181,22 @@ refresh are separate processes and aren't included in it.
 `flockbar` takes about 0.58 s, and the in-memory work is about 0.1 ms of
 that. The rest is the 200 ms CPU-sampling wait, running `ps` twice
 (about 115 ms), `docker ps` when Docker is installed (about 135 ms), and
-the machine readings. The menu bar app skips the wait but repeats the rest
-every 3 seconds, which is still well under 1% of one core.
+the machine readings.
 
-Ways to make it faster, if it ever matters, in order of payoff:
+The menu bar app skips the wait but runs the same commands every 3
+seconds. Those commands, mostly the two `ps` runs, use far more CPU than
+the app itself: about 7% of one core in all, against 1.2% for the app.
+That's the part worth making cheaper.
 
-- Ask Docker less often than every refresh, or only when the Docker
-  Desktop process is running.
-- Read the process list with one `ps` call instead of two.
+Ways to make it cheaper, roughly in order of payoff:
+
+- Read the process list with one `ps` call instead of two, or ask the
+  system directly (as the Windows build already does through `sysinfo`)
+  instead of starting `ps` at all.
+- Remember each session's folder instead of running `lsof` for it on
+  every refresh (a process's folder rarely changes).
+- Ask Docker less often than every refresh, or only when Docker Desktop
+  is running.
 - Read machine readings (GPU, battery, heat) less often than sessions.
 
 ## How it scales
@@ -210,6 +240,11 @@ ps -o time= -p "$pid"          # CPU time so far
 for i in $(seq 24); do ps -o rss=,%cpu= -p "$pid"; sleep 5; done
 ps -o time= -p "$pid"
 kill "$pid"                    # only the copy started above
+
+# The app plus every command it starts: let it run a minute, then quit it
+# (Quit in its menu, or kill the flockbar-menu process this started).
+HOME="$scratch/home" CLAUDE_CONFIG_DIR="$scratch/claude" \
+  /usr/bin/time -l ./dist/Flockbar.app/Contents/MacOS/flockbar-menu
 ```
 
 CI builds the benchmarks on every pull request (`cargo bench --no-run`, on
@@ -222,8 +257,10 @@ too noisy for timings.
   folders from `/proc` instead of running `lsof`) and Windows (no `ps`)
   will all differ. Numbers from other machines are welcome.
 - The machine was busy during the measurements. That makes the
-  end-to-end times a little slower than on an idle machine, and it slowed
-  the menu app sampling loop (see above).
+  end-to-end times a little slower than on an idle machine.
+- CPU times of the outside commands come from the system's process
+  accounting, which counts in steps of a few milliseconds, so treat them
+  as rough.
 - The benchmark lists are made up. They follow real shapes, but a real
   machine can have longer command lines or deeper trees.
 - The end-to-end breakdown times each outside command on its own, one
