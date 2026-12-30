@@ -14,7 +14,8 @@
 //! the menu says so. Clicking one doesn't jump to the session yet.
 //!
 //! The same notifications also say when jumping to a session didn't work
-//! (for example "Install wmctrl ..." on Linux).
+//! (for example "Install wmctrl ..." on Linux), while the Notify setting is
+//! ticked; with it off, that message shows at the top of the menu instead.
 
 use super::AppEvent;
 use flockbar::Session;

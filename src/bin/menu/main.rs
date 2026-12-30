@@ -468,10 +468,14 @@ fn main() {
 
             // Jumping didn't work: say why, as a notification if they're
             // on, otherwise as a note at the top of the menu for a while.
-            // Both texts were cleaned by focus::problem_note.
+            // Both texts were cleaned by focus::problem_note. "On" means
+            // the Notify setting is ticked: unticking it stops every
+            // notification Flockbar sends, not only "waiting" ones (the
+            // notifier is kept once started, so check the setting too).
             Event::UserEvent(AppEvent::FocusProblem(title, why)) => {
                 let now = std::time::Instant::now();
-                if let Some(n) = &notifier {
+                let sender = notifier.as_ref().filter(|_| settings.notify_waiting);
+                if let Some(n) = sender {
                     if should_notify(&last_sent, &title, &why, now) {
                         n.send_note(&title, &why);
                         last_sent = Some((title, why, now));
@@ -487,7 +491,7 @@ fn main() {
                             &servers,
                             m,
                             &settings,
-                            false,
+                            notifier.is_some(),
                             live_note(&note, std::time::Instant::now()),
                             today.as_deref(),
                         );

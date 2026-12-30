@@ -14,7 +14,9 @@ use std::path::PathBuf;
 // A new setting needs a line in `parse` too (the round-trip test checks).
 #[derive(Serialize)]
 pub struct Settings {
-    /// Send a notification when an agent finishes and waits for you.
+    /// Send a notification when an agent finishes and waits for you. This
+    /// is the switch for all of Flockbar's notifications: with it off, a
+    /// "couldn't jump" message shows at the top of the menu instead.
     pub notify_waiting: bool,
     /// Show CPU and GPU next to the icon in the menu bar (otherwise only
     /// how many sessions are busy, and a low battery).
