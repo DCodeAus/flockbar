@@ -101,6 +101,8 @@ pub fn find_host(p: &Proc, by_pid: &HashMap<u32, &Proc>, tmux: &HashMap<u32, Str
     let mut via: Vec<String> = Vec::new();
     let mut tmux_target = None;
     let mut cur = by_pid.get(&p.ppid).copied();
+    // How long the process one step down the chain has been running.
+    let mut below = p.elapsed;
     let mut hops = 0;
 
     while let Some(q) = cur {
@@ -109,12 +111,14 @@ pub fn find_host(p: &Proc, by_pid: &HashMap<u32, &Proc>, tmux: &HashMap<u32, Str
         if hops > 64 || q.pid <= 1 {
             break;
         }
-        // A parent must have started before its child. If it didn't, the
-        // real parent has exited and Windows handed its id to an unrelated
+        // A parent must have started before its child, at every step up
+        // the chain (the same rule as helpers::find_parents). If it didn't,
+        // the real parent has exited and its id was handed to an unrelated
         // program, so stop rather than name the wrong app.
-        if q.elapsed < p.elapsed {
+        if !crate::procs::could_be_parent(q, below) {
             break;
         }
+        below = q.elapsed;
         if let Some(target) = tmux.get(&q.pid) {
             via.push(format!("tmux {target}"));
             tmux_target = Some(target.clone());
@@ -315,6 +319,28 @@ mod tests {
         ];
         let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
         assert_eq!(host_app(&procs[1], &by_pid, &HashMap::new()), "unknown");
+
+        // Further up the chain too: the shell is genuine, but the "app"
+        // above it started after the shell (yet before claude), so its id
+        // was reused and it isn't named.
+        let procs: Vec<Proc> = [
+            (
+                10,
+                1,
+                "/Applications/Ghostty.app/Contents/MacOS/ghostty",
+                300,
+            ),
+            (11, 10, "-zsh", 900),
+            (12, 11, "claude", 200),
+        ]
+        .iter()
+        .map(|(p, pp, e, el)| Proc {
+            elapsed: *el,
+            ..fake(*p, *pp, e, "")
+        })
+        .collect();
+        let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
+        assert_eq!(host_app(&procs[2], &by_pid, &HashMap::new()), "unknown");
     }
 
     #[test]

@@ -205,6 +205,26 @@ pub fn parse_etime(s: &str) -> Option<u64> {
         .checked_add(sec)
 }
 
+/// How many seconds a parent may seem to have started after its child and
+/// still count as its parent. Run times are whole seconds, and on Windows
+/// each process's run time is worked out separately, so a parent and child
+/// started in the same instant can come out a second apart. A reused id
+/// belongs to a program started long after the child, so this slack
+/// doesn't let one through in practice.
+const START_SLACK_SECS: u64 = 1;
+
+/// Could `parent` really be the parent of a process that has been running
+/// for `child_elapsed` seconds? A parent must have started no later than
+/// its child. If it seems to have started after, the real parent has
+/// exited and the system handed its process id to an unrelated program,
+/// so callers stop following the chain rather than guess.
+///
+/// Used at every step up a chain of parents (host::find_host,
+/// helpers::find_parents), so both apply the same rule.
+pub fn could_be_parent(parent: &Proc, child_elapsed: u64) -> bool {
+    parent.elapsed.saturating_add(START_SLACK_SECS) >= child_elapsed
+}
+
 /// The folders searched for system tools, in order: the system's own
 /// folders first, then where Homebrew (Mac and Linux) and Snap put
 /// programs. Apps opened from Finder get a minimal PATH without the
@@ -341,6 +361,24 @@ mod tests {
         assert_eq!(parse_etime("1:2:3:4"), None);
         // Too big to be a real run time: None, not an overflow crash.
         assert_eq!(parse_etime("18446744073709551615-00:00:00"), None);
+    }
+
+    #[test]
+    fn parents_start_no_later_than_their_children() {
+        let parent = |elapsed| Proc {
+            elapsed,
+            ..fake(10, 1, "zsh", "")
+        };
+        // Started earlier, or in the same second: a parent.
+        assert!(could_be_parent(&parent(500), 100));
+        assert!(could_be_parent(&parent(100), 100));
+        // A second "later" is only rounding, not a different program.
+        assert!(could_be_parent(&parent(99), 100));
+        // Clearly started after the child: a reused id.
+        assert!(!could_be_parent(&parent(98), 100));
+        assert!(!could_be_parent(&parent(5), 500));
+        // No overflow at the extremes.
+        assert!(could_be_parent(&parent(u64::MAX), u64::MAX));
     }
 
     #[test]

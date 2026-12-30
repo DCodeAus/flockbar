@@ -61,10 +61,10 @@ pub fn find_parents(sessions: &[u32], by_pid: &HashMap<u32, &Proc>) -> HashMap<u
                 break;
             }
             // A parent must have started before its child, at every step
-            // up the chain. If it didn't, the real parent has exited and
-            // its id was given to an unrelated program, so stop rather
-            // than guess.
-            if q.elapsed < below {
+            // up the chain (the same rule as host::find_host). If it didn't,
+            // the real parent has exited and its id was given to an
+            // unrelated program, so stop rather than guess.
+            if !crate::procs::could_be_parent(q, below) {
                 break;
             }
             below = q.elapsed;
