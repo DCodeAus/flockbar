@@ -212,15 +212,28 @@ pub fn stand_in(dir: &Path, name: &str, cwd: &Path, extra: &[&str]) -> Option<St
         std::fs::copy(&t.path, &exe).expect("copy stand-in");
     }
     let started_ms = now_ms();
-    let child = Command::new(&exe)
-        .args(&t.args)
-        .args(extra)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start stand-in");
+    // On Linux, starting a program that was only just copied can fail with
+    // "Text file busy" when another test starts a process at the same moment
+    // (the new process briefly holds the copy open). It clears within
+    // milliseconds, so try again a few times before giving up.
+    let mut tries = 0;
+    let child = loop {
+        let started = Command::new(&exe)
+            .args(&t.args)
+            .args(extra)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        match started {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => break other.expect("start stand-in"),
+        }
+    };
     let mut s = StandIn { child, started_ms };
     // Make sure it really is waiting. (Some systems refuse to run a renamed
     // copy of a system program and stop it straight away.)

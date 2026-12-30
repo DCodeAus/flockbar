@@ -271,7 +271,8 @@ fn parse_ollama(body: &str) -> Option<Vec<LoadedModel>> {
 }
 
 /// LM Studio v1: {"models":[{"key":..,"display_name":..,"size_bytes":..,
-/// "loaded_instances":[...]}]} — loaded when loaded_instances isn't empty.
+/// "loaded_instances":[...]}]}. A model counts as loaded when
+/// loaded_instances isn't empty.
 fn parse_lmstudio_v1(body: &str) -> Option<Vec<LoadedModel>> {
     let v: Value = serde_json::from_str(body).ok()?;
     Some(

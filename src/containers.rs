@@ -170,8 +170,8 @@ fn to_session(c: &Container, p: &Proc, agent: &agents::Agent) -> Session {
 
 /// The processes in one container that are AI tools, leaving out ones
 /// started by the same tool (npm launchers start the real program as a
-/// child, and Claude Code runs helpers of its own) — the same rule the
-/// normal search uses.
+/// child, and Claude Code runs helpers of its own). The normal search
+/// uses the same rule.
 fn agents_in(procs: &[Proc]) -> Vec<Proc> {
     procs
         .iter()
