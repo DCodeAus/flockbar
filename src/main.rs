@@ -264,27 +264,30 @@ fn focus_pid(pid: u32) -> i32 {
     };
     // These messages repeat the session's name, app and folder, which come
     // from outside, so they're cleaned of control characters first.
-    match focus::focus(&s) {
+    let result = focus::focus(&s);
+    match &result {
         Ok(focus::Focused::Tab) => {
             println!(
                 "Switched to {} ({}).",
                 safe_text(&label(&s)),
                 safe_text(&s.host.label)
             );
-            0
         }
         Ok(focus::Focused::App(app)) => {
             println!(
                 "Brought {} to the front (couldn't pick out the exact tab).",
-                safe_text(&app)
+                safe_text(app)
             );
-            0
         }
-        Err(e) => {
-            eprintln!("{}", safe_text(&e));
-            1
+        // The pane was chosen, so this counts as done (exit 0); the note
+        // says why the window itself didn't come forward.
+        Ok(focus::Focused::Partial(why)) => {
+            println!("Selected the tmux pane for {}.", safe_text(&label(&s)));
+            eprintln!("Note: {}", safe_text(why));
         }
+        Err(e) => eprintln!("{}", safe_text(e)),
     }
+    focus::exit_code(&result)
 }
 
 /// How to refer to a session in a message: its name, or the tool and

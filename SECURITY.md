@@ -102,7 +102,7 @@ terminal you used last over to that tmux session); turn
 `~/.config/autostart/flockbar.desktop`, which only starts the tray app by its
 own full path); show a notification when an
 agent is waiting (only its name, tool, app and folder, which stay on your
-computer); save its settings (the tick boxes under Settings: notifications, CPU and GPU in the
+computer), or when jumping to a session didn't work (its name and why); save its settings (the tick boxes under Settings: notifications, CPU and GPU in the
 menu bar, details in the main menu) in a small file
 (`~/Library/Application Support/Flockbar/settings.json`, or
 `%APPDATA%\Flockbar\settings.json` on Windows, `~/.config/flockbar/settings.json`

@@ -17,6 +17,11 @@ and each release on GitHub also lists the pull requests it includes.
 - Jumping to a session inside tmux, on any system and over SSH, now also
   switches a terminal showing tmux to that session if none was, and brings
   that terminal forward. tmux names are checked before they're passed on.
+- The menu bar / tray app now says when jumping to a session didn't work,
+  and why: as a notification if they're on, otherwise as a note at the top
+  of the menu for a minute. `flockbar focus` counts selecting the tmux pane
+  as success (exit code 0) and prints why the window didn't come forward
+  as a note.
 
 ### Fixed
 

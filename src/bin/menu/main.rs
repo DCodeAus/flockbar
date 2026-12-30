@@ -77,7 +77,7 @@ use flockbar::usage::{self, Machine, Sampler};
 use flockbar::{focus, snapshot, waiting, Session};
 use std::time::Duration;
 use tao::event::{Event, StartCause};
-use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tray_icon::menu::MenuEvent;
 use tray_icon::{TrayIcon, TrayIconBuilder};
 use view::{build_menu, title, Shown};
@@ -98,6 +98,31 @@ enum AppEvent {
     Update(Vec<Session>, Vec<ModelServer>, Machine),
     /// Someone clicked a "waiting for you" notification for this session.
     NotificationClicked(u32),
+    /// Jumping to a session didn't work (or only partly): a title and why.
+    FocusProblem(String, String),
+}
+
+/// How long a "couldn't jump" note stays at the top of the menu when it
+/// can't be shown as a notification: long enough to open the menu again
+/// and read it.
+const NOTE_SHOWN: Duration = Duration::from_secs(60);
+
+/// The note to show at the top of the menu at `now`, if it's still fresh.
+fn live_note(note: &Option<(String, std::time::Instant)>, now: std::time::Instant) -> Option<&str> {
+    note.as_ref()
+        .filter(|(_, at)| now.saturating_duration_since(*at) < NOTE_SHOWN)
+        .map(|(text, _)| text.as_str())
+}
+
+/// Jump to session `s` (on its own thread: it can take a moment), and
+/// report through `proxy` if it didn't work, so the person is told why.
+fn jump(s: Session, proxy: EventLoopProxy<AppEvent>) {
+    std::thread::spawn(move || {
+        let result = focus::focus(&s);
+        if let Some((title, why)) = focus::problem_note(&s, &result) {
+            let _ = proxy.send_event(AppEvent::FocusProblem(title, why));
+        }
+    });
 }
 
 fn main() {
@@ -148,6 +173,8 @@ fn main() {
 
     // Clicked notifications are reported to the event loop through this.
     notify::set_proxy(event_loop.create_proxy());
+    // Jumps report problems back to the event loop through this.
+    let focus_proxy = event_loop.create_proxy();
 
     // State the event loop keeps between events.
     let mut settings = settings::load();
@@ -163,6 +190,8 @@ fn main() {
     let mut servers: Vec<ModelServer> = Vec::new();
     let mut machine: Option<Machine> = None;
     let mut shown: Option<Shown> = None;
+    // A "couldn't jump" message waiting to be seen, and when it came.
+    let mut note: Option<(String, std::time::Instant)> = None;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -173,7 +202,7 @@ fn main() {
                 if settings.notify_waiting {
                     notifier = notify::Notifier::start();
                 }
-                let (menu, s) = build_menu(&[], &[], None, &settings, notifier.is_some());
+                let (menu, s) = build_menu(&[], &[], None, &settings, notifier.is_some(), None);
                 let builder = TrayIconBuilder::new()
                     .with_tooltip("Flockbar")
                     .with_menu(Box::new(menu));
@@ -197,6 +226,9 @@ fn main() {
                         n.send(&s);
                     }
                 }
+                if live_note(&note, std::time::Instant::now()).is_none() {
+                    note = None;
+                }
                 if let Some(t) = &tray {
                     view::update(
                         t,
@@ -206,6 +238,7 @@ fn main() {
                         &m,
                         &settings,
                         notifier.is_some(),
+                        live_note(&note, std::time::Instant::now()),
                     );
                     t.set_title(Some(title(&found, &m, &settings)));
                     // Hovering shows the details. On Windows, where nothing
@@ -282,6 +315,7 @@ fn main() {
                             m,
                             &settings,
                             notifier.is_some(),
+                            live_note(&note, std::time::Instant::now()),
                         );
                     }
                 }
@@ -308,9 +342,7 @@ fn main() {
                         {
                             // Jumping can take a moment (it talks to the
                             // other app), so do it off the event loop.
-                            std::thread::spawn(move || {
-                                let _ = focus::focus(&s);
-                            });
+                            jump(s, focus_proxy.clone());
                         }
                     }
                 }
@@ -319,9 +351,30 @@ fn main() {
             // A "waiting for you" notification was clicked: jump to it.
             Event::UserEvent(AppEvent::NotificationClicked(pid)) => {
                 if let Some(s) = sessions.iter().find(|s| s.pid == pid).cloned() {
-                    std::thread::spawn(move || {
-                        let _ = focus::focus(&s);
-                    });
+                    jump(s, focus_proxy.clone());
+                }
+            }
+
+            // Jumping didn't work: say why, as a notification if they're
+            // on, otherwise as a note at the top of the menu for a while.
+            // Both texts were cleaned by focus::problem_note.
+            Event::UserEvent(AppEvent::FocusProblem(title, why)) => {
+                if let Some(n) = &notifier {
+                    n.send_note(&title, &why);
+                } else {
+                    note = Some((format!("{title}: {why}"), std::time::Instant::now()));
+                    if let (Some(t), Some(m)) = (&tray, &machine) {
+                        view::update(
+                            t,
+                            &mut shown,
+                            &sessions,
+                            &servers,
+                            m,
+                            &settings,
+                            false,
+                            live_note(&note, std::time::Instant::now()),
+                        );
+                    }
                 }
             }
 
@@ -408,6 +461,16 @@ fn single_instance() -> Option<Option<std::fs::File>> {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn jump_notes_stay_for_a_while() {
+        let at = Instant::now();
+        let note = Some(("Couldn't jump to x: why".to_string(), at));
+        assert_eq!(live_note(&note, at), Some("Couldn't jump to x: why"));
+        assert!(live_note(&note, at + NOTE_SHOWN - Duration::from_secs(1)).is_some());
+        assert_eq!(live_note(&note, at + NOTE_SHOWN), None);
+        assert_eq!(live_note(&None, at), None);
+    }
 
     #[test]
     fn refresh_now_cuts_the_pause_short() {

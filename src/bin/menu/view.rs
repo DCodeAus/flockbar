@@ -3,6 +3,8 @@
 //! What the menu says is worked out in src/menu_layout.rs (so it can be
 //! tested without a menu bar); this file turns that into real menu items.
 //! The menu, top to bottom:
+//!   * a greyed-out note, for a while after jumping to a session didn't
+//!     work and notifications are off (see main.rs);
 //!   * a summary line, then one short line per session (or, with "Show
 //!     details in the main menu" ticked, the machine readings and full
 //!     session lines, the way it used to be);
@@ -43,6 +45,9 @@ pub struct Shown {
     pub cpu_gpu: Option<CheckMenuItem>,
     /// The "Show details in the main menu" tick box.
     pub details: CheckMenuItem,
+    /// The note shown at the top, if any. A different note (or none)
+    /// means the menu is built again.
+    pub note: Option<String>,
 }
 
 /// The text next to the icon in the menu bar, e.g.
@@ -59,10 +64,18 @@ pub fn build_menu(
     m: Option<&Machine>,
     settings: &settings::Settings,
     notifications_work: bool,
+    note: Option<&str>,
 ) -> (Menu, Shown) {
     let layout = menu_layout::layout(sessions, servers, m, settings.menu_options());
     let menu = Menu::new();
     let mut lines = Vec::new();
+
+    // A message that couldn't be shown as a notification, greyed out
+    // (information, not something to click). main.rs cleans it first.
+    if let Some(note) = note {
+        let _ = menu.append(&MenuItem::new(note, false, None));
+        let _ = menu.append(&PredefinedMenuItem::separator());
+    }
 
     // The summary and sessions (or everything, in the detailed style),
     // with a separator after each group.
@@ -146,6 +159,7 @@ pub fn build_menu(
         notify,
         cpu_gpu,
         details,
+        note: note.map(str::to_string),
     };
     (menu, shown)
 }
@@ -183,6 +197,9 @@ fn append_groups(
 /// Bring the menu up to date with a fresh update: change each line's text
 /// in place when the shape is the same, or rebuild it when something was
 /// added or removed (or a setting changed).
+// Each argument is one piece of what the menu shows; grouping them into
+// a struct just for this call wouldn't make it clearer.
+#[allow(clippy::too_many_arguments)]
 pub fn update(
     t: &TrayIcon,
     shown: &mut Option<Shown>,
@@ -191,18 +208,26 @@ pub fn update(
     machine: &Machine,
     settings: &settings::Settings,
     notifications_work: bool,
+    note: Option<&str>,
 ) {
     let layout = menu_layout::layout(found, servers, Some(machine), settings.menu_options());
     match shown {
-        // Same lines: just update the text.
-        Some(s) if s.shape == layout.shape() => {
+        // Same lines (and the same note): just update the text.
+        Some(s) if s.shape == layout.shape() && s.note.as_deref() == note => {
             for (item, line) in s.lines.iter().zip(layout.lines()) {
                 item.set_text(&line.text);
             }
         }
         // Something was added or removed: rebuild.
         _ => {
-            let (menu, s) = build_menu(found, servers, Some(machine), settings, notifications_work);
+            let (menu, s) = build_menu(
+                found,
+                servers,
+                Some(machine),
+                settings,
+                notifications_work,
+                note,
+            );
             t.set_menu(Some(Box::new(menu)));
             *shown = Some(s);
         }

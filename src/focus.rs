@@ -39,6 +39,35 @@ pub enum Focused {
     Tab,
     /// The app is in front, but we couldn't pick the tab.
     App(String),
+    /// The session's tmux pane was selected (the main job), but its
+    /// window couldn't be brought forward; the text says why.
+    Partial(String),
+}
+
+/// The exit code for `flockbar focus`: 0 when something was done (even if
+/// only the tmux pane was selected), 1 when nothing was.
+pub fn exit_code(result: &Result<Focused, String>) -> i32 {
+    match result {
+        Ok(_) => 0,
+        Err(_) => 1,
+    }
+}
+
+/// A notification for when jumping to `s` failed or only partly worked:
+/// ("Couldn't jump to <session>", why), cleaned of control characters
+/// because both include outside text. None when it simply worked.
+pub fn problem_note(s: &Session, result: &Result<Focused, String>) -> Option<(String, String)> {
+    let why = match result {
+        Ok(Focused::Partial(why)) | Err(why) => why,
+        Ok(_) => return None,
+    };
+    let who = if s.name.is_empty() {
+        format!("{} in {}", s.agent_name, s.project)
+    } else {
+        s.name.clone()
+    };
+    let clean = |t: &str| crate::text::safe_text(t).into_owned();
+    Some((clean(&format!("Couldn't jump to {who}")), clean(why)))
 }
 
 /// Bring session `s` to the front. Returns whether we reached the exact
@@ -62,7 +91,12 @@ pub fn focus(s: &Session) -> Result<Focused, String> {
     } else {
         s.host.tmux_target = None;
     }
-    platform_focus(&s)
+    match platform_focus(&s) {
+        // The pane is chosen, which was the main job; say why the window
+        // didn't come forward without calling the whole thing a failure.
+        Err(why) if s.host.tmux_target.is_some() => Ok(Focused::Partial(why)),
+        result => result,
+    }
 }
 
 /// Select tmux target `t`, and point a terminal that shows tmux at it.
@@ -611,9 +645,10 @@ fn platform_focus(s: &Session) -> Result<Focused, String> {
              forward. Run your sessions inside tmux to jump to them over SSH."
                 .into(),
         ),
+        // `focus` reports this as Focused::Partial: the pane is chosen.
         Display::Wayland if in_tmux => Err(
-            "Selected its tmux pane, but Wayland doesn't let one app bring another app's \
-             window to the front, so switch to that terminal yourself."
+            "Wayland doesn't let one app bring another app's window to the front, \
+             so switch to that terminal yourself."
                 .into(),
         ),
         Display::Wayland => Err(WAYLAND_NOTE.into()),
@@ -802,6 +837,33 @@ mod tests {
         // A target that fails the check counts as no tmux at all.
         tmux.host.tmux_target = Some("my work:1.0".into());
         assert_eq!(likely(&tmux, "linux", ssh).0, Likely::NotSupported);
+    }
+
+    #[test]
+    fn outcomes_and_exit_codes() {
+        assert_eq!(exit_code(&Ok(Focused::Tab)), 0);
+        assert_eq!(exit_code(&Ok(Focused::App("kitty".into()))), 0);
+        assert_eq!(exit_code(&Ok(Focused::Partial("Wayland".into()))), 0);
+        assert_eq!(exit_code(&Err("nothing".into())), 1);
+    }
+
+    #[test]
+    fn problem_notes() {
+        let mut s = session("kitty", None, None, "Fix tests");
+        assert_eq!(problem_note(&s, &Ok(Focused::Tab)), None);
+        assert_eq!(problem_note(&s, &Ok(Focused::App("kitty".into()))), None);
+        let (title, body) = problem_note(&s, &Err(INSTALL_WMCTRL.into())).unwrap();
+        assert_eq!(title, "Couldn't jump to Fix tests");
+        assert_eq!(body, INSTALL_WMCTRL);
+        assert!(problem_note(&s, &Ok(Focused::Partial("why".into()))).is_some());
+        // Outside text is cleaned; an unnamed session is named by tool.
+        s.name = "evil\x1b]0;x\x07".into();
+        let (title, _) = problem_note(&s, &Err("x".into())).unwrap();
+        assert!(!title.contains('\x1b'));
+        s.name.clear();
+        s.project = "app".into();
+        let (title, _) = problem_note(&s, &Err("x".into())).unwrap();
+        assert_eq!(title, "Couldn't jump to Claude Code in app");
     }
 
     #[test]
