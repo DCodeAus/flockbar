@@ -10,8 +10,9 @@ release on GitHub also lists the pull requests it includes.
 
 ### Changed
 
-- Releases now go out once a week (Monday mornings, Canberra time) when
-  something has changed, instead of after every merge.
+- Releases now go out once a week (Mondays at 9am Queensland time, with
+  retries that afternoon) when something has changed, instead of after
+  every merge.
 
 ### Added
 

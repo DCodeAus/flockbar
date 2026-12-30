@@ -238,8 +238,8 @@ isn't. Add the tool to the list in the README too.
 
 ## How changes become releases
 
-You don't need to do anything to release. Every Monday morning (Canberra
-time) the release workflow
+You don't need to do anything to release. Every Monday at 9am Queensland
+time (with retries at 1pm and 5pm) the release workflow
 ([.github/workflows/release.yml](.github/workflows/release.yml)) looks at
 `main`: if something people download has changed since the last release and
 CI passed on the newest commit, it builds every download and publishes a new
@@ -264,7 +264,7 @@ in [CHANGELOG.md](CHANGELOG.md), in plain English.
 
 ### Releases
 
-Releases go out automatically every Monday morning when main has changed and
+Releases go out automatically every Monday at 9am Queensland time when main has changed and
 its checks passed (v0.1.0, v0.1.1, …). Documentation-only changes are
 skipped. For an urgent fix, release straight away by hand: Actions › release
 › Run workflow. To start a new series, raise `version` in `Cargo.toml`.
