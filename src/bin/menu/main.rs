@@ -39,6 +39,9 @@
 //! WHAT IT PRODUCES / WHAT NEXT
 //!   Just the menu. Quit it from the bottom of the menu. To remove it, drag
 //!   Flockbar.app from Applications to the Bin.
+//!   (Windows: clicking a "waiting for you" notification starts a second,
+//!   short-lived copy with `--open-session <link>`, which jumps to that
+//!   session and exits. See src/session_link.rs.)
 //!
 //! HOW IT'S BUILT (for anyone changing it)
 //!   * The menu bar needs an "event loop": the app sits waiting for things
@@ -101,6 +104,33 @@ enum AppEvent {
 }
 
 fn main() {
+    // Started by a clicked Windows notification, with
+    // `--open-session flockbar:session/<pid>` (see src/session_link.rs):
+    // jump to that session and exit, without starting a second tray icon.
+    // This copy does the jump itself rather than asking the running tray
+    // app to: Windows is stricter about which programs may bring another
+    // window to the front, and one that a click has just started is the
+    // most likely to be allowed. (The jump itself is done by PowerShell,
+    // and Windows may still refuse it; then the session's app flashes in
+    // the taskbar instead.) Windows only; elsewhere the option is ignored.
+    // An argument that isn't valid text is simply "not our option", so an
+    // odd one can't crash the app.
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.into_string().unwrap_or_default())
+        .collect();
+    if let (true, Some(pid)) = (cfg!(windows), flockbar::session_link::from_args(&args)) {
+        // The exit code says what happened (nobody sees it after a click,
+        // but the automated Windows test checks it): 0 jumped, 1 no such
+        // session or the jump failed, 2 not a valid session link.
+        let code = match pid {
+            Some(pid) if open_session(pid) => 0,
+            Some(_) => 1,
+            None => 2,
+        };
+        std::process::exit(code);
+    }
+
     // Only one copy at a time: with "Open at login" on, opening the app
     // again would otherwise put a second icon in the menu bar / tray.
     let _only_copy = match single_instance() {
@@ -319,6 +349,17 @@ fn main() {
             _ => {}
         }
     });
+}
+
+/// Jump to session `pid`, but only if it's one of the sessions running
+/// right now (and not inside a container, which has no window here). The
+/// number came from a link, which anything on the computer could have
+/// opened, so nothing else is done with it. True if it jumped.
+fn open_session(pid: u32) -> bool {
+    flockbar::collect(None)
+        .into_iter()
+        .find(|s| s.pid == pid && s.host.container.is_none())
+        .is_some_and(|s| focus::focus(&s).is_ok())
 }
 
 /// Create the icon in the menu bar / tray. None if it couldn't be created.

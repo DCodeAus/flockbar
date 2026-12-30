@@ -25,8 +25,9 @@ const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "Flockbar";
 
 /// Run Windows' own `reg.exe` (by full path, without a console window).
+/// Also used by notify.rs. True if it succeeded.
 #[cfg(windows)]
-fn reg(args: &[&str]) -> bool {
+pub fn reg(args: &[&str]) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let exe = std::env::var("SystemRoot")
@@ -38,6 +39,25 @@ fn reg(args: &[&str]) -> bool {
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
+}
+
+/// Like `reg`, but returns what it printed (None if it failed). Used by
+/// notify.rs to read the registered `flockbar:` link command.
+#[cfg(windows)]
+pub fn reg_output(args: &[&str]) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let exe = std::env::var("SystemRoot")
+        .map(|r| format!(r"{r}\System32\reg.exe"))
+        .unwrap_or_else(|_| "reg.exe".into());
+    let out = std::process::Command::new(exe)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Will the app start at login?

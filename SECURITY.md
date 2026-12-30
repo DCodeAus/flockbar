@@ -59,7 +59,9 @@ its boundaries helps you judge reports, and judge whether to trust it.
 - installs anything beyond itself (no background services, helpers or login
   hooks; "Open at login" uses macOS's own login items, the registry's
   per-user startup list on Windows, or one autostart file on Linux, and is
-  off by default).
+  off by default). The one addition is on Windows: `install.ps1` registers
+  a per-user `flockbar:` link type so notifications can be clicked (see
+  "Clickable notifications on Windows" below).
 
 **Network:** the only connections are to local model servers that are
 **already running** (LM Studio on port 1234, Ollama on 11434, llama.cpp on
@@ -101,6 +103,25 @@ and icon, and its autostart file, the last two only if they start the tray
 app in the same folder). On Linux the tray library also writes the icon as
 a small picture in `$XDG_RUNTIME_DIR/tray-icon` (or `/tmp/tray-icon`) for
 the panel to read, and removes it on exit.
+
+**Clickable notifications on Windows:** `install.ps1` adds two entries to
+your own part of the registry (HKCU, no admin rights):
+`HKCU\Software\Classes\AppUserModelId\DCodeAus.Flockbar` (just the name
+"Flockbar", so notifications show under it; the Start menu shortcut it
+creates carries the same ID) and
+`HKCU\Software\Classes\flockbar`, a `flockbar:` link type that starts
+`flockbar-menu.exe --open-session "<link>"`. Each notification carries a
+link like `flockbar:session/1234`. Any program on your computer can open
+such a link, and so can a web page (browsers ask first), so the tray app
+treats it as untrusted: it accepts only that exact shape with a plain
+number, and the only thing it does is ask PowerShell to bring forward the
+window of a session that's in its list at that moment (Windows may refuse,
+and flash the app in the taskbar instead). Nothing from the link is run,
+passed to a shell or written anywhere. `flockbar uninstall` removes both
+entries if the link starts the tray app in the same folder. Without them,
+or if the link starts a different copy (for example one unzipped by hand
+runs while another is installed), notifications are shown under Windows
+PowerShell's name and clicking them does nothing.
 
 ## How releases are built
 

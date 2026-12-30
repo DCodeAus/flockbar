@@ -1,0 +1,59 @@
+# Installs a fresh build on a real Windows machine and checks the parts of
+# clickable "waiting for you" notifications that can be checked without a
+# person: install.ps1's registry entries and Start menu shortcut (with
+# Flockbar's notification identity), showing a notification under that
+# identity, the tray app's answer to session links, Windows starting the
+# tray app when a flockbar: link is opened, and `flockbar uninstall`
+# removing all of it again. The steps are in
+# scripts/windows-integration-test.ps1, which prints PASS or FAIL for each.
+#
+# What it can't check: a person clicking a real notification on screen.
+# That still needs trying by hand on a Windows PC.
+#
+# It runs on pull requests that change the files involved, and can be
+# started by hand from the Actions tab (workflow_dispatch). The checks in
+# ci.yml are separate and unchanged.
+name: windows-integration
+
+on:
+  pull_request:
+    paths:
+      - 'install.ps1'
+      - 'src/bin/menu/**'
+      - 'src/session_link.rs'
+      - 'src/uninstall.rs'
+      - 'src/focus.rs'
+      - 'scripts/windows-integration-test.ps1'
+      - '.github/workflows/windows-integration.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request cancels the older run.
+concurrency:
+  group: windows-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install-and-notify:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Build the command and the tray app
+        run: cargo build --locked --release --features menubar
+
+      # Windows PowerShell (not pwsh), as the app itself uses for
+      # notifications: only it can load Windows' notification classes.
+      - name: Install, check and uninstall
+        shell: powershell
+        run: ./scripts/windows-integration-test.ps1 target\release
