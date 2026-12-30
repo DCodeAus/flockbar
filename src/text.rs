@@ -46,9 +46,27 @@ pub fn safe_text(s: &str) -> Cow<'_, str> {
     )
 }
 
+/// Text without the invisible "byte order mark" some editors put at the
+/// very start of a file (Windows Notepad did by default for years). JSON
+/// readers reject a file that starts with one, so every JSON file we read
+/// (Claude Code's status files, the menu app's settings) goes through this
+/// first.
+pub fn strip_bom(s: &str) -> &str {
+    s.trim_start_matches('\u{feff}')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_order_mark_is_dropped() {
+        assert_eq!(strip_bom("\u{feff}{}"), "{}");
+        assert_eq!(strip_bom("{}"), "{}");
+        // Only at the start: one inside the text is left alone.
+        assert_eq!(strip_bom("{\"a\":\"\u{feff}\"}"), "{\"a\":\"\u{feff}\"}");
+        assert_eq!(strip_bom(""), "");
+    }
 
     #[test]
     fn hyperlink_is_defused() {

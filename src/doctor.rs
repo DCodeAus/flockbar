@@ -402,7 +402,7 @@ pub fn classify(f: &FileFacts, by_pid: &HashMap<u32, &Proc>, now_secs: u64) -> F
 /// many other values it holds (not shown; there shouldn't be any). None if
 /// it isn't a JSON object.
 pub fn settings_switches(text: &str) -> Option<(Vec<(String, bool)>, usize)> {
-    let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let v: serde_json::Value = serde_json::from_str(crate::text::strip_bom(text)).ok()?;
     let obj = v.as_object()?;
     let mut switches = Vec::new();
     let mut other = 0;
@@ -584,7 +584,7 @@ fn scan(dir: &Path) -> Vec<FileFacts> {
         let parsed = if pid.is_some() && !oversized {
             std::fs::read_to_string(&path)
                 .ok()
-                .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok())
+                .and_then(|t| serde_json::from_str(crate::text::strip_bom(&t)).ok())
         } else {
             None
         };
@@ -839,7 +839,7 @@ fn other_programs(models: &[ModelServer]) -> Section {
     let mut lines = Vec::new();
 
     let panes = host::tmux_panes().len();
-    let tmux_installed = Path::new(&procs::system_tool("tmux")).is_absolute();
+    let tmux_installed = procs::find_tool("tmux").is_some();
     lines.push(if panes > 0 {
         Line::new(
             Level::Ok,
@@ -907,7 +907,7 @@ fn other_programs(models: &[ModelServer]) -> Section {
 }
 
 /// Where the menu bar app keeps its settings. Must match `settings::path`
-/// in src/bin/menu.rs.
+/// in src/bin/menu/settings.rs.
 fn settings_path() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     let dir = std::env::var_os("HOME")
@@ -1026,7 +1026,7 @@ fn app(procs: &[Proc], os: &str, r: &Redactor) -> Section {
     }
     if os == "windows" {
         // The "start at sign-in" entry the tray app adds (see `login` in
-        // src/bin/menu.rs). `reg query` prints the entry only if it exists.
+        // src/bin/menu/login.rs). `reg query` prints the entry only if it exists.
         let out = procs::run(
             "reg.exe",
             &[
@@ -1065,12 +1065,12 @@ fn app(procs: &[Proc], os: &str, r: &Redactor) -> Section {
                     .hint("Tick Open at login in the tray menu to have it start by itself"),
             });
         }
-        let notify_send = procs::system_tool("notify-send");
-        lines.push(if Path::new(&notify_send).is_absolute() {
-            Line::new(Level::Ok, format!("Notifications: {notify_send} found"))
-        } else {
-            Line::new(Level::Info, "Notifications: notify-send isn't installed")
-                .hint("On Debian or Ubuntu: sudo apt install libnotify-bin")
+        lines.push(match procs::find_tool("notify-send") {
+            Some(notify_send) => {
+                Line::new(Level::Ok, format!("Notifications: {notify_send} found"))
+            }
+            None => Line::new(Level::Info, "Notifications: notify-send isn't installed")
+                .hint("On Debian or Ubuntu: sudo apt install libnotify-bin"),
         });
     }
 

@@ -72,8 +72,9 @@ Windows; `notify-send` for the Linux tray app's notifications, and only if
 it's in a system folder), plus
 `tmux` if you use it and `docker` if it's installed (only ever to list and
 inspect containers; it never starts, stops or enters one). They're run by
-full path from the system folders (and Docker's own install folders for
-`docker`), so a look-alike program elsewhere on your PATH can't stand in for
+full path from a fixed list of system folders (including Homebrew's and
+Snap's, and Docker's own install folders for `docker`), never looked up on
+your PATH, so a look-alike program elsewhere on your PATH can't stand in for
 them, and with arguments passed directly (no shell), so nothing in a
 session name or path can become a command. Values handed to AppleScript or PowerShell go in as
 separate arguments or environment variables, never pasted into script text.

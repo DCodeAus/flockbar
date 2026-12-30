@@ -19,6 +19,28 @@ release on GitHub also lists the pull requests it includes.
 - Every download carries a signed build record. Check one with
   `gh attestation verify <file> --repo DCodeAus/flockbar`.
 
+### Fixed
+
+- `flockbar uninstall` no longer deletes the command from inside
+  `Flockbar.app` (the .dmg or Homebrew cask install), which broke the app.
+  It now says to remove the whole app instead.
+- Other programs Flockbar uses (such as `tmux`) are now only ever run from
+  the known system and Homebrew folders. Before, one that wasn't found there
+  was looked up on PATH, where a look-alike could stand in for it.
+- **Refresh now** in the menu bar / tray app now looks again straight away,
+  instead of waiting for the next regular update.
+- `install.sh` can now update flockbar while it's running (for example in
+  `--watch` mode): it swaps the new file into place instead of copying over
+  the old one. On Windows, `install.ps1` says to close it first instead of
+  stopping with Windows' own error.
+- The command-line table's "busy" and "idle" counts (in the footer and the
+  `--by-project` headings) now count only sessions you started, like the
+  menu bar; helper agents are shown separately as "(N helpers)".
+- The menu bar / tray app now reads a settings file saved by Windows
+  Notepad (with a byte order mark), instead of quietly using the defaults.
+- Release numbering copes with short versions such as `0.2` and test
+  versions such as `1.0.0-rc.1` in `Cargo.toml`.
+
 ## [0.1.0] - 2026-12-30
 
 The first public version.

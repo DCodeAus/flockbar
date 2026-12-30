@@ -258,8 +258,6 @@ fn render_with(
 
     // 5. Footer: totals, then how many sessions live in each app (and in
     //    each tool, when more than one kind is running).
-    let busy = sessions.iter().filter(|s| s.status == "busy").count();
-    let idle = sessions.iter().filter(|s| s.status == "idle").count();
     let mut per_app: BTreeMap<&str, usize> = BTreeMap::new();
     let mut per_agent: BTreeMap<&str, usize> = BTreeMap::new();
     for s in sessions {
@@ -273,11 +271,13 @@ fn render_with(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    // "5 sessions (2 helpers)": helpers are mentioned only when there are
-    // some.
+    // "5 sessions (2 helpers) · 1 busy · 2 idle", worded exactly as in
+    // the menu: helpers are mentioned only when there are some, and busy
+    // and idle count top-level sessions only, so "1 busy" means one
+    // session you started is working, however many helpers it has.
     let mut footer = format!(
-        "{} · {busy} busy · {idle} idle · {}",
-        crate::helpers::session_words(sessions),
+        "{} · {}",
+        crate::menu_layout::session_count(sessions),
         count(&per_app)
     );
     if per_agent.len() > 1 {
@@ -291,13 +291,17 @@ fn render_with(
 
 /// The heading above one project's rows in `render_by_project`:
 /// "flockbar · ~/code/flockbar · 2 sessions · 1 busy". The folder is left
-/// out when it isn't known.
+/// out when it isn't known. Counted like the footer: helpers are
+/// mentioned separately and aren't counted as busy.
 fn project_heading(g: &crate::project::Group) -> String {
-    let n = g.sessions.len();
-    let busy = g.sessions.iter().filter(|s| s.status == "busy").count();
+    // A project's helpers are always grouped with the session that
+    // started them (see project::group), so counting just this group's
+    // sessions finds the same helpers as counting them all.
+    let own: Vec<crate::Session> = g.sessions.iter().map(|s| (*s).clone()).collect();
     let count = format!(
-        "{n} {} · {busy} busy",
-        if n == 1 { "session" } else { "sessions" }
+        "{} · {} busy",
+        crate::helpers::session_words(&own),
+        crate::menu_layout::busy_count(&own)
     );
     let name = safe_text(g.name);
     if g.dir.is_empty() {
@@ -629,7 +633,7 @@ mod tests {
             lines
                 .last()
                 .unwrap()
-                .starts_with("4 sessions (2 helpers) · 2 busy"),
+                .starts_with("4 sessions (2 helpers) · 1 busy · 1 idle"),
             "got: {lines:?}"
         );
 
@@ -640,7 +644,12 @@ mod tests {
             .iter()
             .position(|l| l.starts_with("app · "))
             .unwrap_or_else(|| panic!("no app heading in {lines:?}"));
-        assert!(lines[app].contains("3 sessions"), "got: {}", lines[app]);
+        // Counted like the footer: the busy helper isn't counted as busy.
+        assert!(
+            lines[app].ends_with("3 sessions (2 helpers) · 1 busy"),
+            "got: {}",
+            lines[app]
+        );
         assert!(lines[app + 1].starts_with("12 "));
         assert!(lines[app + 2].ends_with("└ Run the tests"));
         assert!(lines[app + 3].ends_with("└ Codex CLI"));

@@ -57,10 +57,19 @@ mod mac {
         #[name = "FlockbarNotificationDelegate"]
         struct Delegate;
 
+        // SAFETY: NSObjectProtocol adds no requirements of its own; the
+        // class inherits NSObject's implementation of every method in it.
         unsafe impl NSObjectProtocol for Delegate {}
 
+        // SAFETY: every method of this protocol is optional, and the two
+        // below are declared with exactly the argument and return types
+        // Apple's UNUserNotificationCenterDelegate gives them, so macOS
+        // calls them correctly.
         unsafe impl UNUserNotificationCenterDelegate for Delegate {
             /// A notification was clicked: report which session.
+            // SAFETY: the selector and signature match Apple's
+            // userNotificationCenter:didReceiveNotificationResponse:
+            // withCompletionHandler: (the handler takes no arguments).
             #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
             fn did_receive(
                 &self,
@@ -82,6 +91,9 @@ mod mac {
 
             /// Show notifications as banners even while Flockbar is the
             /// active app.
+            // SAFETY: the selector and signature match Apple's
+            // userNotificationCenter:willPresentNotification:
+            // withCompletionHandler: (the handler takes the options).
             #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
             fn will_present(
                 &self,
@@ -229,12 +241,9 @@ mod other {
 
     impl Notifier {
         /// Returns None if `notify-send` isn't installed in a system
-        /// folder. (system_tool falls back to the bare name when it finds
-        /// nothing; that would search PATH, so it's not accepted here.)
+        /// folder (PATH is never searched; see procs::find_tool).
         pub fn start() -> Option<Self> {
-            let tool = flockbar::procs::system_tool("notify-send");
-            let path = std::path::Path::new(&tool);
-            (path.is_absolute() && path.is_file()).then_some(Notifier { tool })
+            flockbar::procs::find_tool("notify-send").map(|tool| Notifier { tool })
         }
 
         pub fn send(&self, title: &str, body: &str, _pid: u32) {

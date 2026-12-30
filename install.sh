@@ -87,9 +87,10 @@ else
 fi
 FILE="flockbar-$TARGET.tar.gz"
 
-# 2. Download into a temporary folder that is cleaned up afterwards.
+# 2. Download into a temporary folder that is cleaned up afterwards (along
+#    with the half-copied new program, if a later step fails).
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+trap 'rm -rf "$TMP"; rm -f "${DIR:-}/.flockbar.new"' EXIT
 
 say "Downloading flockbar ($VERSION, $TARGET)..."
 curl -fsSL "$BASE/$FILE" -o "$TMP/$FILE" || die "download failed: $BASE/$FILE"
@@ -109,10 +110,18 @@ check() {
 check "$TMP/$FILE"
 
 # 4. Unpack and copy the program into place, marked as runnable.
+#    Copy under a temporary name in the same folder, then rename it into
+#    place: copying straight over a flockbar that's running (say, in
+#    --watch mode in another window) fails on Linux ("text file busy"), and
+#    on macOS changing a running program's file can get it stopped. A
+#    rename swaps the whole file in one step, and the running copy carries
+#    on until it's restarted. (Windows can't replace a running program at
+#    all; install.ps1 says to close it instead.)
 tar -xzf "$TMP/$FILE" -C "$TMP"
 mkdir -p "$DIR"
-cp "$TMP/flockbar" "$DIR/flockbar"
-chmod 755 "$DIR/flockbar"
+cp "$TMP/flockbar" "$DIR/.flockbar.new"
+chmod 755 "$DIR/.flockbar.new"
+mv -f "$DIR/.flockbar.new" "$DIR/flockbar"
 say "Installed: $DIR/flockbar"
 
 # 5. Linux desktops: the tray app too. It's a separate download because,

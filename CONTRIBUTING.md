@@ -254,6 +254,9 @@ The version number comes from
 - if `version` in `Cargo.toml` has been raised above the newest release (say
   to `0.2.0`), that version is used, starting a new series. Leave this to the
   maintainer unless asked.
+- a test version such as `1.0.0-rc.1` in `Cargo.toml` works the same way;
+  later releases count up its last number (`1.0.0-rc.2`) until `Cargo.toml`
+  says `1.0.0`. `sh scripts/test-next-version.sh` checks these rules.
 
 If only documentation changed since the last release (`.md` files, `docs/`,
 `LICENSE`), no release is made.

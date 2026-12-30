@@ -52,9 +52,27 @@ pub fn run(yes: bool) -> i32 {
     remove(&exe)
 }
 
-/// Is this copy managed by Homebrew, cargo, or is it a development build?
+/// Is this copy managed by Homebrew, cargo, part of the Mac app, or is it
+/// a development build?
+///
+/// `exe` is the real (link-free) location, so a `flockbar` command that
+/// Homebrew's cask links into /opt/homebrew/bin shows up here as the file
+/// inside Flockbar.app.
 fn managed_elsewhere(exe: &Path) -> Option<String> {
     let s = exe.to_string_lossy().replace('\\', "/");
+    // Inside an app bundle (Flockbar.app/Contents/MacOS/flockbar, from the
+    // .dmg or `brew install --cask`). Deleting one file from the bundle
+    // would break the app's signature and leave the app half there, so the
+    // whole app has to go instead. Checked first: a cask's command line
+    // link points here too.
+    if s.contains(".app/Contents/") || s.contains("/Caskroom/") {
+        return Some(
+            "This copy is part of the Flockbar app. Remove the whole app instead:\n  \
+             brew uninstall --cask flockbar   (if you installed it with Homebrew)\n  \
+             or quit Flockbar and drag Flockbar.app from Applications to the Bin."
+                .into(),
+        );
+    }
     if s.contains("/Cellar/") || s.contains("/homebrew/") || s.contains("/linuxbrew/") {
         return Some(
             "This copy was installed with Homebrew. Remove it with:\n  brew uninstall flockbar"
@@ -373,9 +391,31 @@ mod tests {
         ))
         .is_some());
         assert!(managed_elsewhere(Path::new("/home/sam/.local/bin/flockbar")).is_none());
+        assert!(managed_elsewhere(Path::new("/usr/local/bin/flockbar")).is_none());
         assert!(managed_elsewhere(Path::new(
             r"C:\Users\sam\AppData\Local\Programs\flockbar\flockbar.exe"
         ))
         .is_none());
+    }
+
+    #[test]
+    fn spots_the_mac_app() {
+        // The .dmg or cask copy: the command line tool lives inside the app.
+        for p in [
+            "/Applications/Flockbar.app/Contents/MacOS/flockbar",
+            "/Users/sam/Applications/Flockbar.app/Contents/MacOS/flockbar",
+            "/opt/homebrew/Caskroom/flockbar/0.1.1/Flockbar.app/Contents/MacOS/flockbar",
+            "/usr/local/Caskroom/flockbar/0.1.1/flockbar",
+        ] {
+            let advice = managed_elsewhere(Path::new(p)).unwrap_or_default();
+            assert!(advice.contains("--cask"), "{p}: {advice}");
+            assert!(advice.contains("Bin"), "{p}: {advice}");
+        }
+        // A Homebrew formula install still gets the formula command.
+        let advice = managed_elsewhere(Path::new(
+            "/opt/homebrew/Cellar/flockbar/0.1.0/bin/flockbar",
+        ))
+        .unwrap();
+        assert!(advice.contains("brew uninstall flockbar"), "{advice}");
     }
 }

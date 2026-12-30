@@ -205,51 +205,90 @@ pub fn parse_etime(s: &str) -> Option<u64> {
         .checked_add(sec)
 }
 
-/// The full path of a system tool, e.g. "ps" -> "/bin/ps".
+/// How many seconds a parent may seem to have started after its child and
+/// still count as its parent. Run times are whole seconds, and on Windows
+/// each process's run time is worked out separately, so a parent and child
+/// started in the same instant can come out a second apart. A reused id
+/// belongs to a program started long after the child, so this slack
+/// doesn't let one through in practice.
+const START_SLACK_SECS: u64 = 1;
+
+/// Could `parent` really be the parent of a process that has been running
+/// for `child_elapsed` seconds? A parent must have started no later than
+/// its child. If it seems to have started after, the real parent has
+/// exited and the system handed its process id to an unrelated program,
+/// so callers stop following the chain rather than guess.
+///
+/// Used at every step up a chain of parents (host::find_host,
+/// helpers::find_parents), so both apply the same rule.
+pub fn could_be_parent(parent: &Proc, child_elapsed: u64) -> bool {
+    parent.elapsed.saturating_add(START_SLACK_SECS) >= child_elapsed
+}
+
+/// The folders searched for system tools, in order: the system's own
+/// folders first, then where Homebrew (Mac and Linux) and Snap put
+/// programs. Apps opened from Finder get a minimal PATH without the
+/// Homebrew folders, so they're listed here instead of read from PATH.
+#[cfg(unix)]
+const TOOL_DIRS: &[&str] = &[
+    "/bin",
+    "/usr/bin",
+    "/usr/sbin",
+    "/sbin",
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/home/linuxbrew/.linuxbrew/bin",
+    "/snap/bin",
+];
+
+/// The full path of a system tool, e.g. "ps" -> Some("/bin/ps"), or None
+/// if it isn't in any of the known folders.
 ///
 /// Running tools by bare name would use the first match on PATH, so a
 /// same-named program planted earlier on PATH could run instead (and feed
-/// us false information). Built-in tools are always taken from the system
-/// folders. Tools that aren't built in (tmux) are also looked for where
-/// Homebrew puts them, because apps opened from Finder get a minimal PATH
-/// without those folders. Only if none exists is the bare name used.
-pub fn system_tool(name: &str) -> String {
+/// us false information). So PATH is never used: a tool that isn't in one
+/// of the known folders (`TOOL_DIRS`; on Windows, the Windows folder) is
+/// treated as not installed, and whatever needed it is simply skipped.
+pub fn find_tool(name: &str) -> Option<String> {
     #[cfg(unix)]
     {
-        const DIRS: &[&str] = &[
-            "/bin",
-            "/usr/bin",
-            "/usr/sbin",
-            "/sbin",
-            "/opt/homebrew/bin",
-            "/usr/local/bin",
-            "/home/linuxbrew/.linuxbrew/bin",
-        ];
-        for dir in DIRS {
-            let path = format!("{dir}/{name}");
-            if std::path::Path::new(&path).is_file() {
-                return path;
-            }
-        }
+        find_in(TOOL_DIRS, name)
     }
     #[cfg(windows)]
-    if name.eq_ignore_ascii_case("powershell.exe") {
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            return format!(
-                "{}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-                root.to_string_lossy()
-            );
-        }
+    {
+        // Windows' own tools: PowerShell (window focus, uninstall,
+        // notifications) and the registry tool, used by `flockbar doctor`
+        // to check the tray app's "start at sign-in" entry.
+        let sub = if name.eq_ignore_ascii_case("powershell.exe") {
+            "System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+        } else if name.eq_ignore_ascii_case("reg.exe") {
+            "System32\\reg.exe"
+        } else {
+            return None;
+        };
+        let root = std::env::var_os("SystemRoot")?;
+        Some(format!("{}\\{sub}", root.to_string_lossy()))
     }
-    // Windows' own registry tool, used by `flockbar doctor` to check the
-    // tray app's "start at sign-in" entry.
-    #[cfg(windows)]
-    if name.eq_ignore_ascii_case("reg.exe") {
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            return format!("{}\\System32\\reg.exe", root.to_string_lossy());
-        }
+}
+
+/// The first `dir/name` that is a file, as a full path. A name with a
+/// slash in it is refused, so it can't reach outside those folders.
+#[cfg(unix)]
+fn find_in(dirs: &[&str], name: &str) -> Option<String> {
+    if name.is_empty() || name.contains('/') {
+        return None;
     }
-    name.to_string()
+    dirs.iter()
+        .map(|dir| format!("{dir}/{name}"))
+        .find(|path| std::path::Path::new(path).is_file())
+}
+
+/// Like `find_tool`, for passing straight to `Command::new`: the full path,
+/// or "" when the tool isn't installed. Starting "" always fails (it's
+/// never looked up on PATH), so the caller sees an ordinary "couldn't run
+/// it" error and carries on without that tool.
+pub fn system_tool(name: &str) -> String {
+    find_tool(name).unwrap_or_default()
 }
 
 /// Run a system tool and return what it printed, or "" if it isn't
@@ -325,11 +364,56 @@ mod tests {
     }
 
     #[test]
+    fn parents_start_no_later_than_their_children() {
+        let parent = |elapsed| Proc {
+            elapsed,
+            ..fake(10, 1, "zsh", "")
+        };
+        // Started earlier, or in the same second: a parent.
+        assert!(could_be_parent(&parent(500), 100));
+        assert!(could_be_parent(&parent(100), 100));
+        // A second "later" is only rounding, not a different program.
+        assert!(could_be_parent(&parent(99), 100));
+        // Clearly started after the child: a reused id.
+        assert!(!could_be_parent(&parent(98), 100));
+        assert!(!could_be_parent(&parent(5), 500));
+        // No overflow at the extremes.
+        assert!(could_be_parent(&parent(u64::MAX), u64::MAX));
+    }
+
+    #[test]
     #[cfg(unix)]
     fn system_tools_use_full_paths() {
         let ps = system_tool("ps");
         assert!(ps.starts_with('/') && ps.ends_with("/ps"), "got {ps}");
-        assert_eq!(system_tool("no-such-tool-here"), "no-such-tool-here");
+        // Not installed: no path at all, never the bare name (which would
+        // be looked up on PATH).
+        assert_eq!(find_tool("no-such-tool-here"), None);
+        assert_eq!(system_tool("no-such-tool-here"), "");
+        assert_eq!(run("no-such-tool-here", &[]), "");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn tools_come_only_from_the_given_folders() {
+        let root = std::env::temp_dir().join(format!("fb-tools-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(b.join("tool"), "").unwrap();
+        std::fs::write(a.join("tool"), "").unwrap();
+        let (a_s, b_s) = (a.to_string_lossy(), b.to_string_lossy());
+        // The first folder that has it wins.
+        assert_eq!(find_in(&[&a_s, &b_s], "tool"), Some(format!("{a_s}/tool")));
+        std::fs::remove_file(a.join("tool")).unwrap();
+        assert_eq!(find_in(&[&a_s, &b_s], "tool"), Some(format!("{b_s}/tool")));
+        // Not there, a folder rather than a file, or a name that tries to
+        // reach elsewhere: not found.
+        assert_eq!(find_in(&[&a_s], "tool"), None);
+        assert_eq!(find_in(&[&root.to_string_lossy()], "a"), None);
+        assert_eq!(find_in(&[&a_s], "../b/tool"), None);
+        assert_eq!(find_in(&[&a_s], ""), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

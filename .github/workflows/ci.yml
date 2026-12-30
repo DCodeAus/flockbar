@@ -106,6 +106,12 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: shellcheck install.sh scripts/*.sh
 
+      # The release version picker (next-version.sh), against examples:
+      # short versions like "0.2", test versions like "1.0.0-rc.1".
+      - name: Release version rules
+        if: matrix.os == 'ubuntu-latest'
+        run: sh scripts/test-next-version.sh
+
       # Every library the program uses, checked against the RustSec
       # database of known vulnerabilities. Fails on any vulnerability.
       - name: Known vulnerabilities (cargo audit)

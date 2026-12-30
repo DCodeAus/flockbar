@@ -182,18 +182,23 @@ fn claude_session_with_status_file_in_json_and_table() {
     assert_eq!(column(t.header, row, "VERSION"), "9.9.9-test");
     assert!(row.ends_with("flockbar-it busy session"), "row: {row}");
 
-    // The footer agrees with the rows printed above it.
+    // The footer agrees with the rows printed above it. Busy and idle
+    // count top-level sessions only, as in the menu.
     let (n, busy, idle) = footer_counts(&t);
     assert_eq!(n, t.rows.len(), "footer: {}", t.footer);
     let count = |want: &str| {
         t.rows
             .iter()
-            .filter(|r| column(t.header, r, "STATUS") == want)
+            .filter(|r| !drawn_as_helper(&t, r) && column(t.header, r, "STATUS") == want)
             .count()
     };
     assert_eq!(busy, count("busy"), "footer: {}", t.footer);
     assert_eq!(idle, count("idle"), "footer: {}", t.footer);
-    assert!(busy >= 1);
+    // Our busy stand-in counts, unless it was started from inside a real
+    // Claude Code session and so is drawn as that session's helper.
+    if !drawn_as_helper(&t, row) {
+        assert!(busy >= 1, "footer: {}", t.footer);
+    }
     assert!(
         t.machine.is_some_and(|m| m.starts_with("CPU ")),
         "no machine line:\n{out}"
