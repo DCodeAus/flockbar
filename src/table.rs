@@ -200,7 +200,7 @@ fn render_with(
         .enumerate()
         .map(|(i, c)| {
             rows.iter()
-                .map(|r| r[i].chars().count())
+                .map(|r| width_of(&r[i]))
                 .chain([c.header().len()])
                 .max()
                 .unwrap_or(0)
@@ -346,7 +346,7 @@ fn min_width(cols: &[Col], sessions: &[Session]) -> usize {
         sessions
             .iter()
             .zip(&depths)
-            .map(|(s, &d)| cell_at(c, s, d).chars().count())
+            .map(|(s, &d)| width_of(&cell_at(c, s, d)))
             .chain([c.header().len()])
             .max()
             .unwrap_or(0)
@@ -372,7 +372,7 @@ fn line(cells: &[String], w: &[usize], coloured: Option<(usize, &str)>) -> Strin
             _ => s.push_str(c),
         }
         if i != last {
-            let pad = w[i].saturating_sub(c.chars().count());
+            let pad = w[i].saturating_sub(width_of(c));
             s.push_str(&" ".repeat(pad + GAP));
         }
     }
@@ -380,23 +380,193 @@ fn line(cells: &[String], w: &[usize], coloured: Option<(usize, &str)>) -> Strin
 }
 
 /// Shorten from the end: "A very long session name" -> "A very long…".
+/// `max` is in terminal columns (see `width_of`).
 fn cut_right(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
+    if width_of(s) <= max {
         return s.to_string();
     }
-    let keep: String = s.chars().take(max.saturating_sub(1)).collect();
+    let mut keep = String::new();
+    let mut used = 0;
+    for c in s.chars() {
+        let w = char_width(c);
+        // Room for the "…" (one column) must be left.
+        if used + w + 1 > max {
+            break;
+        }
+        keep.push(c);
+        used += w;
+    }
     format!("{keep}…")
 }
 
 /// Shorten from the start, so the end of a path stays visible:
 /// "~/code/clients/acme/website" -> "…/acme/website".
+/// `max` is in terminal columns (see `width_of`).
 fn cut_left(s: &str, max: usize) -> String {
-    let n = s.chars().count();
-    if n <= max {
+    if width_of(s) <= max {
         return s.to_string();
     }
-    let keep: String = s.chars().skip(n - max.saturating_sub(1)).collect();
-    format!("…{keep}")
+    let mut start = s.len();
+    let mut used = 0;
+    for (i, c) in s.char_indices().rev() {
+        let w = char_width(c);
+        if used + w + 1 > max {
+            break;
+        }
+        start = i;
+        used += w;
+    }
+    format!("…{}", &s[start..])
+}
+
+/// How many columns a terminal gives this text. Most characters take
+/// one, but Chinese, Japanese and Korean characters and most emoji take
+/// two, and accents written as separate marks take none, so counting
+/// characters would push the following columns out of line.
+///
+/// This covers the common cases without pulling in a library: it is a
+/// close match for what terminals do, not an exact one. An emoji built
+/// from several joined emoji (a family, a flag) counts as each of its
+/// parts, so it can come out wider than the terminal draws it; the row
+/// then has a little extra space, never too little.
+fn width_of(s: &str) -> usize {
+    s.chars().map(char_width).sum()
+}
+
+// Marks drawn on the character before (accents, emoji colour and
+// style selectors) and invisible joiners take no room.
+const ZERO_WIDTH: &[(u32, u32)] = &[
+    (0x0300, 0x036F),   // combining accents
+    (0x0483, 0x0489),   // Cyrillic marks
+    (0x0591, 0x05BD),   // Hebrew marks
+    (0x0610, 0x061A),   // Arabic marks
+    (0x064B, 0x065F),   // Arabic marks
+    (0x0E31, 0x0E31),   // Thai
+    (0x0E34, 0x0E3A),   // Thai
+    (0x0E47, 0x0E4E),   // Thai
+    (0x1AB0, 0x1AFF),   // more combining accents
+    (0x1DC0, 0x1DFF),   // more combining accents
+    (0x200B, 0x200F),   // zero-width space, joiners, direction marks
+    (0x20D0, 0x20FF),   // marks for symbols (as in keycap emoji)
+    (0xFE00, 0xFE0F),   // variation selectors (emoji or text style)
+    (0xFE20, 0xFE2F),   // half marks
+    (0x1F3FB, 0x1F3FF), // emoji skin tones
+    (0xE0100, 0xE01EF), // more variation selectors
+];
+// East Asian wide and full-width letters, and emoji.
+const WIDE: &[(u32, u32)] = &[
+    (0x1100, 0x115F),   // Hangul leading consonants
+    (0x231A, 0x231B),   // watch, hourglass
+    (0x23E9, 0x23EC),   // media buttons
+    (0x23F0, 0x23F0),   // alarm clock
+    (0x23F3, 0x23F3),   // hourglass
+    (0x25FD, 0x25FE),   // small squares
+    (0x2614, 0x2615),   // umbrella, hot drink
+    (0x2648, 0x2653),   // star signs
+    (0x267F, 0x267F),   // wheelchair
+    (0x2693, 0x2693),   // anchor
+    (0x26A1, 0x26A1),   // high voltage
+    (0x26AA, 0x26AB),   // circles
+    (0x26BD, 0x26BE),   // football, baseball
+    (0x26C4, 0x26C5),   // snowman, sun behind cloud
+    (0x26CE, 0x26CE),   // Ophiuchus
+    (0x26D4, 0x26D4),   // no entry
+    (0x26EA, 0x26EA),   // church
+    (0x26F2, 0x26F3),   // fountain, golf
+    (0x26F5, 0x26F5),   // sailboat
+    (0x26FA, 0x26FA),   // tent
+    (0x26FD, 0x26FD),   // fuel pump
+    (0x2705, 0x2705),   // check mark button
+    (0x270A, 0x270B),   // raised fist and hand
+    (0x2728, 0x2728),   // sparkles
+    (0x274C, 0x274C),   // cross mark
+    (0x274E, 0x274E),   // cross mark button
+    (0x2753, 0x2755),   // question and exclamation marks
+    (0x2757, 0x2757),   // exclamation mark
+    (0x2795, 0x2797),   // plus, minus, divide
+    (0x27B0, 0x27B0),   // curly loop
+    (0x27BF, 0x27BF),   // double curly loop
+    (0x2B1B, 0x2B1C),   // large squares
+    (0x2B50, 0x2B50),   // star
+    (0x2B55, 0x2B55),   // circle
+    (0x2E80, 0x303E),   // CJK radicals, symbols and punctuation
+    (0x3041, 0x33FF),   // Hiragana, Katakana, Bopomofo, CJK letters
+    (0x3400, 0x4DBF),   // CJK ideographs (extension A)
+    (0x4E00, 0x9FFF),   // CJK ideographs
+    (0xA000, 0xA4CF),   // Yi
+    (0xA960, 0xA97F),   // Hangul
+    (0xAC00, 0xD7A3),   // Hangul syllables
+    (0xF900, 0xFAFF),   // CJK compatibility ideographs
+    (0xFE10, 0xFE19),   // vertical punctuation
+    (0xFE30, 0xFE6F),   // CJK compatibility forms
+    (0xFF00, 0xFF60),   // full-width letters and punctuation
+    (0xFFE0, 0xFFE6),   // full-width signs
+    (0x16FE0, 0x18CFF), // Tangut, Khitan
+    (0x1B000, 0x1B2FF), // Kana supplements
+    (0x1F004, 0x1F004), // mahjong tile
+    (0x1F0CF, 0x1F0CF), // joker
+    (0x1F18E, 0x1F18E), // AB button
+    (0x1F191, 0x1F19A), // squared words
+    (0x1F200, 0x1F2FF), // enclosed ideographs
+    (0x1F300, 0x1F320), // weather, landscapes
+    (0x1F32D, 0x1F335),
+    (0x1F337, 0x1F37C),
+    (0x1F37E, 0x1F393),
+    (0x1F3A0, 0x1F3CA),
+    (0x1F3CF, 0x1F3D3),
+    (0x1F3E0, 0x1F3F0),
+    (0x1F3F4, 0x1F3F4),
+    (0x1F3F8, 0x1F3FA),
+    (0x1F400, 0x1F43E), // animals
+    (0x1F440, 0x1F440),
+    (0x1F442, 0x1F4FC), // people, objects
+    (0x1F4FF, 0x1F53D),
+    (0x1F54B, 0x1F54E),
+    (0x1F550, 0x1F567), // clocks
+    (0x1F57A, 0x1F57A),
+    (0x1F595, 0x1F596),
+    (0x1F5A4, 0x1F5A4),
+    (0x1F5FB, 0x1F64F), // faces
+    (0x1F680, 0x1F6C5), // transport
+    (0x1F6CC, 0x1F6CC),
+    (0x1F6D0, 0x1F6D2),
+    (0x1F6D5, 0x1F6D7),
+    (0x1F6DC, 0x1F6DF),
+    (0x1F6EB, 0x1F6EC),
+    (0x1F6F4, 0x1F6FC),
+    (0x1F7E0, 0x1F7EB), // coloured circles and squares
+    (0x1F7F0, 0x1F7F0),
+    (0x1F90C, 0x1F93A), // more faces and people
+    (0x1F93C, 0x1F945),
+    (0x1F947, 0x1F9FF),
+    (0x1FA70, 0x1FAFF), // newer emoji
+    (0x20000, 0x2FFFD), // more CJK ideographs
+    (0x30000, 0x3FFFD),
+];
+
+/// One character's width in columns: 0, 1 or 2 (see `width_of`).
+fn char_width(c: char) -> usize {
+    let c = c as u32;
+    let within = |ranges: &[(u32, u32)]| {
+        ranges
+            .binary_search_by(|&(lo, hi)| {
+                if hi < c {
+                    std::cmp::Ordering::Less
+                } else if lo > c {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .is_ok()
+    };
+    if within(ZERO_WIDTH) {
+        0
+    } else if within(WIDE) {
+        2
+    } else {
+        1
+    }
 }
 
 /// Show the home folder as "~", like the shell does.
@@ -459,6 +629,60 @@ mod tests {
             session_id: String::new(),
             usage: Default::default(),
             host: Default::default(),
+        }
+    }
+
+    #[test]
+    fn wide_and_combining_characters_are_measured_in_columns() {
+        assert_eq!(width_of("abc"), 3);
+        assert_eq!(width_of("修复测试"), 8);
+        assert_eq!(width_of("テスト"), 6);
+        assert_eq!(width_of("한국어"), 6);
+        assert_eq!(width_of("ＡＢ"), 4);
+        assert_eq!(width_of("🚀 ship"), 7);
+        assert_eq!(width_of("👍🏽"), 2);
+        assert_eq!(width_of("❤\u{fe0f}"), 1);
+        assert_eq!(width_of("e\u{301}"), 1);
+        assert_eq!(width_of("…"), 1);
+        // Cutting stops before a wide character that wouldn't fit.
+        assert_eq!(cut_right("修复测试", 6), "修复…");
+        assert_eq!(cut_right("修复测试", 5), "修复…");
+        assert_eq!(cut_left("~/项目/网站", 6), "…/网站");
+        assert_eq!(cut_left("~/项目/网站", 5), "…网站");
+        assert_eq!(cut_right("🚀🚀🚀", 4), "🚀…");
+        assert_eq!(cut_right("修复测试", 8), "修复测试");
+    }
+
+    #[test]
+    fn wide_names_line_up() {
+        let a = session("Fix tests", "idle", "/tmp");
+        let mut b = session("修复测试 🚀", "busy", "/tmp/项目");
+        b.pid += 1;
+        b.app = "终端".into();
+        let lines = render(&[a, b], 200, false, None);
+        // The NAME column starts at the same column on every row.
+        let name_col = |l: &str, name: &str| width_of(&l[..l.find(name).unwrap()]);
+        assert_eq!(
+            name_col(&lines[1], "Fix tests"),
+            name_col(&lines[2], "修复测试")
+        );
+        assert_eq!(
+            name_col(&lines[0], "NAME"),
+            name_col(&lines[1], "Fix tests")
+        );
+    }
+
+    #[test]
+    fn width_tables_are_in_order() {
+        // The lookup is a binary search, so each table must be sorted and
+        // its ranges must not overlap.
+        for table in [ZERO_WIDTH, WIDE] {
+            for r in table {
+                assert!(r.0 <= r.1, "{r:x?}");
+            }
+            for pair in table.windows(2) {
+                assert!(pair[0].1 < pair[1].0, "{:x?}", pair);
+            }
         }
     }
 
@@ -533,7 +757,7 @@ mod tests {
         ];
         let lines = render(&s, 80, false, None);
         for l in &lines {
-            assert!(l.chars().count() <= 80, "too wide: {l}");
+            assert!(width_of(l) <= 80, "too wide: {l}");
         }
         assert!(lines
             .last()
@@ -669,7 +893,7 @@ mod tests {
         s.project = "a-very-long-project-folder-name-indeed".into();
         // The heading is shortened with "…" rather than wrapping.
         let lines = render_by_project(&[s], 40, false, None);
-        assert_eq!(lines[2].chars().count(), 40, "got: {}", lines[2]);
+        assert_eq!(width_of(&lines[2]), 40, "got: {}", lines[2]);
         assert!(lines[2].ends_with('…'));
     }
 
@@ -809,7 +1033,7 @@ mod props {
             prop_assume!(min_width(&narrowest, &sessions) <= width);
             let lines = render(&sessions, width, false, None);
             for l in &lines[..=sessions.len()] {
-                prop_assert!(l.chars().count() <= width, "{} > {}: {:?}", l.chars().count(), width, l);
+                prop_assert!(width_of(l) <= width, "{} > {}: {:?}", width_of(l), width, l);
             }
         }
 
@@ -846,10 +1070,15 @@ mod props {
         }
 
         #[test]
+        fn widths_are_0_1_or_2(c: char) {
+            prop_assert!(char_width(c) <= 2);
+        }
+
+        #[test]
         fn cutting_respects_the_limit(s in any::<String>(), max in 0usize..60) {
             for out in [cut_left(&s, max), cut_right(&s, max)] {
-                prop_assert!(out.chars().count() <= max.max(1));
-                if s.chars().count() <= max {
+                prop_assert!(width_of(&out) <= max.max(1));
+                if width_of(&s) <= max {
                     prop_assert_eq!(&out, &s);
                 }
             }
