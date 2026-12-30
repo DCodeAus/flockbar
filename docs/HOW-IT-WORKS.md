@@ -721,6 +721,7 @@ a vulnerability.
 | [`src/bin/menu/`](../src/bin/menu/) | Step 8: the menu bar app (macOS) and tray app (Windows, Linux): `main.rs` (event loop), `view.rs` (the menu), `icon.rs`, `login.rs`, `settings.rs`, `notify.rs` |
 | [`install.sh`](../install.sh) / [`install.ps1`](../install.ps1) | Installers (twins: keep them in step) |
 | [`tests/`](../tests) | Integration tests: run the real program against stand-in sessions (see [Tests](../CONTRIBUTING.md#tests)) |
+| [`benches/refresh.rs`](../benches/refresh.rs) | Benchmarks of the in-memory steps of a refresh, on made-up process lists (see [Performance](PERFORMANCE.md)) |
 | [`scripts/smoke-test.sh`](../scripts/smoke-test.sh) / [`.ps1`](../scripts/smoke-test.ps1) | End-to-end checks (twins) |
 | [`scripts/build-macos-app.sh`](../scripts/build-macos-app.sh) | Builds the menu bar `.app` and `.dmg` |
 | [`scripts/make-icon.swift`](../scripts/make-icon.swift) / [`make-icon.sh`](../scripts/make-icon.sh) | Draws the app icon and packs `assets/AppIcon.icns` |

@@ -18,6 +18,9 @@ only talks to this computer) are written up as
 proposing a change that goes against one, and add a new record when you make
 a choice like that yourself.
 
+How fast it is, what the cost depends on and how to measure it
+(`cargo bench`) are in **[Performance](docs/PERFORMANCE.md)**.
+
 ## Setting up
 
 1. **Install Rust.** The easiest way on any system is [rustup.rs](https://rustup.rs).
