@@ -52,6 +52,12 @@ release on GitHub also lists the pull requests it includes.
 
 ### Fixed
 
+- Linux: an AI tool that has exited but whose parent never collected it
+  (a "zombie", which piles up inside containers with no init program) is
+  no longer listed as a running session.
+- A session started as a tmux pane's own program (`tmux new -s work
+  claude`, with no shell in between) now shows its pane, such as
+  `tmux work:0.1`, and jumping to it selects that pane.
 - A node session running Codex with a Claude Code folder somewhere in its
   command line is no longer listed as Claude Code: the script being run
   now decides. On Windows, node and script paths with spaces (such as
