@@ -182,6 +182,13 @@ pub fn app_bundle_name(exe: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
+/// Is this process a terminal or editor app (a macOS app bundle or a known
+/// terminal program)? Used by helpers.rs: an agent started inside a new
+/// window is its own session, not a helper of whoever opened the window.
+pub fn is_app(p: &Proc) -> bool {
+    app_bundle_name(&p.exe).is_some() || known_name(&p.name).is_some()
+}
+
 /// Friendly name for a known non-Mac terminal, e.g. "konsole" -> "Konsole".
 fn known_name(name: &str) -> Option<String> {
     KNOWN

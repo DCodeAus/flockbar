@@ -131,7 +131,60 @@ A few details matter:
 - **No duplicates.** Some tools start as a small launcher that then starts
   the real program as its child, both with the same name. Claude Code also
   starts helpers of its own. So a tool whose *parent* is the same tool is
-  treated as part of that session, not a new one.
+  treated as part of that session, not a new one, unless it has a Claude
+  Code status file of its own (step 3). Then it's a real session, listed as
+  a helper (next section).
+
+### Helper agents
+
+**What happens** (see [`src/helpers.rs`](../src/helpers.rs)). Once every
+session is found, each one's chain of parents is followed upwards (as in
+step 4). If the chain reaches another session before it reaches a terminal
+or editor app, the session is a **helper** of that one, and its
+`parent_pid` (in `--json`) is that session's process id:
+
+```
+Ghostty -> zsh -> claude (12) -> zsh -c -> claude -p "..." (34)
+```
+
+Here 34 is a helper of 12. This is what happens when a session runs
+`claude -p`, `codex exec` or another agent through its shell.
+
+- **Where they show.** In the table and the menu, a helper sits straight
+  under its parent with `└ ` before its name, also with `--by-project` (it
+  goes in its parent's project even if its folder is elsewhere). The totals
+  say how many there are: "5 sessions (2 helpers)". `flockbar doctor`
+  mentions them under "Finding sessions". The menu bar's "2 busy" (and the
+  busy and idle counts in the menu) count top-level sessions only.
+- **No double counting.** A parent's CPU and memory leave out its helpers
+  and what they started; each helper's row has its own. Adding up every row
+  counts each process once.
+- **Jumping.** A helper has no window of its own, so clicking it in the
+  menu (or `flockbar focus <its pid>`) jumps to the top-level session's
+  window.
+- **No "waiting for you".** A helper reports back to the session that
+  started it, not to you, so it never sends a notification. One whose
+  parent has gone counts as top-level again.
+- **With `--agent`.** Helpers are found among every session, so
+  `parent_pid` is still set when the parent is hidden; the helper is then
+  drawn as top-level, and its CPU and memory are counted in its own row
+  only. A hidden helper's use stays in its parent's row.
+- **Why stop at an app.** If a session opens a new terminal window and
+  someone starts an agent in it, that agent has its own window: it's a
+  session of its own, not a helper.
+
+**What can't be seen.** Claude Code's status files don't say which session
+started which: every file seen so far has `kind: "interactive"` and no
+parent field. So the process tree is the only reliable clue, and some
+helpers leave no trace in it:
+
+- **Sub-agents inside the main program** (Claude Code's Task and agent
+  tools, and similar features in other tools) run inside the same process.
+  They have no process or status file of their own, so they aren't listed;
+  their work is already part of the parent's CPU and memory.
+- **Helpers in their own tmux pane** aren't linked: tmux's server isn't a
+  child of the session that asked for the pane.
+- **Sessions inside Docker containers** are never marked as helpers.
 
 > **Try it yourself**
 > ```sh
@@ -272,7 +325,8 @@ isn't run. A folder outside any repository is its own project. See
   (2 and 3 seconds). This uses the `sysinfo` library on every system.
 - **Per session = the whole family.** Using the parent/child links from
   step 1, each session's figure is Claude's own process **plus every
-  process it started** (shells, builds, test runners, dev servers).
+  process it started** (shells, builds, test runners, dev servers), except
+  helper agents, which have their own rows (see step 2).
 - **100% = one core**, as in Activity Monitor and `top`. The machine total
   is averaged over all cores, so it's 0–100%.
 - **Memory** is what's actually in use (resident memory), per process and
@@ -631,6 +685,8 @@ a vulnerability.
   macOS only.
 - **LM Studio's models only show while its server is on** (Developer tab ›
   Start server); otherwise it's listed as "models unknown (server off)".
+- **Sub-agents that run inside the main program aren't listed** (step 2,
+  helper agents); only helpers with a process of their own are.
 - **CPU per session is the session plus everything it started**, measured
   over the last refresh, so a short burst between refreshes can be missed.
 - **The status file is Claude Code's internal format**, so a future version
@@ -646,6 +702,7 @@ a vulnerability.
 | [`src/lib.rs`](../src/lib.rs) | Puts steps 1–5 together (`collect`) and defines a `Session` |
 | [`src/procs.rs`](../src/procs.rs) | Step 1: reading the process list on each system |
 | [`src/agents.rs`](../src/agents.rs) | Step 2: the list of AI tools and how to spot them |
+| [`src/helpers.rs`](../src/helpers.rs) | Step 2: helper agents, found from the process tree, and putting them under their parent |
 | [`src/sessions.rs`](../src/sessions.rs) | Step 3: Claude Code's status files and the start-time check |
 | [`src/host.rs`](../src/host.rs) | Step 4: walking up the parents to name the app |
 | [`src/project.rs`](../src/project.rs) | Step 5: which project (git repository) a session is in, and grouping by it |

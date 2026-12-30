@@ -13,6 +13,7 @@
 //!   models.rs    local model servers (LM Studio, Ollama, llama.cpp)
 //!   containers.rs  sessions inside Docker containers, if Docker is running
 //!   project.rs   which project (git repository) each session is working in
+//!   helpers.rs   helper agents: sessions started by another session
 //!   waiting.rs   noticing when an agent finishes and is waiting for you
 //!   menu_layout.rs  what the menu bar app's menu says (simple or detailed)
 //!   table.rs     drawing the table for the command-line tool
@@ -25,6 +26,7 @@ pub mod containers;
 pub mod desktop_entry;
 pub mod doctor;
 pub mod focus;
+pub mod helpers;
 pub mod host;
 pub mod menu_layout;
 pub mod models;
@@ -37,13 +39,18 @@ pub mod usage;
 pub mod waiting;
 
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// One running session.
 #[derive(Serialize, Clone, Debug)]
 pub struct Session {
     pub pid: u32,
+    /// If another session started this one (a helper agent, see
+    /// helpers.rs), that session's process id; otherwise None, which is
+    /// `"parent_pid": null` in `--json`. It's the nearest session above,
+    /// so a helper's helper names the helper.
+    pub parent_pid: Option<u32>,
     /// Which tool: "claude", "codex", "gemini", ...
     pub agent: String,
     /// Its friendly name: "Claude Code", "Codex CLI", ...
@@ -66,7 +73,9 @@ pub struct Session {
     pub kind: String,
     pub entrypoint: String,
     pub session_id: String,
-    /// CPU and memory of the session and everything it started.
+    /// CPU and memory of the session and everything it started, except
+    /// its helper agents, which have their own rows. Adding up every row
+    /// gives each process once.
     #[serde(flatten)]
     pub usage: usage::Usage,
     /// Details used to bring the session's window forward; not printed.
@@ -114,14 +123,13 @@ pub fn snapshot(only: Option<&str>, sampler: &mut usage::Sampler) -> Snapshot {
         .map(|d| d.as_secs())
         .unwrap_or(0);
 
-    let mut out = Vec::new();
+    // First pass: every session on this computer, whatever `only` says,
+    // so helpers are recognised even when their parent isn't shown.
+    let mut found = Vec::new();
     for p in &procs {
         let Some(agent) = agents::identify(p) else {
             continue;
         };
-        if only.is_some_and(|o| !o.eq_ignore_ascii_case(agent.id)) {
-            continue;
-        }
 
         // Only Claude Code writes status files. Trust one only if it really
         // belongs to this process (see sessions::belongs_to).
@@ -133,9 +141,10 @@ pub fn snapshot(only: Option<&str>, sampler: &mut usage::Sampler) -> Snapshot {
             None
         };
 
-        // A tool started by the same tool is part of that session, not a
-        // new one: npm launchers start the real program as a child, and
-        // Claude Code runs helpers of its own.
+        // A tool started directly by the same tool is part of that session,
+        // not a new one: npm launchers start the real program as a child,
+        // and Claude Code runs helpers of its own. (One with its own status
+        // file is a real session: it's listed, as a helper, see below.)
         let parent_same = by_pid
             .get(&p.ppid)
             .and_then(|pp| agents::identify(pp))
@@ -143,13 +152,29 @@ pub fn snapshot(only: Option<&str>, sampler: &mut usage::Sampler) -> Snapshot {
         if parent_same && file.is_none() {
             continue;
         }
+        found.push((p, agent, file));
+    }
 
+    // Which sessions were started by another one (see helpers.rs).
+    let pids: Vec<u32> = found.iter().map(|(p, _, _)| p.pid).collect();
+    let parents = helpers::find_parents(&pids, &by_pid);
+    // Now keep only the tools asked for (`--agent`).
+    found.retain(|(_, agent, _)| only.is_none_or(|o| o.eq_ignore_ascii_case(agent.id)));
+    // Each row counts its own processes only: a parent's CPU and memory
+    // leave out its helpers, which have rows of their own. Only helpers
+    // that are shown are left out; a helper hidden by `--agent` stays in
+    // its parent's figure, so its use isn't lost from the table.
+    let shown: HashSet<u32> = found.iter().map(|(p, _, _)| p.pid).collect();
+
+    let mut out = Vec::new();
+    for (p, agent, file) in found {
         let f = file.cloned().unwrap_or_default();
         let host = host::find_host(p, &by_pid, &tmux);
         let cwd = f.cwd.or_else(|| procs::cwd_of(p.pid)).unwrap_or_default();
         let project_dir = project::root(&cwd);
         out.push(Session {
             pid: p.pid,
+            parent_pid: parents.get(&p.pid).copied(),
             agent: agent.id.into(),
             agent_name: agent.name.into(),
             app: host.label.clone(),
@@ -164,7 +189,7 @@ pub fn snapshot(only: Option<&str>, sampler: &mut usage::Sampler) -> Snapshot {
             kind: f.kind.unwrap_or_default(),
             entrypoint: f.entrypoint.unwrap_or_default(),
             session_id: f.session_id.unwrap_or_default(),
-            usage: sampler.tree(p.pid, &children),
+            usage: sampler.tree_without(p.pid, &children, &shown),
             host,
         });
     }
@@ -181,6 +206,8 @@ pub fn snapshot(only: Option<&str>, sampler: &mut usage::Sampler) -> Snapshot {
             .get(&c.pid)
             .is_some_and(|p| agents::identify(p).is_some_and(|a| a.id == c.agent))
     }));
+    // Each helper straight after its parent (see helpers.rs).
+    let out = helpers::order(out);
 
     Snapshot {
         models: models::find(&procs, &by_pid, &children, sampler),

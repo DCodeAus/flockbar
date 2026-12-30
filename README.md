@@ -222,7 +222,9 @@ listed too while Docker is running. You can't jump to those ones.
 
 AI tools: Claude Code, Codex CLI, Gemini CLI, Copilot CLI, Cursor Agent,
 opencode, Aider, Mistral Vibe, Qwen Code, Amp and Crush. Busy or idle is only
-shown for Claude Code, because the others don't report it.
+shown for Claude Code, because the others don't report it. A tool started by
+another session (say `claude -p` or `codex exec` run from a Claude Code
+session's shell) is listed as a helper, indented under that session.
 
 Local model servers: LM Studio, Ollama and llama.cpp, with the models they
 have loaded. LM Studio only answers when its server is on (Developer tab ›
@@ -239,7 +241,7 @@ What the columns mean:
 | APP | Where it's running: Ghostty, iTerm, VS Code, tmux, ssh, Windows Terminal… |
 | TTY | The terminal tab. `-` means none (always `-` on Windows) |
 | STATUS | `busy` = working, `idle` = waiting for you, `?` = unknown |
-| CPU, MEM | Use by the session and everything it started, like builds and tests. 100% CPU is one full core |
+| CPU, MEM | Use by the session and everything it started, like builds and tests, except helpers listed under it. 100% CPU is one full core |
 | UPTIME, VERSION, FOLDER, NAME | How long it's been open, its Claude Code version, its folder and its title |
 
 ## Privacy

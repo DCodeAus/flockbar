@@ -13,6 +13,12 @@
 //! WHICH TOOLS
 //!   Only Claude Code reports busy/idle (see sessions.rs), so only Claude
 //!   Code sessions can trigger this. Other tools show "?" and never do.
+//!
+//! HELPERS DON'T WAIT FOR YOU
+//!   A helper agent (a session started by another session, see helpers.rs)
+//!   reports back to the session that started it, not to you. So helpers
+//!   never trigger a notification; only top-level sessions do. A helper
+//!   whose parent isn't listed (it has exited) counts as top-level.
 
 use crate::Session;
 use std::collections::HashMap;
@@ -39,8 +45,19 @@ impl Watcher {
     /// from busy to idle after working for at least the minimum time.
     pub fn update(&mut self, sessions: &[Session], now: u64) -> Vec<Session> {
         let mut finished = Vec::new();
-        for s in sessions {
+        // Helpers are skipped (see the note at the top). A helper whose
+        // parent isn't in the list (hidden, or it has exited) counts as
+        // top-level, the same rule the table and menu use.
+        let depths = crate::helpers::depths(sessions);
+        for (s, depth) in sessions.iter().zip(depths) {
             let key = key(s);
+            if depth > 0 {
+                // Forget any turn it started while it was top-level, so it
+                // can't send a stale notification if it becomes top-level
+                // again later.
+                self.busy_since.remove(&key);
+                continue;
+            }
             match s.status.as_str() {
                 "busy" => {
                     self.busy_since.entry(key).or_insert(now);
@@ -109,6 +126,7 @@ mod tests {
     fn session(pid: u32, status: &str) -> Session {
         Session {
             pid,
+            parent_pid: None,
             agent: "claude".into(),
             agent_name: "Claude Code".into(),
             app: "Ghostty".into(),
@@ -182,6 +200,48 @@ mod tests {
     }
 
     #[test]
+    fn helpers_never_say_they_are_waiting() {
+        let mut w = Watcher::new(20);
+        let mut helper = session(34, "busy");
+        helper.parent_pid = Some(12);
+        let parent = session(12, "busy");
+        w.update(&[parent.clone(), helper.clone()], 100);
+        helper.status = "idle".into();
+        // The helper finished a long turn: no notification for it.
+        assert!(w.update(&[parent.clone(), helper.clone()], 200).is_empty());
+        // The parent finishing still notifies.
+        let mut parent = parent;
+        parent.status = "idle".into();
+        let done = w.update(&[parent, helper], 210);
+        assert_eq!(done.iter().map(|s| s.pid).collect::<Vec<_>>(), [12]);
+    }
+
+    #[test]
+    fn a_turn_from_before_it_became_a_helper_is_forgotten() {
+        let mut w = Watcher::new(20);
+        let parent = session(12, "idle");
+        let mut s = session(34, "busy");
+        // Busy while top-level (its parent wasn't listed yet)...
+        w.update(&[s.clone()], 100);
+        // ...then shown as a helper for a while...
+        s.parent_pid = Some(12);
+        w.update(&[parent.clone(), s.clone()], 110);
+        // ...then top-level again and idle: that old turn doesn't count.
+        s.status = "idle".into();
+        assert!(w.update(&[s], 200).is_empty());
+    }
+
+    #[test]
+    fn a_helper_whose_parent_is_gone_counts_as_top_level() {
+        let mut w = Watcher::new(20);
+        let mut s = session(34, "busy");
+        s.parent_pid = Some(12); // 12 isn't in the list
+        w.update(&[s.clone()], 100);
+        s.status = "idle".into();
+        assert_eq!(w.update(&[s], 200).len(), 1);
+    }
+
+    #[test]
     fn wording_leaves_out_an_unknown_app() {
         let mut s = session(1, "idle");
         s.app = "unknown".into();
@@ -222,6 +282,7 @@ mod props {
     fn session(pid: u32, id: &str, status: &str) -> Session {
         Session {
             pid,
+            parent_pid: None,
             agent: "claude".into(),
             agent_name: "Claude Code".into(),
             app: String::new(),

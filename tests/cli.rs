@@ -183,7 +183,7 @@ fn claude_session_with_status_file_in_json_and_table() {
     assert!(row.ends_with("flockbar-it busy session"), "row: {row}");
 
     // The footer agrees with the rows printed above it.
-    let (n, busy, idle) = footer_counts(t.footer);
+    let (n, busy, idle) = footer_counts(&t);
     assert_eq!(n, t.rows.len(), "footer: {}", t.footer);
     let count = |want: &str| {
         t.rows
@@ -626,4 +626,55 @@ fn uninstall_leaves_copies_owned_by_other_tools_alone() {
         assert!(r.stderr.contains(advice), "{rel}: {}", r.stderr);
         assert!(copy.exists(), "{rel}: the copy was removed");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Helper agents
+// ---------------------------------------------------------------------------
+
+/// A stand-in Claude Code session that starts a stand-in Codex as its own
+/// child: the Codex run is listed as its helper, straight under it, with
+/// `parent_pid` pointing at it. This runs the real process tree through
+/// flockbar's helper detection. (macOS and Linux only: Windows' stand-in
+/// can't start another program.)
+#[cfg(unix)]
+#[test]
+fn a_session_started_by_another_is_listed_under_it() {
+    let mut scene = Scene::new("helpers");
+    let here = scene.folder("work");
+    let Some((parent, started)) = scene.start_pair("claude", "codex", &here) else {
+        return;
+    };
+    scene.status_file(
+        parent,
+        &json!({"pid": parent, "status": "busy", "name": "flockbar-it parent", "startedAt": started}),
+    );
+    let sessions = scene.json_until(&[], |s| {
+        s.iter()
+            .any(|x| x["parent_pid"] == parent && x["agent"] == "codex")
+    });
+    let helper = sessions.iter().find(|x| x["parent_pid"] == parent).unwrap();
+    let helper_pid = helper["pid"].as_u64().unwrap();
+
+    let out = scene.table_until(&[], |o| o.contains(&format!("\n{helper_pid} ")));
+    let t = parse_table(&out);
+    let at = |pid: u64| {
+        t.rows
+            .iter()
+            .position(|r| r.starts_with(&format!("{pid} ")))
+            .unwrap_or_else(|| panic!("no row for {pid}:\n{out}"))
+    };
+    let (p, h) = (at(parent as u64), at(helper_pid));
+    assert_eq!(
+        h,
+        p + 1,
+        "the helper isn't straight under its parent:\n{out}"
+    );
+    assert!(t.rows[p].ends_with("flockbar-it parent"), "{out}");
+    assert!(t.rows[h].ends_with("└ Codex CLI"), "{out}");
+    // The footer counts it as a helper (footer_counts checks the number
+    // against the rows drawn as helpers).
+    let (n, _, _) = footer_counts(&t);
+    assert_eq!(n, t.rows.len());
+    assert!(t.footer.contains(" helper"), "{}", t.footer);
 }

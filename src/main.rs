@@ -254,7 +254,11 @@ fn watch(interval: f64, colour: bool, only: Option<&str>, by_project: bool) {
 
 /// `flockbar focus <PID>`: bring that session's window forward.
 fn focus_pid(pid: u32) -> i32 {
-    let Some(s) = collect(None).into_iter().find(|s| s.pid == pid) else {
+    let sessions = collect(None);
+    // A helper agent has no window of its own: jump to the session that
+    // started it (see helpers.rs). Anything else is its own top level.
+    let top = flockbar::helpers::top_level(&sessions, pid);
+    let Some(s) = sessions.into_iter().find(|s| s.pid == top) else {
         eprintln!("No AI coding session with PID {pid} is running. Run `flockbar` to see them.");
         return 1;
     };

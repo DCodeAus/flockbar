@@ -245,6 +245,94 @@ pub fn stand_in(dir: &Path, name: &str, cwd: &Path, extra: &[&str]) -> Option<St
     Some(s)
 }
 
+/// A compiled program for the helper test, made once per test program
+/// (macOS and Linux with `cc` only). Given a program's path as its first
+/// argument, it starts that program as its own child, the way a session
+/// starts a helper; with no argument it just waits. Either way it waits
+/// for at most two minutes, and stops as soon as its own parent has gone,
+/// so a child left behind when the test stops its parent never lingers.
+#[cfg(unix)]
+fn launcher() -> Option<&'static Path> {
+    static L: OnceLock<Option<PathBuf>> = OnceLock::new();
+    L.get_or_init(|| {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        let source = dir.join(format!("launcher-{}.c", std::process::id()));
+        let built = dir.join(format!("launcher-{}", std::process::id()));
+        let fixed = dir.join("launcher");
+        let code = "#include <unistd.h>\n\
+            int main(int argc, char **argv){\n\
+              pid_t parent = getppid();\n\
+              if (argc > 1 && fork() == 0) {\n\
+                for (int t = 0; t < 50; t++) { execv(argv[1], argv + 1); usleep(20000); }\n\
+                _exit(1);\n\
+              }\n\
+              for (int i = 0; i < 120 && getppid() == parent; i++) sleep(1);\n\
+              return 0;\n\
+            }\n";
+        let ok = std::fs::write(&source, code).is_ok()
+            && Command::new("cc")
+                .arg("-o")
+                .arg(&built)
+                .arg(&source)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+        let _ = std::fs::remove_file(&source);
+        (ok && std::fs::rename(&built, &fixed).is_ok()).then_some(fixed)
+    })
+    .as_deref()
+}
+
+#[cfg(unix)]
+impl Scene {
+    /// Start a stand-in called `parent` that starts a stand-in called
+    /// `child` as its own child process. Returns the parent's pid and
+    /// start time. None (after saying why) if there's no `cc` here; the
+    /// caller should skip its test. The child stops by itself when the
+    /// parent is stopped at the end of the scene.
+    pub fn start_pair(&mut self, parent: &str, child: &str, cwd: &Path) -> Option<(u32, u64)> {
+        let Some(l) = launcher() else {
+            eprintln!("skipping: no `cc` to build the helper stand-in");
+            return None;
+        };
+        let bin = self.dir.path().join("bin");
+        let (p, c) = (bin.join(parent), bin.join(child));
+        for exe in [&p, &c] {
+            if !exe.exists() {
+                std::fs::copy(l, exe).expect("copy launcher");
+            }
+        }
+        let started_ms = now_ms();
+        // Retried briefly for Linux's "Text file busy", as in stand_in.
+        // (The launcher retries starting its child the same way.)
+        let mut tries = 0;
+        let spawned = loop {
+            let started = Command::new(&p)
+                .arg(&c)
+                .current_dir(cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            match started {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                other => break other.expect("start launcher"),
+            }
+        };
+        let s = StandIn {
+            child: spawned,
+            started_ms,
+        };
+        let out = (s.pid(), started_ms);
+        self.stand_ins.push(s);
+        Some(out)
+    }
+}
+
 /// Can stand-ins take extra arguments (like `--port 1234`)? Only the
 /// compiled one ignores them; sleep and ping would stop with an error.
 pub fn stand_ins_take_any_arguments() -> bool {
@@ -527,9 +615,44 @@ pub fn column(header: &str, row: &str, title: &str) -> String {
 }
 
 /// The footer's numbers: (sessions, busy, idle), from
-/// "3 sessions · 1 busy · 2 idle · Ghostty 3".
-pub fn footer_counts(footer: &str) -> (usize, usize, usize) {
-    let parts: Vec<&str> = footer.split(" · ").collect();
+/// "3 sessions · 1 busy · 2 idle · Ghostty 3". A helper count after the
+/// sessions ("5 sessions (2 helpers)") must match the rows drawn as
+/// helpers (NAME starting with "└ "). Stand-ins started from inside a real
+/// Claude Code session count as its helpers, so it can appear in any test.
+pub fn footer_counts(t: &Table) -> (usize, usize, usize) {
+    let footer = t.footer;
+    let name_at = t.header.find("NAME");
+    let drawn_as_helpers = t
+        .rows
+        .iter()
+        .filter(|r| {
+            name_at.is_some_and(|at| {
+                r.chars()
+                    .skip(at)
+                    .collect::<String>()
+                    .trim_start()
+                    .starts_with("└ ")
+            })
+        })
+        .count();
+    let mut parts: Vec<&str> = footer.split(" · ").collect();
+    let mut helpers = 0;
+    if let Some(first) = parts.first_mut() {
+        if let Some((sessions, rest)) = first.split_once(" (") {
+            let n = rest
+                .strip_suffix(" helper)")
+                .or_else(|| rest.strip_suffix(" helpers)"))
+                .unwrap_or_else(|| panic!("odd footer part {first:?} in: {footer}"));
+            helpers = n
+                .parse()
+                .unwrap_or_else(|_| panic!("odd helper count {first:?} in: {footer}"));
+            *first = sessions;
+        }
+    }
+    assert_eq!(
+        helpers, drawn_as_helpers,
+        "the footer's helper count doesn't match the rows drawn as helpers: {footer}"
+    );
     let num = |i: usize, words: &[&str]| -> usize {
         let p = parts
             .get(i)
