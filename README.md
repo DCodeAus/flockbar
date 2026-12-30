@@ -289,6 +289,7 @@ Help is welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), and see
 [How it works](docs/HOW-IT-WORKS.md) for a plain-English tour of the code.
 [Decision records](docs/decisions/README.md) explain the big choices, like
 why it's written in Rust and why it never reads conversations.
+New to Rust? [Onboarding](docs/ONBOARDING.md) gets you from clone to first change.
 
 For engineers: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
