@@ -12,6 +12,13 @@ release on GitHub also lists the pull requests it includes.
 
 ### Added
 
+- Claude Code's newer `waiting` status (a session blocked until you
+  answer, at a permission prompt, say) is shown as its own state: bold
+  magenta in the table and counted in its footer ("1 waiting"), marked ◐
+  in the menu, and put first in the menu bar text ("1 waiting · 2 busy").
+  It sends a "waiting for you" notification straight away, once, and
+  counts as waiting time in the timeline. `flockbar doctor` counts it, and
+  `--json` passes the status on unchanged.
 - Clicking a "waiting for you" notification on Windows now jumps to that
   session, as on macOS. `install.ps1` gives Flockbar its own notification
   identity (in the registry and on its Start menu shortcut) and a per-user
@@ -132,6 +139,9 @@ release on GitHub also lists the pull requests it includes.
   session on an X11 desktop without wmctrl; it does select the pane.
 - Release numbering copes with short versions such as `0.2` and test
   versions such as `1.0.0-rc.1` in `Cargo.toml`.
+- The menu bar / tray app no longer closes its open menu when a "couldn't
+  jump" note expires, and its "Open at login" check, Linux notifications
+  and Windows notifications can no longer hang: each has a time limit.
 
 ### Security
 

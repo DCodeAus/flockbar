@@ -4,6 +4,10 @@
 //!   Each refresh, compare every session's status with the last one seen.
 //!   A session that was "busy" (Claude working) and is now "idle" (waiting
 //!   for your reply) has just finished a turn: that's the moment to tell you.
+//!   A session that goes "waiting" (newer Claude Code versions: it's
+//!   blocked on you mid-turn, at a permission prompt, say) is told about
+//!   straight away, once; it can tell you again only after it has left
+//!   "waiting" (gone busy or idle).
 //!
 //! WHY THE MINIMUM
 //!   If a session was only busy for a few seconds, you were almost certainly
@@ -11,8 +15,8 @@
 //!   that took at least `min_busy_secs` count.
 //!
 //! WHICH TOOLS
-//!   Only Claude Code reports busy/idle (see sessions.rs), so only Claude
-//!   Code sessions can trigger this. Other tools show "?" and never do.
+//!   Only Claude Code reports busy/idle/waiting (see sessions.rs), so only
+//!   Claude Code sessions can trigger this. Other tools show "?" and never do.
 //!
 //! A VERY QUICK FLIP CAN BE MISSED (BY DESIGN)
 //!   This only sees the status at each refresh (every few seconds). If a
@@ -41,6 +45,9 @@ pub struct Watcher {
     /// busy right now. Keyed by Claude's session id when known (so a reused
     /// process id can't be mistaken for the old session), else by pid.
     busy_since: HashMap<String, u64>,
+    /// Sessions already told about for being "waiting", so a session that
+    /// stays waiting isn't announced at every refresh.
+    told_waiting: std::collections::HashSet<String>,
     min_busy_secs: u64,
 }
 
@@ -48,13 +55,16 @@ impl Watcher {
     pub fn new(min_busy_secs: u64) -> Self {
         Watcher {
             busy_since: HashMap::new(),
+            told_waiting: std::collections::HashSet::new(),
             min_busy_secs,
         }
     }
 
     /// Feed in the latest sessions (at time `now`, in seconds, from a clock
     /// that only goes forward). Returns the sessions that have just gone
-    /// from busy to idle after working for at least the minimum time.
+    /// from busy to idle after working for at least the minimum time, and
+    /// those that have just started waiting for you (no minimum: they're
+    /// stuck until you answer).
     pub fn update(&mut self, sessions: &[Session], now: u64) -> Vec<Session> {
         let mut finished = Vec::new();
         // Helpers are skipped (see the note at the top). A helper whose
@@ -68,13 +78,23 @@ impl Watcher {
                 // can't send a stale notification if it becomes top-level
                 // again later.
                 self.busy_since.remove(&key);
+                self.told_waiting.remove(&key);
                 continue;
             }
             match s.status.as_str() {
+                crate::menu_layout::WAITING => {
+                    // Its turn isn't over (it carries on once you answer),
+                    // so its "busy since" time is kept.
+                    if self.told_waiting.insert(key) {
+                        finished.push(s.clone());
+                    }
+                }
                 "busy" => {
+                    self.told_waiting.remove(&key);
                     self.busy_since.entry(key).or_insert(now);
                 }
                 "idle" => {
+                    self.told_waiting.remove(&key);
                     if let Some(since) = self.busy_since.remove(&key) {
                         if now.saturating_sub(since) >= self.min_busy_secs {
                             finished.push(s.clone());
@@ -82,13 +102,15 @@ impl Watcher {
                     }
                 }
                 // Unknown status (e.g. the status file was mid-write): keep
-                // what we know, so one bad read doesn't lose a long turn.
+                // what we know, so one bad read doesn't lose a long turn
+                // (or announce a waiting session twice).
                 _ => {}
             }
         }
         // Sessions that have gone away entirely: forget them.
         let live: Vec<String> = sessions.iter().map(key).collect();
         self.busy_since.retain(|k, _| live.contains(k));
+        self.told_waiting.retain(|k| live.contains(k));
         finished
     }
 }
@@ -168,6 +190,32 @@ mod tests {
         assert_eq!(done[0].pid, 1);
         // Still idle on the next refresh: no second notification.
         assert!(w.update(&[session(1, "idle")], 133).is_empty());
+    }
+
+    #[test]
+    fn waiting_notifies_at_once_and_only_once_until_it_leaves() {
+        let mut w = Watcher::new(20);
+        w.update(&[session(1, "busy")], 100);
+        // Blocked on you after 2 seconds: no minimum for this.
+        assert_eq!(w.update(&[session(1, "waiting")], 102).len(), 1);
+        // Still waiting, or one unreadable look: not again.
+        assert!(w.update(&[session(1, "waiting")], 105).is_empty());
+        assert!(w.update(&[session(1, "?")], 108).is_empty());
+        assert!(w.update(&[session(1, "waiting")], 111).is_empty());
+        // Answered, then blocked again: a new notification.
+        assert!(w.update(&[session(1, "busy")], 114).is_empty());
+        assert_eq!(w.update(&[session(1, "waiting")], 117).len(), 1);
+        // The turn (busy since 100) still counts when it finally ends.
+        assert!(w.update(&[session(1, "busy")], 120).is_empty());
+        assert_eq!(w.update(&[session(1, "idle")], 130).len(), 1);
+    }
+
+    #[test]
+    fn a_waiting_helper_doesnt_notify() {
+        let mut w = Watcher::new(20);
+        let mut helper = session(34, "waiting");
+        helper.parent_pid = Some(12);
+        assert!(w.update(&[session(12, "busy"), helper], 100).is_empty());
     }
 
     #[test]

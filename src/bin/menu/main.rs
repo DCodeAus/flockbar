@@ -342,7 +342,8 @@ fn main() {
                         usage::summary(&m)
                     } else {
                         let busy = menu_layout::busy_count(&found);
-                        format!("Flockbar · {}", usage::status_line(busy, &m, LOW_BATTERY))
+                        let line = usage::status_line(busy, &m, LOW_BATTERY);
+                        format!("Flockbar · {}", menu_layout::with_waiting(&found, line))
                     };
                     // Cleaned like every other line (see text.rs): the
                     // heat and memory readings come from system tools.

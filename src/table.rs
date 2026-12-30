@@ -8,8 +8,8 @@
 //!   3. Fit the rows to the window: if they're too wide, drop the least
 //!      useful columns first (VERSION, then TTY), then shorten NAME and
 //!      FOLDER with "…". Lines never wrap.
-//!   4. Add colour (bold header, yellow busy, green idle, dim footer) when
-//!      printing to a terminal. Colours are the terminal's own numbered
+//!   4. Add colour (bold header, yellow busy, green idle, bold magenta
+//!      waiting, dim footer) when printing to a terminal. Colours are the terminal's own numbered
 //!      colours, so they follow whatever theme the person uses.
 //!   5. Add a footer with totals, and a line about the whole machine (CPU,
 //!      memory, battery, heat) when it's been measured.
@@ -229,10 +229,13 @@ fn render_with(
     let lines: Vec<String> = rows
         .iter()
         .map(|r| {
-            // Yellow while Claude is working, green when it's waiting for you.
+            // Yellow while Claude is working, green when it's idle (its
+            // turn is done), bold magenta when it's blocked waiting for
+            // you (a permission prompt, say), so that one stands out.
             let code = status.and_then(|i| match (colour, r[i].as_str()) {
                 (true, "busy") => Some((i, "33")),
                 (true, "idle") => Some((i, "32")),
+                (true, crate::menu_layout::WAITING) => Some((i, "1;35")),
                 _ => None,
             });
             line(r, &w, code)
@@ -278,7 +281,8 @@ fn render_with(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    // "5 sessions (2 helpers) · 1 busy · 2 idle", worded exactly as in
+    // "5 sessions (2 helpers) · 1 busy · 2 idle" (with "1 waiting" before
+    // busy when a session is waiting for you), worded exactly as in
     // the menu: helpers are mentioned only when there are some, and busy
     // and idle count top-level sessions only, so "1 busy" means one
     // session you started is working, however many helpers it has.
@@ -811,6 +815,24 @@ mod tests {
             .unwrap()
             .starts_with("2 sessions · 1 busy · 1 idle · Ghostty 2"));
         assert!(render(&[], 80, false, None)[0].starts_with("No AI coding"));
+    }
+
+    #[test]
+    fn waiting_has_its_own_colour_and_count() {
+        let s = vec![
+            session("Needs a yes", "waiting", "/tmp"),
+            session("Working", "busy", "/tmp"),
+            session("Odd", "thinking", "/tmp"),
+        ];
+        let coloured = render(&s, 200, true, None).join("\n");
+        assert!(coloured.contains("\x1b[1;35mwaiting"), "{coloured}");
+        let plain = render(&s, 200, false, None);
+        // A status Flockbar doesn't know is still shown as it is.
+        assert!(plain.iter().any(|l| l.contains("thinking")), "{plain:?}");
+        assert!(plain
+            .last()
+            .unwrap()
+            .starts_with("3 sessions · 1 waiting · 1 busy · 0 idle"));
     }
 
     #[test]

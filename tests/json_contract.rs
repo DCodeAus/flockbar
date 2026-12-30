@@ -158,3 +158,27 @@ fn real_output_matches_the_pinned_fields() {
     let mine = by_pid(&sessions, pid).unwrap();
     assert_eq!(mine["status"], "idle");
 }
+
+/// A status Claude Code added later ("waiting": blocked on you, at a
+/// permission prompt, say) comes through as the same raw string, so the
+/// contract doesn't change, and the table shows it. (Its count in the
+/// footer is checked in table.rs: here the stand-in may be drawn as a
+/// helper of a real session, and helpers aren't counted.)
+#[test]
+fn a_waiting_status_is_passed_through_as_it_is() {
+    let mut scene = Scene::new("contract-waiting");
+    let here = scene.folder("work");
+    let Some((pid, started)) = scene.start("claude", &here, &[]) else {
+        return;
+    };
+    scene.status_file(
+        pid,
+        &json!({"pid": pid, "status": "waiting", "name": "needs a yes", "startedAt": started}),
+    );
+    let sessions = scene.json_until(&[], |s| by_pid(s, pid).is_some());
+    let mine = by_pid(&sessions, pid).unwrap();
+    check(mine);
+    assert_eq!(mine["status"], "waiting");
+    let table = scene.table_until(&[], |t| t.contains("needs a yes"));
+    assert!(table.contains("waiting"), "{table}");
+}

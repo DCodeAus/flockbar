@@ -99,8 +99,8 @@ procs::read_process_table          src/procs.rs (macos::read, linux::read, read_
 | `models.rs` | Local model servers over loopback HTTP | `ModelServer`, `find`, `get`, `describe` | `lib.rs`, renderers, `doctor.rs` |
 | `containers.rs` | Sessions inside Docker | `sessions`, `probe`, `run_checked` | `lib.rs`, `doctor.rs` |
 | `focus.rs` | Bring a session's window forward | `focus`, `likely`, per-OS `platform_focus` | `main.rs`, menu `main.rs`, `doctor.rs` (`likely`) |
-| `waiting.rs` | Busy-to-idle detection for notifications | `Watcher`, `message` | menu `main.rs`, `notify.rs` |
-| `menu_layout.rs` | Pure menu model | `Options`, `Line`, `Layout`, `layout`, `today_lines`, `title`, `busy_count`, `shape` | menu `view.rs`, `main.rs` |
+| `waiting.rs` | Busy-to-idle and entering-`waiting` detection for notifications | `Watcher`, `message` | menu `main.rs`, `notify.rs` |
+| `menu_layout.rs` | Pure menu model | `Options`, `Line`, `Layout`, `layout`, `today_lines`, `title`, `busy_count`, `waiting_count`, `with_waiting`, `status_dot`, `WAITING`, `shape` | menu `view.rs`, `main.rs` |
 | `timeline.rs` | The optional timeline: events, day files, summaries | `Event`, `Kind`, `Recorder`, `Timeline`, `parse_counting`, `summarise`, `prune`, `clear`, `dir` | menu `main.rs`, `main.rs` (`today`), `doctor.rs`, `uninstall.rs` |
 | `table.rs` | CLI table | `render`, `render_by_project`, `model_lines`, `tilde`, `human_age` | `main.rs`, `waiting.rs`, `menu_layout.rs`, `doctor.rs` |
 | `text.rs` | Control-character sanitising | `safe_text`, `strip_bom` | every renderer |
@@ -490,8 +490,8 @@ with the same id.
 | Processes | `sysinfo` (exe, cmd) | `src/procs.rs` |
 | cwd fallback | single-pid `sysinfo` refresh with cwd | `src/procs.rs` |
 | Focus | `powershell.exe -NoProfile -NonInteractive -Command "<fixed script>"`, `AppActivate([int]$env:CS_PID)` | `src/focus.rs` |
-| Toasts | `powershell.exe -EncodedCommand <fixed script>`, text in `FB_TITLE` / `FB_BODY` | `src/bin/menu/notify.rs` |
-| Open at login | `reg.exe add/delete/query HKCU\...\CurrentVersion\Run /v Flockbar`, `reg.exe` found only through `procs::find_tool` (shown as unavailable without it) | `src/bin/menu/login.rs` |
+| Toasts | `powershell.exe -EncodedCommand <fixed script>`, text in `FB_TITLE` / `FB_BODY`, on a helper thread through `procs::run_command_for` with `TOAST_LIMIT` (10 s) | `src/bin/menu/notify.rs` |
+| Open at login | `reg.exe add/delete/query HKCU\...\CurrentVersion\Run /v Flockbar`, `reg.exe` found only through `procs::find_tool` (shown as unavailable without it), each call limited to `REG_LIMIT` (2 s) through `procs::run_status_for`; the `query` answer is cached until the box is toggled (`login::refresh`) | `src/bin/menu/login.rs` |
 | Uninstall | detached `powershell.exe -EncodedCommand`, paths in `CS_PID` / `CS_EXE` / `CS_DIR` | Windows `remove` in `src/uninstall.rs` |
 | No console | `windows_subsystem = "windows"` for the tray app; `CREATE_NO_WINDOW` (`0x0800_0000`) on spawned tools | `src/bin/menu/main.rs`, `src/containers.rs` |
 | ANSI | `enable_ansi_support` before colour or redraw codes | `src/main.rs` |
@@ -517,7 +517,7 @@ strips it again defensively.
 | cwd fallback | `/proc/<pid>/cwd` | `src/procs.rs` |
 | Battery | first `type=Battery` in `/sys/class/power_supply` without `scope=Device` | `src/usage.rs` |
 | Tray | `tray-icon` (GTK 3 + libayatana-appindicator, loaded at runtime); panic caught into a readable message | `build_tray` in `src/bin/menu/main.rs` |
-| Notifications | `notify-send --app-name=Flockbar --icon=flockbar -- <title> <body>` from an absolute path only, waited on a thread to avoid zombies | `mod other` in `src/bin/menu/notify.rs` |
+| Notifications | `notify-send --app-name=Flockbar --icon=flockbar -- <title> <body>` found by name in the system folders only, run on a helper thread through `procs::run_for` with `NOTIFY_LIMIT` (5 s), so it's reaped (no zombies) and killed if stuck | `mod other` in `src/bin/menu/notify.rs` |
 | Open at login | `$XDG_CONFIG_HOME/autostart/flockbar.desktop`, written atomically | `src/bin/menu/login.rs`, `src/desktop_entry.rs` |
 | Focus | X11 (`DISPLAY` set, not Wayland): `wmctrl -lp` to find a window owned by the terminal's pid (skipping sticky windows), then `wmctrl -ia`; else `xdotool search --pid` and `windowactivate`. Wayland (`XDG_SESSION_TYPE=wayland` or `WAYLAND_DISPLAY`): only the tmux step, with a note saying why | `src/focus.rs` |
 
@@ -627,7 +627,7 @@ Off unless `Settings::timeline` is ticked (ADR 0004). The event loop owns
 a `timeline::Timeline` (started by `start_timeline`), which wraps a
 `Recorder`: on each `Update`, `Recorder::observe` compares the sessions
 with the last ones and returns `Event`s only for changes (`Kind`:
-`Started`, `Busy`, `Idle`, `Ended`, plus `AppStart` when recording begins
+`Started`, `Busy`, `Idle`, `Waiting`, `Ended`, plus `AppStart` when recording begins
 and `Full` when the day's file reaches its cap). Stopping (the app quits or
 the setting is unticked) records `Ended` for every open session
 (`Recorder::stop`). Each event is one JSON line
@@ -640,7 +640,9 @@ at `DAY_CAP` (2 MiB) without ever passing it. Helpers aren't recorded.
 Reading is `parse_counting`, which skips broken lines and kinds it
 doesn't know (a newer version's) and counts them (`Skipped`, shown by
 `doctor`). `summarise` folds a day's events into a `Summary` per session
-(busy time, waiting time, turns, first and last seen); open sessions count
+(busy time, waiting time, turns, first and last seen; `Waiting` time
+always counts as waiting, and `Busy` after `Waiting` is the same turn);
+open sessions count
 up to now if the app is running (`app_running` checks its lock), or to
 their last event if not; a clock that jumps back adds nothing. The day is
 the computer's local day, through `jiff` (`local_day`). `tidy_timeline`
@@ -653,7 +655,8 @@ reads.
 ### The waiting-notification state machine
 
 `waiting::Watcher` (`src/waiting.rs`) keeps
-`busy_since: HashMap<String, u64>` keyed by Claude's `session_id`, or
+`busy_since: HashMap<String, u64>` and `told_waiting: HashSet<String>`,
+both keyed by Claude's `session_id`, or
 `pid:<n>` if absent (`key`), so a reused pid with a new session
 id is a new session. Time is `Instant`-based seconds since app start
 (`started` in `src/bin/menu/main.rs`), so wall-clock jumps don't matter.
@@ -662,11 +665,12 @@ Per `update(sessions, now)`:
 
 | Observed | Action |
 |---|---|
-| depth > 0 (a shown helper) | remove any `busy_since` entry and skip |
-| `"busy"` | insert `now` if absent |
-| `"idle"` | remove entry; notify if `now - since >= min_busy_secs` |
+| depth > 0 (a shown helper) | remove any `busy_since` and `told_waiting` entry and skip |
+| `"waiting"` (`menu_layout::WAITING`) | notify if not in `told_waiting`, then add it; `busy_since` kept (the turn goes on) |
+| `"busy"` | remove from `told_waiting`; insert `now` in `busy_since` if absent |
+| `"idle"` | remove from `told_waiting`; remove `busy_since` entry; notify if `now - since >= min_busy_secs` |
 | anything else (`"?"`, mid-write) | keep state |
-| session gone | entry dropped by `retain` |
+| session gone | entries dropped by `retain` |
 
 The threshold is `WAITING_MIN_BUSY_SECS = 20` (menu `main.rs`).
 Notifications only fire if the setting is on and a `Notifier` started.
@@ -742,8 +746,10 @@ Spawn sites that don't go through `run` still use full paths and argv.
 `focus.rs` (`osascript`, `open`, tmux, wmctrl, xdotool, PowerShell,
 through `run_limited`) and `containers.rs` (`docker`, through
 `run_checked` with the shared budget) also have a time limit. `notify.rs`
-(`notify-send`, PowerShell) starts the program and doesn't wait for it on
-the event loop (`notify-send` is waited on by a helper thread), and the
+(`notify-send` through `run_for`, the PowerShell toast through
+`run_command_for`) runs them on a helper thread, never the event loop,
+with a 5 s and 10 s limit; `login.rs` gives `reg.exe` 2 s through
+`run_status_for` (it does run on the event loop). The
 Windows `uninstall.rs` helper is deliberately detached: it waits for the
 CLI to exit and then removes it.
 
@@ -1236,7 +1242,8 @@ most one broken last line, which `timeline::parse_counting` skips and
 counts.
 
 **Events as the system of record.** The timeline stores what happened
-(`Event`: a session started, went busy, went idle, ended), never totals.
+(`Event`: a session started, went busy, went idle, went waiting, ended),
+never totals.
 `timeline::summarise` derives busy time, waiting time and turns when the
 Today menu or `flockbar today` asks, so the totals can't drift from the
 events, and changing how they're worked out needs no migration. That is
@@ -1248,7 +1255,7 @@ named `<number>.json`, and drops anything that doesn't parse. A
 half-written file therefore disappears for one refresh rather than
 breaking it. That session then shows status `"?"`, and
 `waiting::Watcher::update` deliberately keeps its previous state for any
-status other than `"busy"` or `"idle"`, so one bad read can't lose a long
+status other than `"busy"`, `"idle"` or `"waiting"`, so one bad read can't lose a long
 turn or fire a false notification (section 6).
 
 **Identity is harder than it looks.** Process ids are reused, which is a

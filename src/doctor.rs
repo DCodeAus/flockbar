@@ -710,6 +710,9 @@ fn status_files(by_pid: &HashMap<u32, &Proc>, found: &[Session], r: &Redactor) -
         }
     }
     lines.push(summary);
+    if let Some(text) = status_counts(found) {
+        lines.push(Line::new(Level::Ok, text));
+    }
     if counts
         .iter()
         .any(|(s, _)| matches!(s, FileState::Oversized | FileState::Unparsable))
@@ -748,6 +751,26 @@ fn status_files(by_pid: &HashMap<u32, &Proc>, found: &[Session], r: &Redactor) -
         title: "Claude Code status files".into(),
         lines,
     }
+}
+
+/// What the running Claude Code sessions' status files say, e.g.
+/// "Sessions: 1 busy, 2 idle, 1 waiting for you". Counts only, never
+/// names. A status this version doesn't know is counted as "other" (the
+/// table still shows it as it is). None when no Claude Code session is
+/// running.
+fn status_counts(found: &[Session]) -> Option<String> {
+    let claude: Vec<&Session> = found.iter().filter(|s| s.agent == "claude").collect();
+    if claude.is_empty() {
+        return None;
+    }
+    let n = |status: &str| claude.iter().filter(|s| s.status == status).count();
+    let (busy, idle, waiting) = (n("busy"), n("idle"), n(crate::menu_layout::WAITING));
+    let mut text = format!("Sessions: {busy} busy, {idle} idle, {waiting} waiting for you");
+    let other = claude.len() - busy - idle - waiting;
+    if other > 0 {
+        text.push_str(&format!(", {other} other or unknown"));
+    }
+    Some(text)
 }
 
 /// One entry per session: tool, app, terminal, folder, and whether jumping
@@ -1451,6 +1474,42 @@ mod tests {
             Some("install script (install.ps1)")
         );
         assert_eq!(same("/srv/tools/flockbar"), None);
+    }
+
+    #[test]
+    fn status_counts_include_waiting_and_unknown() {
+        let claude = |status: &str| Session {
+            pid: 1,
+            parent_pid: None,
+            agent: "claude".into(),
+            agent_name: "Claude Code".into(),
+            app: String::new(),
+            tty: None,
+            status: status.into(),
+            name: String::new(),
+            cwd: String::new(),
+            project: String::new(),
+            project_dir: String::new(),
+            uptime_secs: 0,
+            version: String::new(),
+            kind: String::new(),
+            entrypoint: String::new(),
+            session_id: String::new(),
+            usage: Default::default(),
+            host: Default::default(),
+        };
+        assert_eq!(status_counts(&[]), None);
+        let found = [
+            claude("busy"),
+            claude("waiting"),
+            claude("idle"),
+            claude("idle"),
+            claude("thinking"),
+        ];
+        assert_eq!(
+            status_counts(&found).as_deref(),
+            Some("Sessions: 1 busy, 2 idle, 1 waiting for you, 1 other or unknown")
+        );
     }
 
     #[test]

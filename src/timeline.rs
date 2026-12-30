@@ -77,6 +77,10 @@ pub enum Kind {
     Busy,
     /// The agent stopped working and is waiting for you.
     Idle,
+    /// The agent is blocked mid-turn until you answer (a permission
+    /// prompt, say); newer Claude Code versions report it. Written as
+    /// "waiting"; older versions of Flockbar skip lines they don't know.
+    Waiting,
     /// The session went away (or the app stopped recording).
     Ended,
     /// The day's file reached its size limit; nothing more is written to it.
@@ -437,7 +441,8 @@ pub struct Summary {
     /// Seconds the agent was working.
     pub busy_secs: u64,
     /// Seconds it was waiting for you: idle after a busy turn, until it
-    /// went busy again or ended.
+    /// went busy again or ended, plus any time blocked on you mid-turn
+    /// ("waiting", a permission prompt, say).
     pub waiting_secs: u64,
     /// How many times it went busy.
     pub turns: u32,
@@ -452,6 +457,8 @@ enum State {
     /// Not known (just seen, or the tool doesn't report it).
     Unknown,
     Busy,
+    /// Blocked until you answer: always counts as waiting for you.
+    Waiting,
     /// Idle; `after_busy` is whether a busy turn came before it today,
     /// which is what makes it "waiting for you".
     Idle {
@@ -474,7 +481,7 @@ impl Open {
         let d = u64::try_from(t - self.since).unwrap_or(0);
         match self.state {
             State::Busy => self.summary.busy_secs += d,
-            State::Idle { after_busy: true } => self.summary.waiting_secs += d,
+            State::Idle { after_busy: true } | State::Waiting => self.summary.waiting_secs += d,
             _ => {}
         }
         if self.state != State::Closed {
@@ -543,13 +550,18 @@ pub fn summarise(events: &[Event], until: Option<i64>) -> Vec<Summary> {
         o.state = match e.ev {
             Kind::Started => State::Unknown,
             Kind::Busy => {
-                if was != State::Busy {
+                // Going on after a prompt is the same turn, not a new one.
+                if !matches!(was, State::Busy | State::Waiting) {
                     o.summary.turns += 1;
                 }
                 State::Busy
             }
+            Kind::Waiting => State::Waiting,
             Kind::Idle => State::Idle {
-                after_busy: matches!(was, State::Busy | State::Idle { after_busy: true }),
+                after_busy: matches!(
+                    was,
+                    State::Busy | State::Waiting | State::Idle { after_busy: true }
+                ),
             },
             Kind::Ended => State::Closed,
             // Never carry a key; handled above.
@@ -626,7 +638,7 @@ pub fn worth_showing(summaries: Vec<Summary>) -> Vec<Summary> {
 #[derive(Default)]
 pub struct Recorder {
     /// Each session being followed, and its last known status ("busy",
-    /// "idle", or "" when not known yet).
+    /// "idle", "waiting", or "" when not known yet).
     known: HashMap<String, &'static str>,
     /// The time and local day of the last refresh.
     last: Option<(i64, Day)>,
@@ -665,6 +677,7 @@ impl Recorder {
             let status: &'static str = match s.status.as_str() {
                 "busy" => "busy",
                 "idle" => "idle",
+                "waiting" => "waiting",
                 // Not reported, or unreadable this time: keep what we know.
                 _ => "",
             };
@@ -729,6 +742,7 @@ fn kind(status: &str) -> Option<Kind> {
     match status {
         "busy" => Some(Kind::Busy),
         "idle" => Some(Kind::Idle),
+        "waiting" => Some(Kind::Waiting),
         _ => None,
     }
 }
@@ -967,6 +981,35 @@ mod tests {
         assert_eq!((s.busy_secs, s.waiting_secs, s.turns), (360, 640, 2));
         assert_eq!((s.first_seen, s.last_seen), (0, 1100));
         assert_eq!(s.name, "task a");
+    }
+
+    #[test]
+    fn a_prompt_mid_turn_counts_as_waiting_not_a_new_turn() {
+        let e = [
+            ev(0, Kind::Started, "a"),
+            ev(0, Kind::Busy, "a"),
+            ev(100, Kind::Waiting, "a"), // 100 busy
+            ev(130, Kind::Busy, "a"),    // 30 waiting, same turn
+            ev(200, Kind::Idle, "a"),    // 70 busy
+            ev(260, Kind::Ended, "a"),   // 60 waiting
+        ];
+        let s = &summarise(&e, None)[0];
+        assert_eq!((s.busy_secs, s.waiting_secs, s.turns), (170, 90, 1));
+        // Written as "waiting".
+        assert!(serde_json::to_string(&ev(1, Kind::Waiting, "a"))
+            .unwrap()
+            .contains(r#""ev":"waiting""#));
+    }
+
+    #[test]
+    fn waiting_is_recorded() {
+        let mut r = Recorder::new();
+        r.observe(&[session(1, "a", "busy")], 100, D);
+        let e = r.observe(&[session(1, "a", "waiting")], 103, D);
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].ev, Kind::Waiting);
+        let e = r.observe(&[session(1, "a", "busy")], 106, D);
+        assert_eq!(e[0].ev, Kind::Busy);
     }
 
     #[test]
@@ -1484,6 +1527,7 @@ mod props {
             Just(Kind::Started),
             Just(Kind::Busy),
             Just(Kind::Idle),
+            Just(Kind::Waiting),
             Just(Kind::Ended),
             Just(Kind::Full),
         ];

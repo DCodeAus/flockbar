@@ -202,14 +202,20 @@ pub fn today_lines(summaries: Vec<crate::timeline::Summary>) -> Vec<Line> {
 
 /// The text next to the icon in the menu bar. With CPU and GPU on, e.g.
 /// "2 busy · CPU 23% · GPU 87%" (see usage::status_line); with them off,
-/// just "2 busy". A low battery ("🪫6%") shows either way. Can be empty
-/// (nothing busy, CPU and GPU off): then only the icon shows.
+/// just "2 busy". Sessions waiting for you (see WAITING) come first, as
+/// they need you: "1 waiting · 2 busy". A low battery ("🪫6%") shows
+/// either way. Can be empty (nothing busy or waiting, CPU and GPU off):
+/// then only the icon shows.
 pub fn title(sessions: &[Session], m: &Machine, opts: Options) -> String {
     let busy = busy_count(sessions);
     if opts.cpu_gpu_in_title {
-        return usage::status_line(busy, m, LOW_BATTERY);
+        return with_waiting(sessions, usage::status_line(busy, m, LOW_BATTERY));
     }
     let mut parts = Vec::new();
+    let waiting = waiting_count(sessions);
+    if waiting > 0 {
+        parts.push(format!("{waiting} waiting"));
+    }
     if busy > 0 {
         parts.push(format!("{busy} busy"));
     }
@@ -226,6 +232,27 @@ pub fn busy_count(sessions: &[Session]) -> usize {
     status_count(sessions, "busy")
 }
 
+/// Claude Code's status while a session is blocked until you answer it
+/// (a permission prompt, say). Newer Claude Code versions report it;
+/// older ones go straight from "busy" to "idle".
+pub const WAITING: &str = "waiting";
+
+/// How many top-level sessions are waiting for you (see WAITING).
+/// Helpers aren't counted, as with busy_count.
+pub fn waiting_count(sessions: &[Session]) -> usize {
+    status_count(sessions, WAITING)
+}
+
+/// `text` with "N waiting · " in front when any session is waiting for
+/// you, e.g. "1 waiting · 2 busy · CPU 23%".
+pub fn with_waiting(sessions: &[Session], text: String) -> String {
+    match waiting_count(sessions) {
+        0 => text,
+        n if text.is_empty() => format!("{n} waiting"),
+        n => format!("{n} waiting · {text}"),
+    }
+}
+
 /// How many top-level sessions have this status.
 fn status_count(sessions: &[Session], status: &str) -> usize {
     sessions
@@ -236,16 +263,21 @@ fn status_count(sessions: &[Session], status: &str) -> usize {
 }
 
 /// "3 sessions · 1 busy · 2 idle", "5 sessions (2 helpers) · 1 busy ·
-/// 2 idle", or "No AI coding sessions running". Busy and idle count
-/// top-level sessions only, like the menu bar title.
+/// 2 idle", "3 sessions · 1 waiting · 1 busy · 1 idle" (waiting only
+/// when there are some), or "No AI coding sessions running". Waiting,
+/// busy and idle count top-level sessions only, like the menu bar title.
 pub fn session_count(sessions: &[Session]) -> String {
     let busy = busy_count(sessions);
     let idle = status_count(sessions, "idle");
     if sessions.is_empty() {
         return "No AI coding sessions running".to_string();
     }
+    let waiting = match waiting_count(sessions) {
+        0 => String::new(),
+        n => format!(" · {n} waiting"),
+    };
     format!(
-        "{} · {busy} busy · {idle} idle",
+        "{}{waiting} · {busy} busy · {idle} idle",
         crate::helpers::session_words(sessions)
     )
 }
@@ -363,11 +395,7 @@ fn mixed(sessions: &[Session]) -> bool {
 
 /// A session's short line, e.g. "●  Add login page — Ghostty".
 pub fn short_text(s: &Session, mixed: bool) -> String {
-    let dot = match s.status.as_str() {
-        "busy" => "●",
-        "idle" => "○",
-        _ => "◌",
-    };
+    let dot = status_dot(&s.status);
     let title = if s.name.is_empty() {
         s.agent_name.clone()
     } else if mixed {
@@ -382,6 +410,18 @@ pub fn short_text(s: &Session, mixed: bool) -> String {
         format!("{dot}  {title}")
     } else {
         format!("{dot}  {title} — {app}")
+    }
+}
+
+/// The mark in front of a session in the menu: ● busy, ○ idle, ◐ waiting
+/// for you (see WAITING), ◌ not known (or a status Flockbar doesn't know
+/// yet, which the command-line table still shows as it is).
+pub fn status_dot(status: &str) -> &'static str {
+    match status {
+        "busy" => "●",
+        "idle" => "○",
+        WAITING => "◐",
+        _ => "◌",
     }
 }
 
@@ -580,6 +620,37 @@ mod tests {
         // Plugged in: no warning, however low.
         m.battery = battery(6, "charging");
         assert_eq!(title(&[], &m, hide), "");
+    }
+
+    #[test]
+    fn waiting_sessions_have_their_own_mark_and_lead_the_title() {
+        let s = [
+            session(1, "waiting", "a"),
+            session(2, "busy", "a"),
+            session(3, "busy", "a"),
+        ];
+        let m = machine();
+        let hide = Options {
+            cpu_gpu_in_title: false,
+            ..SIMPLE
+        };
+        assert_eq!(title(&s, &m, hide), "1 waiting · 2 busy");
+        assert_eq!(
+            title(&s, &m, SIMPLE),
+            "1 waiting · 2 busy · CPU 23% · GPU 11%"
+        );
+        assert_eq!(title(&s[..1], &m, hide), "1 waiting");
+        assert_eq!(
+            session_count(&s),
+            "3 sessions · 1 waiting · 2 busy · 0 idle"
+        );
+        assert!(short_text(&s[0], false).starts_with("◐  "));
+        // A status Flockbar doesn't know yet gets the "not known" mark.
+        assert_eq!(status_dot("thinking"), "◌");
+        // A waiting helper isn't counted (it waits on its parent, not you).
+        let mut helper = session(4, "waiting", "a");
+        helper.parent_pid = Some(2);
+        assert_eq!(waiting_count(&[s[1].clone(), helper]), 0);
     }
 
     #[test]

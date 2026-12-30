@@ -39,7 +39,7 @@ Every time you run `flockbar` (or the menu bar app refreshes, every
           │
  2. keep only AI coding tools             claude, codex, gemini, aider, ...
           │
- 3. add Claude Code's own details         ~/.claude/sessions/<pid>.json  → name, busy/idle, version
+ 3. add Claude Code's own details         ~/.claude/sessions/<pid>.json  → name, busy/idle/waiting, version
           │
  4. work out the app it's in              claude → zsh → login → Ghostty
           │
@@ -245,8 +245,10 @@ session at:
 ```
 
 From it the program takes the session's **name**, whether it's **busy**
-(Claude is working) or **idle** (waiting for you), its **folder**, and its
-**version**.
+(Claude is working), **idle** (its turn is done, waiting for you) or, in
+newer Claude Code versions, **waiting** (blocked mid-turn until you answer,
+at a permission prompt, say), its **folder**, and its **version**. Only the
+`status` field is read for this, and any other value is shown as it is.
 
 Two safety checks:
 
@@ -470,13 +472,14 @@ columns (see [`src/table.rs`](../src/table.rs)):
    ("A long name…") and FOLDER from the start ("…/acme/website", so the end
    of the path stays visible). Lines never wrap. When the output goes to a
    file or another program (e.g. `| grep`), nothing is cut.
-3. **Colour.** Bold header, yellow for busy, green for idle, dim footer. These
+3. **Colour.** Bold header, yellow for busy, green for idle, bold magenta
+   for waiting (it needs you), dim footer. These
    are the terminal's own numbered colours, so they follow *your* theme, and
    the font is whatever your terminal uses. Colour is switched off when
    output isn't going to a terminal, with `--no-color`, or when `NO_COLOR` is
    set.
-4. **Footer.** Totals (sessions, busy, idle, with helpers counted
-   separately) and how many are in each app.
+4. **Footer.** Totals (sessions, busy, idle, and waiting when any session
+   is, with helpers counted separately) and how many are in each app.
 
 Names, folders and app names come from files and programs Flockbar doesn't
 control, so before any of it is shown (here, in the doctor report, the menu
@@ -638,7 +641,8 @@ same code for steps 1–7. What's different is how it runs:
   a minute.
 - **A simple menu, with details a click away.** The top of the menu is one
   summary line ("3 sessions · 1 busy · 2 idle · CPU 23%") and one short line
-  per session ("●  Add login page — Ghostty"). The full machine readings,
+  per session ("●  Add login page — Ghostty": ● busy, ○ idle, ◐ waiting
+  for your answer, ◌ unknown). The full machine readings,
   each session's folder, CPU, memory and PID, and local model servers are in
   a **Details** submenu. **Settings › Show details in the main menu** puts
   all of that back in the main menu instead. What the menu says is worked
@@ -652,8 +656,8 @@ same code for steps 1–7. What's different is how it runs:
 - **The icon.** It's drawn in code (a little terminal window with `>_`), so
   there's no image file to ship. It's a "template" icon, which macOS colours
   black or white to match the menu bar in light and dark mode. The text
-  next to it is how many Claude sessions are busy (left out when none are),
-  then CPU and GPU, which **Settings › Show CPU and GPU in the menu bar**
+  next to it is how many Claude sessions are waiting for your answer and
+  how many are busy (each left out when none are), then CPU and GPU, which **Settings › Show CPU and GPU in the menu bar**
   turns off. A low battery shows either way.
 - **No Dock icon.** The app tells macOS it's an "accessory" (and its
   Info.plist sets `LSUIElement`), so it lives only in the menu bar.
@@ -661,7 +665,9 @@ same code for steps 1–7. What's different is how it runs:
   Each refresh, every session's status is compared with the last one seen.
   A Claude Code session that was **busy** for at least 20 seconds and is
   now **idle** has just finished and is waiting for you, so a notification
-  is sent. On macOS it uses the system's notifications (UserNotifications):
+  is sent. One that goes **waiting** (blocked on a prompt) is announced
+  straight away, with no minimum, and only once until it goes busy or idle
+  again. On macOS it uses the system's notifications (UserNotifications):
   the notification's id carries the session, so clicking it jumps there. On
   Windows it's a standard toast (see "On Windows" below); on Linux,
   `notify-send`. The on/off switch (like the other tick
@@ -672,7 +678,8 @@ same code for steps 1–7. What's different is how it runs:
   off unless you tick **Settings › Keep a timeline of agent activity**. Each
   refresh already brings the list of sessions, so the app compares it with
   the last one (a `Recorder`, a sibling of the waiting watcher) and writes a
-  line only when a session started, went busy, went idle or ended. No extra
+  line only when a session started, went busy, went idle, went waiting or
+  ended. No extra
   looking happens. A line holds the time, the session key, the tool, the
   session's name and the project folder's name, nothing more. Lines are
   only ever added to the end of that day's file (`2026-12-30.jsonl`), each
@@ -682,7 +689,8 @@ same code for steps 1–7. What's different is how it runs:
   a file written by a newer version still reads in an older one;
   `flockbar doctor` says how many lines were skipped, if any. To show the **Today** submenu, `summarise` folds
   the day's lines into totals per session: busy time, waiting time (idle
-  after a busy turn, until the next turn or the end), turns, and first and
+  after a busy turn, until the next turn or the end, plus time blocked on
+  a prompt; going busy again after a prompt is the same turn), turns, and first and
   last seen. Sessions still open count up to now; a run that crashed is
   closed at its last line; a clock that jumps back adds nothing. Today's
   lines are kept in memory too, so the menu never re-reads the file. Files
@@ -708,7 +716,8 @@ are the part that works differently:
 
 - **Shown through PowerShell.** The toast is built and shown by a hidden
   Windows PowerShell, with the text passed in environment variables (never
-  pasted into the script).
+  pasted into the script). It runs on a thread of its own and is stopped
+  if it hasn't finished within 10 seconds, so a stuck one can't pile up.
 - **Clickable when installed.** A normal Windows program can't be called
   back when its notification is clicked (only packaged Store-style apps and
   COM servers can). Instead, `install.ps1` registers two things for your
@@ -755,7 +764,8 @@ are the part that works differently:
   quoted as the Desktop Entry spec asks
   ([`src/desktop_entry.rs`](../src/desktop_entry.rs)). Unticking deletes it.
 - **Notifications** go through the desktop's `notify-send` command, run by
-  full path with the text as separate arguments (no shell). If it isn't
+  full path with the text as separate arguments (no shell), stopped if it
+  takes more than 5 seconds (a stuck notification service). If it isn't
   installed, the menu says notifications aren't available.
 - **Settings and lock file** are in `~/.config/flockbar/` (or
   `$XDG_CONFIG_HOME/flockbar/`).
@@ -852,7 +862,8 @@ a vulnerability.
 
 ## Known limits
 
-- **Busy/idle is Claude Code only.** Other tools don't publish their state, so
+- **Busy/idle/waiting is Claude Code only**, and **waiting** only from
+  versions that report it (older ones go straight from busy to idle). Other tools don't publish their state, so
   they show `?`.
 - **Ghostty exact-tab jumping depends on titles** (see step 7).
 - **Jumping on Linux** brings the terminal's window forward, not a

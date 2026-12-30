@@ -163,7 +163,8 @@ desktop you have and whether `wmctrl` is installed.
 ### The menu bar app
 
 The readout next to the `>_` icon shows how many Claude Code sessions are
-busy, plus CPU and GPU use. A low battery shows up too when you're unplugged.
+busy, plus CPU and GPU use. Sessions stuck waiting for you to answer (a
+permission prompt, say) come first: `1 waiting · 2 busy · CPU 23%`. A low battery shows up too when you're unplugged.
 A high GPU figure with low CPU usually means a local model is answering.
 
 Click the icon and you get a short menu:
@@ -182,7 +183,8 @@ Refresh now
 Quit menu bar app (sessions keep running)
 ```
 
-Each line is one session (● busy, ○ idle, ◌ unknown) and the app it's in.
+Each line is one session (● busy, ○ idle, ◐ waiting for your answer,
+◌ unknown) and the app it's in.
 Click one to jump to it. The first time, macOS asks if Flockbar may control
 iTerm, Terminal or Ghostty. Click OK, or it can only bring the app forward.
 If a jump doesn't work, Flockbar says why: in a notification if those are
@@ -208,7 +210,9 @@ servers.
 
 When a Claude Code session finishes a turn that took 20 seconds or more, you
 get a "waiting for you" notification. Click it to jump to that session.
-Short turns don't notify, and a mid-turn permission prompt may not either.
+Short turns don't notify. Newer Claude Code versions also say when a
+session is blocked mid-turn waiting for you (a permission prompt, say);
+that notifies straight away, once, however long the turn has run.
 Turn it off with **Notify when an agent is waiting** under **Settings**.
 
 On Windows the icon sits in the system tray by the clock, with the same menu
@@ -234,7 +238,7 @@ Add login page: busy 1h 20m, waited 25m, 6 turns
 ```
 
 "Busy" is time the agent spent working. "Waited" is time it sat idle after
-a turn, waiting for you. `flockbar today` prints the same as a table
+a turn, or blocked mid-turn on a prompt, waiting for you. `flockbar today` prints the same as a table
 (`flockbar today --json` for scripts). It only reads; only the menu bar /
 tray app records, while it's running. Times are approximate: the app looks
 every few seconds, and only Claude Code reports busy and idle. A session
@@ -243,7 +247,7 @@ starts again at midnight and after the app restarts.
 
 What's kept: each session's key (Claude Code's session id, or the process
 ID), its name, its tool, its project folder's name and the times it started,
-went busy, went idle and ended. Never what you or the agent wrote. Claude
+went busy, went idle, waited for you and ended. Never what you or the agent wrote. Claude
 Code may make up a session's name from the conversation, so a stored name
 can hint at what that session was about; the timeline stores the same names
 the menu shows, and **Clear timeline** removes them. It stays on this
@@ -284,8 +288,8 @@ listed too while Docker is running. You can't jump to those ones.
 ## What it finds
 
 AI tools: Claude Code, Codex CLI, Gemini CLI, Copilot CLI, Cursor Agent,
-opencode, Aider, Mistral Vibe, Qwen Code, Amp and Crush. Busy or idle is only
-shown for Claude Code, because the others don't report it. A tool started by
+opencode, Aider, Mistral Vibe, Qwen Code, Amp and Crush. Busy, idle or
+waiting is only shown for Claude Code, because the others don't report it. A tool started by
 another session (say `claude -p` or `codex exec` run from a Claude Code
 session's shell) is listed as a helper, indented under that session.
 
@@ -303,7 +307,7 @@ What the columns mean:
 | AGENT | Which tool. Only shown when more than one kind is running |
 | APP | Where it's running: Ghostty, iTerm, VS Code, tmux, ssh, Windows Terminal… |
 | TTY | The terminal tab. `-` means none (always `-` on Windows) |
-| STATUS | `busy` = working, `idle` = waiting for you, `?` = unknown. Any other state Claude Code reports (newer versions can write `waiting`) is shown as it is |
+| STATUS | `busy` = working, `idle` = its turn is done, waiting for you, `waiting` = blocked mid-turn until you answer (a permission prompt, say; newer Claude Code versions), `?` = unknown. Any other state Claude Code reports is shown as it is |
 | CPU, MEM | Use by the session and everything it started, like builds and tests, except helpers listed under it. 100% CPU is one full core |
 | UPTIME, VERSION, FOLDER, NAME | How long it's been open, its Claude Code version, its folder and its title |
 

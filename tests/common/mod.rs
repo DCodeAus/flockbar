@@ -659,6 +659,11 @@ pub fn footer_counts(t: &Table) -> (usize, usize, usize) {
         helpers, drawn_as_helpers,
         "the footer's helper count doesn't match the rows drawn as helpers: {footer}"
     );
+    // "1 waiting" (sessions blocked on you) comes before busy, only when
+    // there are some; a real session may be waiting, so it's skipped here.
+    if parts.get(1).is_some_and(|p| p.ends_with(" waiting")) {
+        parts.remove(1);
+    }
     let num = |i: usize, words: &[&str]| -> usize {
         let p = parts
             .get(i)

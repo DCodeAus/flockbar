@@ -67,8 +67,10 @@ pub struct Session {
     pub agent_name: String,
     pub app: String,
     pub tty: Option<String>,
-    /// "busy" / "idle" for Claude Code. Other tools don't publish this, so
-    /// it's "?" for them rather than a guess.
+    /// "busy" / "idle" for Claude Code, or "waiting" (newer versions: blocked
+    /// until you answer, at a permission prompt, say), passed on as Claude
+    /// Code wrote it, so a status added later still shows. Other tools
+    /// don't publish this, so it's "?" for them rather than a guess.
     pub status: String,
     pub name: String,
     pub cwd: String,
