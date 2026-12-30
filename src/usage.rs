@@ -374,7 +374,9 @@ fn read_sysfs_battery(folder: &std::path::Path) -> Option<Battery> {
             && read(p, "scope").as_deref() != Some("Device")
     })?;
     Some(Battery {
-        percent: read(&dir, "capacity")?.parse().ok()?,
+        // A percentage can't be over 100, though a worn or badly
+        // calibrated battery can report more (as macOS's pmset can).
+        percent: read(&dir, "capacity")?.parse::<u8>().ok()?.min(100),
         state: read(&dir, "status").unwrap_or_default().to_lowercase(),
         remaining: None,
     })
@@ -391,10 +393,7 @@ fn battery() -> Option<Battery> {
 
 #[cfg(target_os = "macos")]
 fn thermal() -> Option<String> {
-    Some(parse_pmset_therm(&crate::procs::run(
-        "pmset",
-        &["-g", "therm"],
-    )))
+    parse_pmset_therm(&crate::procs::run("pmset", &["-g", "therm"]))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -403,19 +402,30 @@ fn thermal() -> Option<String> {
 }
 
 /// `pmset -g therm` says "No thermal warning level has been recorded" when
-/// all is well; otherwise it prints the warning level macOS has set.
+/// all is well; otherwise it prints the warning level macOS has set, e.g.
+/// "Thermal Warning Level = 2". Anything else (pmset failed, printed
+/// nothing, or printed something we don't recognise) is None: the heat is
+/// unknown and left out, rather than shown as "normal" when it might not be.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn parse_pmset_therm(out: &str) -> String {
-    let warning = out.lines().map(str::trim).find(|l| {
-        l.to_ascii_lowercase().contains("thermal warning level") && !l.starts_with("Note: No")
-    });
-    match warning {
-        Some(l) => format!(
-            "warning ({})",
-            l.rsplit(['=', ':']).next().unwrap_or(l).trim()
-        ),
-        None => "normal".into(),
+pub(crate) fn parse_pmset_therm(out: &str) -> Option<String> {
+    let mut all_clear = false;
+    for l in out.lines().map(str::trim) {
+        let lower = l.to_ascii_lowercase();
+        if !lower.contains("thermal warning level") {
+            continue;
+        }
+        if lower.starts_with("note: no") {
+            all_clear = true;
+            continue;
+        }
+        // The level is what follows the last '=' or ':'. Only a plain
+        // number counts, so odd output can't put stray text in the menu.
+        let level = l.rsplit(['=', ':']).next().unwrap_or("").trim();
+        if !level.is_empty() && level.len() <= 4 && level.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(format!("warning ({level})"));
+        }
     }
+    all_clear.then(|| "normal".into())
 }
 
 #[cfg(target_os = "macos")]
@@ -525,8 +535,12 @@ mod tests {
             ],
         );
         let laptop = read_sysfs_battery(&folder);
+        // Some batteries report a little over 100 when full.
+        std::fs::write(folder.join("BAT0").join("capacity"), "104\n").unwrap();
+        let over_full = read_sysfs_battery(&folder).map(|b| b.percent);
         std::fs::remove_dir_all(&folder).unwrap();
 
+        assert_eq!(over_full, Some(100));
         assert_eq!(only_a_mouse, None);
         assert_eq!(
             laptop,
@@ -541,9 +555,26 @@ mod tests {
     #[test]
     fn thermal_lines() {
         let ok = "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\n";
-        assert_eq!(parse_pmset_therm(ok), "normal");
+        assert_eq!(parse_pmset_therm(ok).as_deref(), Some("normal"));
         let hot = "Thermal Warning Level = 2\n";
-        assert_eq!(parse_pmset_therm(hot), "warning (2)");
+        assert_eq!(parse_pmset_therm(hot).as_deref(), Some("warning (2)"));
+        // pmset failed (procs::run gives "" then) or printed something
+        // else: unknown, not "normal".
+        for unknown in [
+            "",
+            "\n",
+            "pmset: command not found",
+            "garbage\x1b[31m",
+            "Thermal Warning Level = hot\x07",
+        ] {
+            assert_eq!(parse_pmset_therm(unknown), None, "{unknown:?}");
+        }
+        // ... and an unknown heat is left out of the summary.
+        let m = Machine {
+            thermal: parse_pmset_therm(""),
+            ..Machine::default()
+        };
+        assert!(!summary(&m).contains("Thermal"), "{}", summary(&m));
     }
 
     #[test]
@@ -725,11 +756,13 @@ mod props {
             prop_assert_eq!(b.remaining, want);
         }
 
-        /// Always either "normal" or "warning (...)".
+        /// Unknown, "normal" or "warning (<number>)", never anything else.
         #[test]
         fn pmset_therm_is_normal_or_a_warning(out in any::<String>()) {
-            let t = parse_pmset_therm(&out);
-            prop_assert!(t == "normal" || (t.starts_with("warning (") && t.ends_with(')')), "{}", t);
+            if let Some(t) = parse_pmset_therm(&out) {
+                let level = t.strip_prefix("warning (").and_then(|r| r.strip_suffix(')'));
+                prop_assert!(t == "normal" || level.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())), "{}", t);
+            }
         }
 
         #[test]
@@ -799,7 +832,8 @@ mod props {
             let _ = std::fs::remove_dir_all(&folder);
             if let Some(b) = got {
                 prop_assert_eq!(kind.trim(), "Battery");
-                prop_assert_eq!(Ok(b.percent), capacity.trim().parse::<u8>());
+                prop_assert_eq!(Ok(b.percent), capacity.trim().parse::<u8>().map(|p| p.min(100)));
+                prop_assert!(b.percent <= 100);
             }
         }
     }

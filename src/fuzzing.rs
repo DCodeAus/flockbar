@@ -156,11 +156,18 @@ pub fn system_tools(data: &[u8]) {
         assert!(b.percent <= 100, "{}", b.percent);
         let _ = usage::battery_text(&b);
     }
-    let therm = usage::parse_pmset_therm(&t);
-    assert!(
-        therm == "normal" || therm.starts_with("warning ("),
-        "{therm:?}"
-    );
+    // None (heat unknown) is fine for garbage; a value must be one of the
+    // two shapes, with only digits for the level.
+    if let Some(therm) = usage::parse_pmset_therm(&t) {
+        let level = therm
+            .strip_prefix("warning (")
+            .and_then(|r| r.strip_suffix(')'));
+        assert!(
+            therm == "normal"
+                || level.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+            "{therm:?}"
+        );
+    }
 }
 
 /// The same checks on random input in an ordinary `cargo test`: random
