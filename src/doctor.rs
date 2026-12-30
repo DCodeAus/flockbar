@@ -1172,6 +1172,7 @@ fn app(procs: &[Proc], os: &str, r: &Redactor) -> Section {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::procs::fake;
 
     #[test]
     fn linux_jumping_lines() {
@@ -1196,7 +1197,6 @@ mod tests {
         assert!(!ok.contains("apt install"));
         assert!(text(Display::Wayland, false, false).contains("Wayland doesn't let"));
     }
-    use crate::procs::fake;
 
     fn report(redact: bool) -> Report {
         Report {

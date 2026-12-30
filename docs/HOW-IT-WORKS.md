@@ -490,12 +490,16 @@ session it uses that one, otherwise it switches the most recently used one
 over. Then it follows that terminal's chain of parent programs (as in step 4)
 to find the app to bring forward. The tmux target (like `work:1.0`) is only
 passed on if it's a plain name, a window number and a pane number; anything
-else (a name with spaces, say) skips the tmux step. Only tmux's default
+else (a name with spaces, say) skips the tmux step. Flockbar puts `=` in
+front of the name it passes (`=work:1.0`), so tmux matches it exactly and
+`work` never picks `workshop`. If tmux can't select the pane, the tmux step
+counts as not done. Only tmux's default
 server is looked at, so sessions on a server started with `-L` or `-S` don't
 show a pane.
 
 **Linux.** On an X11 desktop, Flockbar lists the windows with `wmctrl -lp`
-(window id, desktop, owner's PID, machine, title), picks one owned by the
+(window id, desktop, owner's PID, machine, title), skips windows shown on
+every desktop (panels and the desktop's own shell), picks one owned by the
 terminal app found in step 4 (or its parent: Ptyxis's windows belong to
 `ptyxis`, not `ptyxis-agent`) and activates it with `wmctrl -ia`. Without
 `wmctrl` it tries `xdotool search --pid` and `xdotool windowactivate`. With

@@ -23,12 +23,13 @@
 //! whether to allow it ("... wants to control ..."). That's expected.
 //!
 //! Only checked values are ever handed to other programs: process ids
-//! (numbers), window ids we read and re-write ourselves, and tmux targets
-//! that pass `TmuxTarget::parse`. Session names and folders never are,
+//! (numbers), window ids we read and re-write ourselves, tmux targets
+//! that pass `TmuxTarget::parse`, and a tmux client's terminal path
+//! (`/dev/...`, checked by `parse_tmux_clients`) for `switch-client -c`. Session names and folders never are,
 //! except to AppleScript as a separate argument (see platform_focus).
 
 use crate::host;
-use crate::procs::{run, Proc};
+use crate::procs::{run, run_ok, Proc};
 use crate::Session;
 use std::collections::HashMap;
 
@@ -86,9 +87,15 @@ pub fn focus(s: &Session) -> Result<Focused, String> {
     // session is already on the right one when it comes forward. A target
     // that doesn't pass the check is skipped (never passed on), and the
     // rest of the jump still happens.
-    if let Some(t) = s.host.tmux_target.as_deref().and_then(TmuxTarget::parse) {
-        tmux_select(&t, &mut s);
-    } else {
+    // If tmux couldn't select the pane (say the session has just closed),
+    // the tmux step counts as not done.
+    let selected = s
+        .host
+        .tmux_target
+        .as_deref()
+        .and_then(TmuxTarget::parse)
+        .is_some_and(|t| tmux_select(&t, &mut s));
+    if !selected {
         s.host.tmux_target = None;
     }
     match platform_focus(&s) {
@@ -106,21 +113,29 @@ pub fn focus(s: &Session) -> Result<Focused, String> {
 /// running a tmux *client*: if we find one, the session's app details are
 /// filled in from that client, so the right app (and, in iTerm and
 /// Terminal, the right tab) comes forward afterwards.
-fn tmux_select(t: &TmuxTarget, s: &mut Session) {
-    run("tmux", &["select-window", "-t", &t.window]);
-    run("tmux", &["select-pane", "-t", &t.pane]);
+///
+/// Returns whether the window and pane were selected.
+fn tmux_select(t: &TmuxTarget, s: &mut Session) -> bool {
+    if !run_ok("tmux", &["select-window", "-t", &t.window])
+        || !run_ok("tmux", &["select-pane", "-t", &t.pane])
+    {
+        return false;
+    }
     let clients = parse_tmux_clients(&run("tmux", &["list-clients", "-F", CLIENT_FORMAT]));
-    let Some((client, switch)) = choose_client(&clients, &t.session) else {
-        return;
+    let Some((client, switch)) = choose_client(&clients, &t.name) else {
+        return true;
     };
-    if switch {
-        // No terminal is showing this tmux session: switch the one used
-        // most recently to it. `-c` names that client, because when the
-        // menu bar app runs this there's no "current" client to default to.
-        run(
+    // No terminal is showing this tmux session: switch the one used most
+    // recently to it. `-c` names that client, because when the menu bar
+    // app runs this there's no "current" client to default to. If that
+    // fails, no terminal shows the pane, so don't take the app from it.
+    if switch
+        && !run_ok(
             "tmux",
             &["switch-client", "-c", &client.tty, "-t", &t.session],
-        );
+        )
+    {
+        return true;
     }
     if s.host.app_pid.is_none() {
         let procs = crate::procs::read_process_table();
@@ -132,6 +147,7 @@ fn tmux_select(t: &TmuxTarget, s: &mut Session) {
             s.tty = client.tty.strip_prefix("/dev/").map(str::to_string);
         }
     }
+    true
 }
 
 /// The app hosting tmux client `pid`, if we can name it.
@@ -146,14 +162,19 @@ fn host_of_client(pid: u32, procs: &[Proc]) -> Option<host::Host> {
 /// name goes last because it's the only part that may contain spaces.
 const CLIENT_FORMAT: &str = "#{client_activity} #{client_pid} #{client_tty} #{client_session}";
 
-/// A tmux pane address split into the forms tmux's commands want.
+/// A tmux pane address split into the forms tmux's commands want. The
+/// forms passed to tmux start with "=", which makes tmux match the session
+/// name exactly ("work" never picks "workshop"). It's added after the
+/// check, by us.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TmuxTarget {
-    /// "work"
+    /// "work", for comparing with what tmux reports (never passed on).
+    pub name: String,
+    /// "=work"
     pub session: String,
-    /// "work:1"
+    /// "=work:1"
     pub window: String,
-    /// "work:1.0"
+    /// "=work:1.0"
     pub pane: String,
 }
 
@@ -183,9 +204,10 @@ impl TmuxTarget {
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
         let digits = |x: &str| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit());
         (name_ok && digits(window) && digits(pane)).then(|| TmuxTarget {
-            session: session.to_string(),
-            window: format!("{session}:{window}"),
-            pane: target.to_string(),
+            name: session.to_string(),
+            session: format!("={session}"),
+            window: format!("={session}:{window}"),
+            pane: format!("={target}"),
         })
     }
 }
@@ -337,7 +359,10 @@ pub struct Window {
 /// Read `wmctrl -lp`, one window per line:
 /// `0x03a00007  0 12345  hostname  Window title`
 /// (id in hex, desktop number, owner's pid, machine, then the title, which
-/// may contain spaces and is ignored). Lines that don't fit are skipped.
+/// may contain spaces and is ignored). Lines that don't fit are skipped,
+/// and so are windows on every desktop at once (desktop -1): those are
+/// panels and the desktop's own shell (plasmashell, say), and walking up
+/// to a terminal's parents must never bring one of them forward.
 pub fn parse_wmctrl(out: &str) -> Vec<Window> {
     out.lines()
         .filter_map(|line| {
@@ -347,7 +372,10 @@ pub fn parse_wmctrl(out: &str) -> Vec<Window> {
                 return None;
             }
             let id = u32::from_str_radix(hex, 16).ok()?;
-            let _desktop: i64 = f.next()?.parse().ok()?;
+            let desktop: i64 = f.next()?.parse().ok()?;
+            if desktop == -1 {
+                return None;
+            }
             let pid = f.next()?.parse().ok()?;
             f.next()?; // the machine's name
             Some(Window { id, pid })
@@ -871,9 +899,10 @@ mod tests {
         assert_eq!(
             TmuxTarget::parse("work:1.0"),
             Some(TmuxTarget {
-                session: "work".into(),
-                window: "work:1".into(),
-                pane: "work:1.0".into(),
+                name: "work".into(),
+                session: "=work".into(),
+                window: "=work:1".into(),
+                pane: "=work:1.0".into(),
             })
         );
         assert!(TmuxTarget::parse("my_proj-2:12.3").is_some());
@@ -944,10 +973,6 @@ mod tests {
                     pid: 4100
                 },
                 Window {
-                    id: 0x01e0_0003,
-                    pid: 900
-                },
-                Window {
                     id: 0x0400_0001,
                     pid: 0
                 },
@@ -955,7 +980,9 @@ mod tests {
         );
         assert_eq!(choose_window(&w, &[4100]), Some(0x03a0_0007));
         // The app itself has no window; its parent does.
-        assert_eq!(choose_window(&w, &[55, 900]), Some(0x01e0_0003));
+        assert_eq!(choose_window(&w, &[55, 4100]), Some(0x03a0_0007));
+        // A panel on every desktop is never chosen.
+        assert_eq!(choose_window(&w, &[900]), None);
         // Windows that don't name their owner never match.
         assert_eq!(choose_window(&w, &[0]), None);
         assert_eq!(choose_window(&w, &[1234]), None);
@@ -1009,7 +1036,7 @@ mod props {
 
         #[test]
         fn wmctrl_lines_read_back(
-            rows in prop::collection::vec((any::<u32>(), -1i64..10, any::<u32>(), "[a-z]{1,8}", "[ -~]{0,20}"), 0..10)
+            rows in prop::collection::vec((any::<u32>(), 0i64..10, any::<u32>(), "[a-z]{1,8}", "[ -~]{0,20}"), 0..10)
         ) {
             let out: String = rows
                 .iter()
@@ -1044,7 +1071,8 @@ mod props {
                 prop_assert!(!p.session.starts_with('-'));
                 prop_assert!(t.len() <= MAX_TARGET);
                 prop_assert!(t.chars().all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c)));
-                prop_assert_eq!(p.pane, t);
+                prop_assert_eq!(p.pane, format!("={t}"));
+                prop_assert!(!p.name.starts_with('-'));
             }
         }
 
@@ -1054,8 +1082,9 @@ mod props {
         ) {
             let t = format!("{name}:{w}.{p}");
             let parsed = TmuxTarget::parse(&t).unwrap();
-            prop_assert_eq!(parsed.window, format!("{name}:{w}"));
-            prop_assert_eq!(parsed.session, name);
+            prop_assert_eq!(parsed.window, format!("={name}:{w}"));
+            prop_assert_eq!(parsed.session, format!("={name}"));
+            prop_assert_eq!(parsed.name, name);
         }
     }
 }

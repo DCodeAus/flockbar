@@ -114,6 +114,26 @@ fn live_note(note: &Option<(String, std::time::Instant)>, now: std::time::Instan
         .map(|(text, _)| text.as_str())
 }
 
+/// Don't repeat a "couldn't jump" notification identical to the last one
+/// within this long (someone clicking the same session again and again).
+const SAME_NOTE_GAP: Duration = Duration::from_secs(10);
+
+/// Should notification (`title`, `why`) be sent at `now`, given the last
+/// one sent? Not if it's the same text within SAME_NOTE_GAP.
+fn should_notify(
+    last: &Option<(String, String, std::time::Instant)>,
+    title: &str,
+    why: &str,
+    now: std::time::Instant,
+) -> bool {
+    match last {
+        Some((t, w, at)) => {
+            t != title || w != why || now.saturating_duration_since(*at) >= SAME_NOTE_GAP
+        }
+        None => true,
+    }
+}
+
 /// Jump to session `s` (on its own thread: it can take a moment), and
 /// report through `proxy` if it didn't work, so the person is told why.
 fn jump(s: Session, proxy: EventLoopProxy<AppEvent>) {
@@ -192,6 +212,8 @@ fn main() {
     let mut shown: Option<Shown> = None;
     // A "couldn't jump" message waiting to be seen, and when it came.
     let mut note: Option<(String, std::time::Instant)> = None;
+    // The last "couldn't jump" notification sent, so it isn't repeated.
+    let mut last_sent: Option<(String, String, std::time::Instant)> = None;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -359,10 +381,15 @@ fn main() {
             // on, otherwise as a note at the top of the menu for a while.
             // Both texts were cleaned by focus::problem_note.
             Event::UserEvent(AppEvent::FocusProblem(title, why)) => {
+                let now = std::time::Instant::now();
                 if let Some(n) = &notifier {
-                    n.send_note(&title, &why);
+                    if should_notify(&last_sent, &title, &why, now) {
+                        n.send_note(&title, &why);
+                        last_sent = Some((title, why, now));
+                    }
                 } else {
-                    note = Some((format!("{title}: {why}"), std::time::Instant::now()));
+                    // Short, to fit a menu; the notification has it all.
+                    note = Some((view::short_note(&title, &why), now));
                     if let (Some(t), Some(m)) = (&tray, &machine) {
                         view::update(
                             t,
@@ -461,6 +488,37 @@ fn single_instance() -> Option<Option<std::fs::File>> {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn same_jump_note_isnt_repeated_at_once() {
+        let at = Instant::now();
+        let last = Some(("t".to_string(), "why".to_string(), at));
+        assert!(should_notify(&None, "t", "why", at));
+        assert!(!should_notify(
+            &last,
+            "t",
+            "why",
+            at + Duration::from_secs(9)
+        ));
+        assert!(should_notify(&last, "t", "why", at + SAME_NOTE_GAP));
+        assert!(should_notify(&last, "t", "other", at));
+        assert!(should_notify(&last, "t2", "why", at));
+    }
+
+    #[test]
+    fn menu_notes_are_short() {
+        assert_eq!(
+            view::short_note(
+                "Couldn't jump to x",
+                "Wayland doesn't allow it. Use tmux instead."
+            ),
+            "Couldn't jump to x: Wayland doesn't allow it."
+        );
+        let long = view::short_note("Couldn't jump to x", &"a".repeat(200));
+        assert_eq!(long.chars().count(), view::NOTE_MAX);
+        assert!(long.ends_with('…'));
+        assert_eq!(view::short_note("T", "No full stop"), "T: No full stop");
+    }
 
     #[test]
     fn jump_notes_stay_for_a_while() {
