@@ -892,7 +892,8 @@ fn x11_focus(s: &Session, in_tmux: bool) -> Result<Focused, String> {
     }
     if let Some(tool) = &xdotool {
         for p in &pids {
-            // A tool that's stuck once will be stuck again: stop trying.
+            // Any tool timing out (wmctrl included) most likely means the X
+            // server itself is stuck, so don't keep waiting on xdotool too.
             if slow.is_some() {
                 break;
             }
@@ -1116,7 +1117,7 @@ mod tests {
         ));
         let started = std::time::Instant::now();
         let mut stuck = sh();
-        stuck.args(["-c", "sleep 30"]);
+        stuck.args(["-c", "exec sleep 30"]);
         assert_eq!(
             run_limited(stuck, Duration::from_millis(200)),
             Ran::TimedOut
