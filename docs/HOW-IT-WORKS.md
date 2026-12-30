@@ -796,7 +796,11 @@ use (`ioreg`), battery and thermal state (`pmset`) and memory pressure
 local model servers that are already running, asked over 127.0.0.1; if
 Docker is installed and running, its list of containers and the programs in
 them (`docker ps`, `docker top`, `docker inspect`);
-Ghostty/iTerm/Terminal tab titles and ttys (only when you ask it to jump);
+which process is listening on a local model server's port, before asking
+it anything (`lsof` on macOS, `/proc/net/tcp` on Linux, `netstat` on
+Windows); Ghostty/iTerm/Terminal tab titles and ttys, tmux's attached
+terminals (`tmux list-clients`) and, on Linux, the desktop's window list
+(`wmctrl -lp` or `xdotool`), all only when you ask it to jump;
 with `flockbar doctor`, the menu bar app's settings switches, how many days
 the optional timeline holds and how many of its lines couldn't be read
 (only the counts, not what's in them) and, on Windows, its
@@ -806,8 +810,9 @@ timeline's own files.
 **Never:** reads the `.key` files or any conversation content; sends
 anything off your computer (the only connections are to 127.0.0.1); starts
 a model server; changes, stops or types into a session; needs admin rights.
-The only things it changes are bringing a window forward when you ask,
-turning "Open at login" on or off when you tick it, writing the optional
+The only things it changes are bringing a window forward when you ask
+(inside tmux, that also selects the pane and may switch a terminal showing
+tmux over to that session), turning "Open at login" on or off when you tick it, writing the optional
 timeline when you've ticked that (on this computer only), and removing
 itself when you run `uninstall`. System tools are run by full path from the system
 folders, so a look-alike program elsewhere on your PATH can't stand in for

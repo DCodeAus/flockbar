@@ -625,12 +625,16 @@ a tray icon.
 Off unless `Settings::timeline` is ticked (ADR 0004). The event loop owns
 a `timeline::Timeline` (started by `start_timeline`), which wraps a
 `Recorder`: on each `Update`, `Recorder::observe` compares the sessions
-with the last ones and returns `Event`s only for changes (`Kind`: started,
-busy, idle, ended, plus app start and stop). Each event is one JSON line
+with the last ones and returns `Event`s only for changes (`Kind`:
+`Started`, `Busy`, `Idle`, `Ended`, plus `AppStart` when recording begins
+and `Full` when the day's file reaches its cap). Stopping (the app quits or
+the setting is unticked) records `Ended` for every open session
+(`Recorder::stop`). Each event is one JSON line
 appended to that local day's file (`YYYY-MM-DD.jsonl`, `Day::file_name`)
-in a single write, so a crash leaves at most one broken last line. Text
-fields are cut to `MAX_FIELD` characters, lines to `MAX_LINE` bytes, and a
-day's file stops growing at `DAY_CAP` (2 MiB). Helpers aren't recorded.
+in a single write (`append`), so a crash leaves at most one broken last
+line. Text fields are cut to `MAX_FIELD` characters, which keeps every line
+under `MAX_LINE` bytes, so the size check in `append` can stop a day's file
+at `DAY_CAP` (2 MiB) without ever passing it. Helpers aren't recorded.
 
 Reading is `parse_counting`, which skips broken lines and kinds it
 doesn't know (a newer version's) and counts them (`Skipped`, shown by
@@ -641,8 +645,8 @@ their last event if not; a clock that jumps back adds nothing. The day is
 the computer's local day, through `jiff` (`local_day`). `tidy_timeline`
 in the menu's `main.rs` calls `prune` once a day to delete files older
 than `KEEP_DAYS` (14); `clear` deletes only files whose names parse as a
-day, then the folder if empty. The folder is created 0700 and files
-0600 on Unix (`dir_for`, `dir`). `flockbar today` in `src/main.rs` only
+day, then the folder if empty. On Unix the folder is created 0700
+(`ensure_dir`) and each file 0600 (`append`). `flockbar today` in `src/main.rs` only
 reads.
 
 ### The waiting-notification state machine
@@ -682,7 +686,7 @@ The policy is stated in [SECURITY.md](../SECURITY.md) and ADRs
 |---|---|---|---|
 | Process list (`sysctl` buffers, `/proc` files, `ps` / `sysinfo` output), process names, args | any local process | `procs.rs`, `procs/macos.rs`, `procs/linux.rs` | never panics (property tests); args never printed |
 | Status files | Claude Code, or anything that can write to `~/.claude/sessions` | `sessions.rs` | 1 MiB cap before read, canonical numeric stem (`pid_from_stem`), all-optional fields each read leniently, start-time check |
-| Timeline files | Flockbar itself, or anything that can write to its folder | `timeline.rs` | 0700 folder, 0600 files, `MAX_LINE` per line, unknown kinds and broken lines skipped and counted |
+| Timeline files | Flockbar itself, or anything that can write to its folder | `timeline.rs` | 0700 folder, 0600 files, at most `DAY_CAP + MAX_LINE` bytes read per day, unknown kinds and broken lines skipped and counted |
 | `settings.json` | the user (or anything running as them) | menu `settings.rs`, `doctor.rs` | each key read on its own; only booleans used |
 | `.git` files | project contents | `project.rs` | read only if `.git` is a file; no git invoked |
 | HTTP replies | the process listening on the port | `models.rs` | asked only if the listener is the server (`Ports::check`); loopback only, timeouts, 8 MiB cap, 200 only |
@@ -733,11 +737,14 @@ stdout on a helper thread, kills the child at the deadline and stops
 waiting for output `DRAIN_LIMIT` after it exits (in case something it
 left running holds the pipe). The `ps` fallback uses `PS_LIMIT`.
 
-Spawn sites that don't go through `run` still use full paths, argv and a
-time limit: `focus.rs` (`osascript`, `open`, tmux, wmctrl, xdotool,
-PowerShell, through `run_limited`), `containers.rs` (`docker`, through
-`run_checked` with the shared budget), `notify.rs` (`notify-send`,
-PowerShell) and `uninstall.rs`.
+Spawn sites that don't go through `run` still use full paths and argv.
+`focus.rs` (`osascript`, `open`, tmux, wmctrl, xdotool, PowerShell,
+through `run_limited`) and `containers.rs` (`docker`, through
+`run_checked` with the shared budget) also have a time limit. `notify.rs`
+(`notify-send`, PowerShell) starts the program and doesn't wait for it on
+the event loop (`notify-send` is waited on by a helper thread), and the
+Windows `uninstall.rs` helper is deliberately detached: it waits for the
+CLI to exit and then removes it.
 
 ### Network
 
