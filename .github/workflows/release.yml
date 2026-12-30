@@ -2,7 +2,9 @@
 # them as a GitHub Release, automatically, once a week.
 #
 # WHEN IT RUNS
-#   Every Monday morning (Canberra time). It releases only if something
+#   Every Monday morning (Canberra time), with two retries that afternoon
+#   in case the checks were still running or GitHub had no machine free.
+#   It releases only if something
 #   people download has changed since the last release (documentation-only
 #   changes are skipped) and the "ci" checks passed on the newest commit on
 #   main. A quiet week means no release. Merged changes collect in the
@@ -38,6 +40,10 @@ name: release
 on:
   schedule:
     - cron: "0 22 * * 0" # Sunday 22:00 UTC = Monday 9am AEDT (8am AEST)
+    # Retries on Monday afternoon (1pm and 5pm AEDT). They release only if
+    # the 9am run didn't, so there's still at most one release a week.
+    - cron: "0 2 * * 1"
+    - cron: "0 6 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -80,10 +86,11 @@ jobs:
           cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           version=$(sh scripts/next-version.sh "$latest" "$cargo")
           release=true
+          reason=""
 
           # Already released this exact commit (e.g. the checks were re-run).
           if git tag --points-at HEAD | grep -q '^v'; then
-            echo "This commit is already released."
+            reason="This commit is already released."
             release=false
           fi
 
@@ -93,7 +100,17 @@ jobs:
             ci=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&head_sha=$sha&per_page=20" \
               --jq '[.workflow_runs[] | select(.event == "push") | .conclusion] | if index("success") then "success" else (.[0] // "none") end')
             if [ "$ci" != success ]; then
-              echo "The checks haven't passed on $sha (result: $ci), so no release this time."
+              reason="The checks haven't passed on $sha yet (result: $ci). Monday's later runs try again."
+              release=false
+            fi
+          fi
+
+          # A Monday retry (1pm or 5pm) only releases if nothing was released
+          # in the last 12 hours, i.e. the 9am run didn't manage it.
+          if [ "$release" = true ] && [ "$EVENT" = schedule ] && [ "$(date -u +%H)" != 22 ]; then
+            published=$(gh api "repos/$REPO/releases/latest" --jq '.published_at' 2>/dev/null || true)
+            if [ -n "$published" ] && [ $(( $(date -u +%s) - $(date -u -d "$published" +%s) )) -lt 43200 ]; then
+              reason="Already released this morning ($latest)."
               release=false
             fi
           fi
@@ -103,12 +120,19 @@ jobs:
           if [ "$release" = true ] && [ -n "$latest" ] && [ "$EVENT" = schedule ]; then
             code=$(git diff --name-only "$latest" HEAD | grep -vE '(\.md$|^docs/|^site/|^LICENSE$|^\.github/dependabot\.yml$|^\.github/ISSUE_TEMPLATE/|^\.github/workflows/pages\.yml$)' || true)
             if [ -z "$code" ]; then
-              echo "Only documentation changed since $latest."
+              reason="Only documentation changed since $latest."
               release=false
             fi
           fi
 
           echo "Newest release: ${latest:-none}; Cargo.toml: $cargo; next: v$version; release: $release"
+          # Say why on the run's summary page, so a skipped week is easy to spot.
+          if [ "$release" = true ]; then
+            echo "Releasing v$version from $sha." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "$reason"
+            echo "No release this run: $reason" >> "$GITHUB_STEP_SUMMARY"
+          fi
           {
             echo "release=$release"
             echo "version=$version"
