@@ -795,6 +795,9 @@ a vulnerability.
   helper agents); only helpers with a process of their own are.
 - **CPU per session is the session plus everything it started**, measured
   over the last refresh, so a short burst between refreshes can be missed.
+- **A very quick finish can go unnoticed**: "waiting for you" is noticed by
+  looking every few seconds, so a turn that ends and a new one that starts
+  between two looks sends no notification (you were already there).
 - **The today timeline is approximate**: it's only recorded while the menu
   bar / tray app runs, the app looks every few seconds, other tools than
   Claude Code show no turns, and a turn past midnight counts in both days.

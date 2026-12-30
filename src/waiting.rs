@@ -14,6 +14,17 @@
 //!   Only Claude Code reports busy/idle (see sessions.rs), so only Claude
 //!   Code sessions can trigger this. Other tools show "?" and never do.
 //!
+//! A VERY QUICK FLIP CAN BE MISSED (BY DESIGN)
+//!   This only sees the status at each refresh (every few seconds). If a
+//!   session finishes and you (or a script) start the next turn before the
+//!   next look, it reads "busy" both times and no notification is sent.
+//!   That's fine: you were clearly already there. Its "busy since" time
+//!   carries over, so the next finish counts from the first turn. (A
+//!   possible future improvement: Claude Code's status file also has a
+//!   `statusUpdatedAt` time, which changes at every flip, so a changed time
+//!   with "busy" both times would show a turn was missed. It's an internal
+//!   field and not read today.)
+//!
 //! HELPERS DON'T WAIT FOR YOU
 //!   A helper agent (a session started by another session, see helpers.rs)
 //!   reports back to the session that started it, not to you. So helpers
