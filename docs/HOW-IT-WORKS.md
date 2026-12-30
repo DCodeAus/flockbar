@@ -16,8 +16,10 @@ For engineers: [docs/ARCHITECTURE.md](ARCHITECTURE.md).
 - [Step 4: work out which app it's in](#step-4-work-out-which-app-its-in)
 - [Step 5: find its folder](#step-5-find-its-folder)
 - [Step 5b: measure CPU, memory, battery and heat](#step-5b-measure-cpu-memory-battery-and-heat)
+- [Step 5c: look inside Docker containers](#step-5c-look-inside-docker-containers)
 - [Step 6: draw the table](#step-6-draw-the-table)
 - [Step 7: jump to a session](#step-7-jump-to-a-session)
+- [Checking what it can see: `flockbar doctor`](#checking-what-it-can-see-flockbar-doctor)
 - [Step 8: the menu bar app](#step-8-the-menu-bar-app)
 - [Installing and uninstalling](#installing-and-uninstalling)
 - [Building it yourself](#building-it-yourself)
@@ -33,7 +35,7 @@ Every time you run `flockbar` (or the menu bar app refreshes, every
 3 seconds), it does this:
 
 ```
- 1. list every running program            ps  (macOS/Linux)  or  Windows' process list
+ 1. list every running program            the system's process list (what `ps` shows)
           │
  2. keep only AI coding tools             claude, codex, gemini, aider, ...
           │
@@ -106,6 +108,16 @@ menu bar app does, so now it asks directly:
 
 If asking directly ever fails on macOS or Linux, it runs `ps` as before.
 
+On Linux, a program that has finished but whose parent never collected it
+(a "zombie", shown as `<defunct>` by `ps`) is left out: it isn't running
+any more. These pile up inside containers that have no init program to
+collect them.
+
+Every outside program Flockbar runs (`ps`, `lsof`, `tmux` and the rest)
+gets a few seconds to answer. One that hangs is stopped, and Flockbar
+carries on as if it had printed nothing, so a stuck tool can't freeze the
+list or the menu.
+
 > **Try it yourself** (macOS / Linux)
 > ```sh
 > ps -A -o pid=,ppid=,tty=,etime=,comm= | grep -i claude
@@ -168,8 +180,9 @@ Here 34 is a helper of 12. This is what happens when a session runs
   under its parent with `└ ` before its name, also with `--by-project` (it
   goes in its parent's project even if its folder is elsewhere). The totals
   say how many there are: "5 sessions (2 helpers)". `flockbar doctor`
-  mentions them under "Finding sessions". The menu bar's "2 busy" (and the
-  busy and idle counts in the menu) count top-level sessions only.
+  mentions them under "Finding sessions". The busy and idle counts (the
+  table's footer and project headings, the menu bar's "2 busy" and the
+  menu's summary line) count top-level sessions only.
 - **No double counting.** A parent's CPU and memory leave out its helpers
   and what they started; each helper's row has its own. Adding up every row
   counts each process once.
@@ -244,12 +257,15 @@ Two safety checks:
    step 1 ("now" minus "how long it's been running"). They must agree within
    two minutes, or the file is ignored. You can see the test cases in
    `belongs_to` in [`src/sessions.rs`](../src/sessions.rs).
-2. **Only `.json` files are opened.** The same folder holds `.key` files,
-   which are private to Claude Code. They are never read.
+2. **Only `<number>.json` files are opened**, named after a process ID
+   (`22572.json`, but not `0042.json` or `+42.json`), and only up to 1 MB.
+   The same folder holds `.key` files, which are private to Claude Code.
+   They are never read.
 
 This file is Claude Code's internal format, not a published API. Every field
 is optional, so if a future version renames or drops one, that column just
-goes blank. Other tools don't write such a file, so their STATUS shows `?`:
+goes blank. A field with an unexpected type (a number where a name should
+be, say) is treated as missing; the rest of the file still counts. Other tools don't write such a file, so their STATUS shows `?`:
 the program won't guess busy or idle.
 
 > **Try it yourself** (macOS / Linux): list the status files and read one:
@@ -286,12 +302,14 @@ On the way up it also notes:
 - **tmux**: the tmux server runs on its own, detached from the terminal that
   started it, so the chain ends at tmux. The program asks tmux which pane
   (`session:window.pane`, e.g. `main:1.0`) the session is in and shows
-  "tmux main:1.0".
+  "tmux main:1.0". That works too when the session is the pane's own
+  program (`tmux new -s work claude`, with no shell in between).
 - **ssh**: a chain through `sshd` means you're logged in from another
   machine; it shows "ssh".
 
 Two guards: it gives up after 64 steps (so a loop can never hang it), and it
-stops if a "parent" is *younger* than its child. That happens on Windows when
+stops if a "parent" is *younger* than the process below it, checked at
+every step. That happens on Windows when
 the real parent has exited and Windows has handed its PID to some unrelated
 program; better to say "unknown" than name the wrong app.
 
@@ -457,7 +475,8 @@ columns (see [`src/table.rs`](../src/table.rs)):
    the font is whatever your terminal uses. Colour is switched off when
    output isn't going to a terminal, with `--no-color`, or when `NO_COLOR` is
    set.
-4. **Footer.** Totals (sessions, busy, idle) and how many are in each app.
+4. **Footer.** Totals (sessions, busy, idle, with helpers counted
+   separately) and how many are in each app.
 
 Names, folders and app names come from files and programs Flockbar doesn't
 control, so before any of it is shown (here, in the doctor report, the menu
@@ -469,6 +488,10 @@ an escape code can't rewrite your screen or retitle your terminal.
 ("flockbar · ~/code/flockbar · 2 sessions · 1 busy"). Projects appear in
 order of their newest session. The columns are measured across all
 sessions, so they line up from one project to the next.
+
+`--folder <DIR>` (`-f`) keeps only the sessions working in that folder or
+a folder inside it (`flockbar --folder .` for the one you're in); the
+footer then counts only those.
 
 `--watch` redraws the table every 2 seconds on a separate screen (like `top`
 does) and puts your terminal back exactly as it was when you press Ctrl+C.
@@ -495,10 +518,18 @@ what each app lets other programs do:
 Why Ghostty works by title: Ghostty's scripting can list its terminals and
 their titles, but (in version 1.4) asking for a terminal's `tty` fails.
 Claude Code sets the tab title to the session's name (with a status symbol in
-front, like `✳ Add login page`), so a title that ends with the name is a
-match. It only jumps when *exactly one* tab matches, so two similar names
-never send you to the wrong one. Older sessions whose title differs from
-their saved name just bring Ghostty forward.
+front, like `✳ Add login page`). A tab titled exactly with the name wins.
+Only if there's none does a title that *ends* with the name count (some
+shells put the folder or command in front), so a session called "tests"
+goes to its own tab, not to one titled "Fix tests". Either way it only
+jumps when *exactly one* tab matches, so two similar names never send you
+to the wrong one. Older sessions whose title differs from their saved name
+just bring Ghostty forward.
+
+Every program a jump uses (AppleScript, `open`, tmux, wmctrl, xdotool,
+PowerShell) gets a few seconds; AppleScript gets 30, because the first time
+macOS holds it while asking you for permission. If one takes longer, it's
+stopped and the jump says it timed out.
 
 The names and ttys are passed to AppleScript as separate arguments, never
 pasted into the script text, so an unusual session name can't break or
@@ -596,8 +627,15 @@ same code for steps 1–7. What's different is how it runs:
   a few system tools, which takes a moment. It runs on a separate thread every 3 seconds and posts the result to the
   loop, so the menu never freezes.
 - **Only rebuild when something changed.** Each update is compared with what
-  the menu currently shows. If nothing changed, the menu is left alone, so it
-  doesn't flicker or close while you're reading it.
+  the menu currently shows. If only the text changed, the lines are updated
+  in place; the whole menu is rebuilt only when its shape changes (a session
+  comes or goes, a project or setting changes). So it doesn't flicker or
+  close while you're reading it. **Refresh now** asks the background thread
+  to look again straight away.
+- **When a jump doesn't work** (the app can't be found, or on Wayland,
+  say), the app says why: as a notification if **Notify when an agent is
+  waiting** is ticked, otherwise as a greyed note at the top of the menu for
+  a minute.
 - **A simple menu, with details a click away.** The top of the menu is one
   summary line ("3 sessions · 1 busy · 2 idle · CPU 23%") and one short line
   per session ("●  Add login page — Ghostty"). The full machine readings,
@@ -702,7 +740,7 @@ macOS to run it), and it's put in a `.dmg` with an Applications shortcut.
 
 | | macOS / Linux | Windows |
 |---|---|---|
-| **Install** | `install.sh` downloads the build for your processor from GitHub Releases, checks its SHA-256 checksum, and copies it to `~/.local/bin`; on a Linux desktop it also installs the tray app (below) | `install.ps1` does the same into `%LOCALAPPDATA%\Programs\flockbar`, adds that to your user PATH, and adds an entry to Settings › Apps |
+| **Install** | `install.sh` downloads the build for your processor from GitHub Releases, checks its SHA-256 checksum, and puts it in `~/.local/bin` (it swaps the new file into place, so it can update a copy that's running); on a Linux desktop it also installs the tray app (below) | `install.ps1` does the same into `%LOCALAPPDATA%\Programs\flockbar`, adds that to your user PATH, and adds an entry to Settings › Apps |
 | **Uninstall** | `flockbar uninstall` deletes the program (and on Linux the tray app files below, if they belong to that install) | `flockbar uninstall` (or the Uninstall button in Settings › Apps) removes the program, its folder, its PATH entry and its Settings entry |
 | **Menu bar / tray app** | macOS: drag `Flockbar.app` to Applications (or `brew install --cask dcodeaus/tap/flockbar`); to remove, quit it and drag it to the Bin. Linux: `install.sh` (on a desktop, or with `--with-tray`) puts `flockbar-menu` beside the command, a launcher in `~/.local/share/applications` and an icon in `~/.local/share/icons`; `flockbar uninstall` removes them and the autostart file (only ones pointing at that copy) | `install.ps1` installs `flockbar-menu.exe` beside the command, adds a Start menu shortcut and starts it; `flockbar uninstall` removes it too, with its shortcut and startup entry (only ones pointing at that copy) |
 
@@ -717,7 +755,10 @@ in it, and only removes the Settings entry if it points at that same folder.
 
 If you installed with Homebrew or cargo, `uninstall` tells you to use
 `brew uninstall` or `cargo uninstall` instead, so those tools don't lose
-track of what's installed.
+track of what's installed. If the command came with the Mac app (inside
+`Flockbar.app`, from the .dmg or `brew install --cask`), it leaves it alone
+and says to remove the whole app instead: taking one file out of the app
+would break it.
 
 ## Building it yourself
 
@@ -784,8 +825,9 @@ a vulnerability.
 - **Windows has no TTY**, so that column is always `-`, and jumping brings
   the app forward but can't pick a Windows Terminal tab.
 - **The tray app on Linux** needs a panel that shows AppIndicator icons
-  (GNOME needs an extension), has no tooltip, and can't jump to sessions.
-  It's only built in CI on Intel/AMD; the ARM build is made at release time.
+  (GNOME needs an extension) and has no tooltip; jumping from it has the
+  same limits as above. It's only built in CI on Intel/AMD; the ARM build
+  is made at release time.
 - **Sessions in Docker containers show less**: no busy/idle, no CPU or
   memory, and their PID is Docker's, not your computer's (step 5c).
 - **GPU is one figure for the whole Mac.** macOS doesn't report GPU use per
@@ -815,7 +857,8 @@ a vulnerability.
 | File | What it does |
 |------|--------------|
 | [`src/lib.rs`](../src/lib.rs) | Puts steps 1–5 together (`collect`) and defines a `Session` |
-| [`src/procs.rs`](../src/procs.rs) | Step 1: reading the process list on each system |
+| [`src/procs.rs`](../src/procs.rs) | Step 1: reading the process list on each system (the `ps` fallback and Windows), and running other programs safely, with a time limit |
+| [`src/procs/`](../src/procs/) | Step 1: reading the process list directly: `macos.rs` (the system calls `ps` uses), `linux.rs` (`/proc`) |
 | [`src/agents.rs`](../src/agents.rs) | Step 2: the list of AI tools and how to spot them |
 | [`src/helpers.rs`](../src/helpers.rs) | Step 2: helper agents, found from the process tree, and putting them under their parent |
 | [`src/sessions.rs`](../src/sessions.rs) | Step 3: Claude Code's status files and the start-time check |
@@ -834,6 +877,7 @@ a vulnerability.
 | [`src/doctor.rs`](../src/doctor.rs) | `flockbar doctor`: the health report for bug reports |
 | [`src/uninstall.rs`](../src/uninstall.rs) | Removing the program again |
 | [`src/desktop_entry.rs`](../src/desktop_entry.rs) | Linux launcher and autostart files: their `Exec=` quoting, and checking which program they start |
+| [`src/fuzzing.rs`](../src/fuzzing.rs) | The "never crash" checks the fuzz tests in [`fuzz/`](../fuzz/) run on every parser of outside text (see [Fuzz testing](../CONTRIBUTING.md#fuzz-testing)) |
 | [`src/bin/menu/`](../src/bin/menu/) | Step 8: the menu bar app (macOS) and tray app (Windows, Linux): `main.rs` (event loop), `view.rs` (the menu), `icon.rs`, `login.rs`, `settings.rs`, `notify.rs` |
 | [`install.sh`](../install.sh) / [`install.ps1`](../install.ps1) | Installers (twins: keep them in step) |
 | [`tests/`](../tests) | Integration tests: run the real program against stand-in sessions (see [Tests](../CONTRIBUTING.md#tests)) |
@@ -842,7 +886,10 @@ a vulnerability.
 | [`scripts/linux-test-in-docker.sh`](../scripts/linux-test-in-docker.sh) | Runs the Linux build and checks in a Docker container, from a Mac |
 | [`scripts/build-macos-app.sh`](../scripts/build-macos-app.sh) | Builds the menu bar `.app` and `.dmg` |
 | [`scripts/make-icon.swift`](../scripts/make-icon.swift) / [`make-icon.sh`](../scripts/make-icon.sh) | Draws the app icon and packs `assets/AppIcon.icns` |
-| [`scripts/next-version.sh`](../scripts/next-version.sh) | Picks the next release's version number |
+| [`scripts/next-version.sh`](../scripts/next-version.sh) / [`test-next-version.sh`](../scripts/test-next-version.sh) | Picks the next release's version number, and checks it picks right |
+| [`scripts/check-docs.sh`](../scripts/check-docs.sh) | Checks the docs' links, file paths and `flockbar` options still match the code |
 | [`scripts/make-cask.sh`](../scripts/make-cask.sh) | Writes the Homebrew cask for each release |
 | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | Runs every check on Linux, macOS and Windows for each change |
-| [`.github/workflows/release.yml`](../.github/workflows/release.yml) | After the checks pass on main, builds and publishes a new release (and the Homebrew cask) |
+| [`.github/workflows/release.yml`](../.github/workflows/release.yml) | Once a week, if something changed and the checks passed on main, builds and publishes a new release (and the Homebrew cask) |
+| [`.github/workflows/fuzz.yml`](../.github/workflows/fuzz.yml) | Runs the fuzz tests once a week |
+| [`.github/workflows/pages.yml`](../.github/workflows/pages.yml) / [`scorecard.yml`](../.github/workflows/scorecard.yml) | Publishes the website in `site/`; runs the OpenSSF Scorecard security check |

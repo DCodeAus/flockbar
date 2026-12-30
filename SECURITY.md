@@ -6,8 +6,6 @@ Please **don't open a public issue** for a security problem.
 
 Report it privately through GitHub instead: on this repository, go to
 **Security › Report a vulnerability**. That sends it only to the maintainer.
-(This option appears once the repository is public; until then, contact
-the maintainer through GitHub.)
 Include what you found, how to reproduce it, and what an attacker could do
 with it.
 
@@ -138,7 +136,7 @@ own full path); show a notification when an
 agent is waiting (only its name, tool, app and folder, which stay on your
 computer), or when jumping to a session didn't work (its name and why), only
 while the Notify setting is ticked; save its settings (the tick boxes under Settings: notifications, CPU and GPU in the
-menu bar, details in the main menu) in a small file
+menu bar, details in the main menu, the optional timeline) in a small file
 (`~/Library/Application Support/Flockbar/settings.json`, or
 `%APPDATA%\Flockbar\settings.json` on Windows, `~/.config/flockbar/settings.json`
 on Linux) and a lock file beside it so only one copy runs; remove itself when you run
@@ -188,6 +186,9 @@ the files; **Clear timeline** deletes them (only files named like
   so it uses whatever versions your distribution has installed.
 - Each download is published with a SHA-256 checksum, which `install.sh` and
   `install.ps1` verify before installing anything.
+- Each download also gets a signed build record (GitHub artifact
+  attestation) saying which commit and workflow built it. Check one with
+  `gh attestation verify <file> --repo DCodeAus/flockbar`.
 - The [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/DCodeAus/flockbar)
   checks the repository's security habits every week and on every change to
   `main` ([.github/workflows/scorecard.yml](.github/workflows/scorecard.yml)).
@@ -196,7 +197,9 @@ the files; **Clear timeline** deletes them (only files named like
 **Known limits:**
 
 - The checksum proves a download wasn't corrupted, not who made it: it comes
-  from the same GitHub release as the file.
+  from the same GitHub release as the file. The installers check only the
+  checksum; to check who built a file, verify its build record with
+  `gh attestation verify` as above.
 - The macOS app is signed "ad hoc", not with an Apple Developer ID, so it
   isn't notarised by Apple and macOS asks you to confirm it the first time
   (System Settings › Privacy & Security › Open Anyway). Developer ID signing

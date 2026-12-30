@@ -93,12 +93,13 @@ cargo test --locked                                            # unit, property 
 cargo test --locked --features menubar                         # plus the menu bar / tray app's own tests
 cargo build --locked --release
 sh scripts/smoke-test.sh target/release/flockbar               # end-to-end test, macOS / Linux (needs a C compiler, `cc`)
+sh scripts/check-docs.sh                                       # the docs' links, file paths and flockbar options still match the code
 ```
 
 On a Mac (or anywhere with Docker), `sh scripts/linux-test-in-docker.sh`
-runs all of the above, plus ShellCheck, in a Linux container, so you can
-check the Linux code without a Linux machine. `--clean` removes what it
-made.
+runs the formatting, lint, test, build and smoke-test checks above, plus
+ShellCheck, in a Linux container, so you can check the Linux code without
+a Linux machine. `--clean` removes what it made.
 
 On Windows the smoke test is the PowerShell twin:
 
@@ -118,6 +119,8 @@ locally (each needs a tool installed), but CI will fail if they complain:
   `cargo install --locked cargo-audit`, then `cargo audit`
 - **actionlint** for the workflow files in `.github/workflows/`: `actionlint`
   (CI runs it in Docker)
+- **The release version rules**, if you changed `scripts/next-version.sh`:
+  `sh scripts/test-next-version.sh`
 
 CI's last job, **CI passed**, always runs. It fails if any other job
 failed or was cancelled, and passes if they all passed or were skipped.
@@ -131,7 +134,9 @@ To keep runs short, CI on a pull request:
   documentation (Markdown files, `docs/`, `site/`, `LICENSE`, or the issue
   and pull request templates). The first job, `changes`, compares the
   pull request with its base to decide; **CI passed** still reports a
-  result, so a documentation-only pull request isn't left waiting;
+  result, so a documentation-only pull request isn't left waiting. That
+  includes the docs check (`sh scripts/check-docs.sh`), so run it yourself
+  when you change only docs;
 - cancels its older run when you push again to the same pull request;
 - skips the release-only builds (the universal macOS `.dmg`, the Intel Mac,
   ARM Windows and static Linux builds). Those run on every push to `main`
@@ -179,6 +184,9 @@ the same comments.
 **Keep the docs true.** If you change what Flockbar does, update
 [README.md](README.md), [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) and, if it
 touches what Flockbar reads, runs or changes, [SECURITY.md](SECURITY.md).
+`sh scripts/check-docs.sh` catches links, file paths and `flockbar` options
+that no longer exist. Refer to code by file and function name, not line
+number: line numbers drift with every change.
 
 **Add tests.** New parsing or logic gets unit tests next to the code (look
 for `#[cfg(test)] mod tests` at the bottom of each file). Tests must not need
@@ -196,7 +204,7 @@ There are six layers. `cargo test` runs the first three, on every system.
 |-------|-------|----------------|--------|
 | **Unit** | `mod tests` at the bottom of each file in `src/` | One function at a time, with hand-picked examples: a real `ps` line, a real `docker top` table, a real server reply | `cargo test --lib --bins tests::` |
 | **Property** | `mod props` at the bottom of each file in `src/` | Rules that must hold for *any* input. The [proptest](https://docs.rs/proptest) library makes up hundreds of inputs per test (random text, and random but well-formed command output) and checks, for example, that odd output never crashes flockbar and that what's written comes back the same when read. If one fails, it shrinks the input to the smallest one that still fails and prints it | `cargo test --lib props::` |
-| **Integration** | `tests/` | The real `flockbar` program, end to end. Each test starts harmless stand-in programs named like AI tools (`claude`, `codex`, ...), points flockbar at a throwaway Claude config folder with fake status files, and checks the table, `--json`, `--agent`, `--by-project`, `focus`, `uninstall`, colour and local model servers. Helpers are in `tests/common/mod.rs` | `cargo test --test cli` (also `--test json_contract`, `--test models`) |
+| **Integration** | `tests/` | The real `flockbar` program, end to end. Each test starts harmless stand-in programs named like AI tools (`claude`, `codex`, ...), points flockbar at a throwaway Claude config folder with fake status files, and checks the table, `--json`, `--agent`, `--folder`, `--by-project`, `focus`, `today`, `uninstall`, colour and local model servers. Helpers are in `tests/common/mod.rs` | `cargo test --test cli` (also `--test json_contract`, `--test models`) |
 | **Smoke** | `scripts/smoke-test.sh` / `.ps1` | A quick end-to-end check of a release build, the way CI does it | `sh scripts/smoke-test.sh target/release/flockbar` |
 | **Fuzz** | `fuzz/`, with the checks in `src/fuzzing.rs` | The same "never crash" rules for every parser of outside text, searched far longer: cargo-fuzz generates millions of inputs, guided by which code each one reaches. Runs weekly in CI ([fuzz.yml](.github/workflows/fuzz.yml)); `cargo test` runs the same checks on random input | see [Fuzz testing](#fuzz-testing) |
 | **Coverage** | CI's `coverage` job | Which lines the tests run, as a table per file. For information; it never fails the build | see below |
@@ -313,7 +321,8 @@ The version number comes from
   says `1.0.0`. `sh scripts/test-next-version.sh` checks these rules.
 
 If only documentation changed since the last release (`.md` files, `docs/`,
-`LICENSE`), no release is made.
+the website in `site/`, `LICENSE`, the issue templates, `dependabot.yml` or
+the Pages workflow), the weekly run makes no release.
 
 If your change is one users will notice (a new feature, a fix, something
 that looks or behaves differently), add a line for it under **Unreleased**
@@ -335,21 +344,21 @@ Each release's notes on GitHub list its merged pull requests automatically.
 [CHANGELOG.md](CHANGELOG.md) is the human-written summary: from time to time,
 and always when starting a new series, move the lines under **Unreleased**
 into a new heading with the latest release's version and date (for example
-`## [0.2.0] - 2027-03-01`), and update the comparison links at the bottom.
+`## [0.3.0] - 2027-03-01`), and update the comparison links at the bottom.
 
 ### Homebrew
 
-Each release writes the cask recipe (`scripts/make-cask.sh`) and attaches
-`flockbar.rb`. Once the tap is set up, it also publishes the recipe to
-`DCodeAus/homebrew-tap`. One-time setup:
+Each release writes the cask recipe (`scripts/make-cask.sh`), attaches
+`flockbar.rb`, and publishes the recipe to the public tap repo
+`DCodeAus/homebrew-tap` as `Casks/flockbar.rb`, so
+`brew install --cask dcodeaus/tap/flockbar` (after a one-time
+`brew trust --cask dcodeaus/tap/flockbar`) and `brew upgrade` pick it up.
 
-1. Create the public repo `DCodeAus/homebrew-tap` (empty is fine).
-2. Create a fine-grained token with access to only that repo, with
-   Contents: Read and write, and an expiry date.
-3. Save it in this repo as the Actions secret `HOMEBREW_TAP_TOKEN`.
-
-Until then the tap step is skipped. Homebrew can only download releases once
-this repo is public.
+The release workflow writes to the tap with the Actions secret
+`HOMEBREW_TAP_TOKEN`: a fine-grained token with access to only that repo
+(Contents: Read and write) and an expiry date. When it expires, make a new
+one the same way and save it under the same name. Without the secret the
+tap step is skipped and the release still goes out.
 
 ### Build notes
 
@@ -362,8 +371,8 @@ this repo is public.
   build it on Ubuntu 22.04 (older glibc, so it also runs on newer systems).
 - After editing `scripts/make-icon.swift`, run `sh scripts/make-icon.sh`.
 - The one-page website lives in `site/`. `.github/workflows/pages.yml`
-  publishes it to GitHub Pages when it changes on main (turn on Settings ›
-  Pages › Source: GitHub Actions once the repo is public).
+  publishes it to GitHub Pages (Settings › Pages › Source: GitHub Actions)
+  when it changes on main.
 - The repo's social preview (the picture shown when a link to it is shared
   on Slack, LinkedIn and so on) is uploaded by hand in Settings › General ›
   Social preview, using `docs/images/social-preview.png` (1280×640). If you

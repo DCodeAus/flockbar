@@ -185,7 +185,9 @@ Quit menu bar app (sessions keep running)
 Each line is one session (● busy, ○ idle, ◌ unknown) and the app it's in.
 Click one to jump to it. The first time, macOS asks if Flockbar may control
 iTerm, Terminal or Ghostty. Click OK, or it can only bring the app forward.
-Sessions in different projects are grouped under the project's name.
+If a jump doesn't work, Flockbar says why: in a notification if those are
+on, otherwise in a note at the top of the menu for a minute. Sessions in
+different projects are grouped under the project's name.
 
 **Details** has the numbers: the machine's CPU, GPU, memory, battery and
 heat, each session's folder, CPU, memory and process ID, and any local model
@@ -238,7 +240,8 @@ ID), its name, its tool, its project folder's name and the times it started,
 went busy, went idle and ended. Never what you or the agent wrote. Claude
 Code may make up a session's name from the conversation, so a stored name
 can hint at what that session was about; the timeline stores the same names
-the menu shows, and **Clear timeline** removes them. It stays on this computer, in one file per day
+the menu shows, and **Clear timeline** removes them. It stays on this
+computer, in one file per day
 (`~/Library/Application Support/Flockbar/timeline/` on a Mac,
 `%LOCALAPPDATA%\Flockbar\timeline\` on Windows,
 `~/.local/share/flockbar/timeline/` on Linux), and files older than 14 days

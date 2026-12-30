@@ -46,7 +46,7 @@
         <div class="hero-text">
           <h1 id="hero-title">Flockbar</h1>
           <p class="pitch">Keep track of every AI coding agent on your computer, and know the moment one is waiting on you.</p>
-          <p class="lede">Flockbar shows which agents are busy, which are waiting, and how hard your machine is working. It lives in the Mac menu bar, the Windows tray, or your terminal. It's free and open source.</p>
+          <p class="lede">Flockbar shows which agents are busy, which are waiting, and how hard your machine is working. It lives in the Mac menu bar, the Windows or Linux tray, or your terminal. It's free and open source.</p>
           <div class="actions">
             <a class="button primary" href="https://github.com/DCodeAus/flockbar/releases/latest">Download for Mac</a>
             <ul class="secondary-links" aria-label="Other ways to get Flockbar">
@@ -88,7 +88,7 @@
           </li>
           <li class="tile">
             <h3>Know who's waiting on you</h3>
-            <p>See at a glance which Claude Code sessions are busy and which are idle. When one finishes a turn that took 20 seconds or more, you get a notification.</p>
+            <p>See at a glance which Claude Code sessions are busy and which are idle. When one finishes a turn that took 20 seconds or more, you get a notification. An optional timeline, off unless you turn it on, sums up each session's busy and waiting time for the day, on your computer only.</p>
           </li>
           <li class="tile">
             <h3>Jump to any session</h3>
@@ -123,9 +123,10 @@
         </article>
 
         <article class="install" id="install-homebrew">
-          <h3>Homebrew <span class="badge">Coming soon</span></h3>
-          <p>Once the project is public, this installs the app and the <code>flockbar</code> command, and <code>brew upgrade</code> keeps them current.</p>
-          <div class="code"><pre tabindex="0"><code>brew install --cask dcodeaus/tap/flockbar</code></pre></div>
+          <h3>Homebrew</h3>
+          <p>This installs the app and the <code>flockbar</code> command, and <code>brew upgrade</code> keeps them current. Homebrew asks you to trust a cask from outside its main collection once, before the first install.</p>
+          <div class="code"><pre tabindex="0"><code>brew trust --cask dcodeaus/tap/flockbar
+brew install --cask dcodeaus/tap/flockbar</code></pre></div>
         </article>
 
         <article class="install" id="install-windows">
@@ -186,7 +187,7 @@
         </ul>
         <p class="small">LM Studio only answers when its server is on (Developer tab › Start server).</p>
         <h3>Where it runs</h3>
-        <p>The menu bar on macOS, the system tray on Windows 10/11, and the command line on macOS, Linux and Windows. On Windows, battery, GPU and heat aren't shown yet, and on Linux jumping to a session needs an X11 desktop with wmctrl installed (on Wayland it can only pick the tmux pane).</p>
+        <p>The menu bar on macOS, the system tray on Windows 10/11 and Linux desktops, and the command line on macOS, Linux and Windows. On Windows, battery, GPU and heat aren't shown yet, and on Linux jumping to a session needs an X11 desktop with wmctrl installed (on Wayland it can only pick the tmux pane). Inside tmux, jumping picks the right pane anywhere, even over SSH.</p>
       </div>
     </section>
   </main>
