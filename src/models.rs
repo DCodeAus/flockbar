@@ -191,6 +191,16 @@ const UNCHECKED: &str = "couldn't check who owns the port";
 
 /// Ask a running server which models it has loaded. `tree` is the server
 /// and its helper processes; a port is only asked if they own it.
+///
+/// There's a short gap between checking who owns the port and connecting
+/// to it (milliseconds; for LM Studio, one check covers both of its
+/// requests). If the server quit in exactly that gap and another program
+/// grabbed the port, that program would be asked instead. The worst it
+/// could do is show made-up model names (every reply is cleaned before
+/// it's shown, and nothing is sent but a plain GET), and the next refresh
+/// checks again. Closing the gap completely would mean asking the
+/// operating system who owns the very connection we opened, which needs a
+/// different tool on each system, so it's left as is.
 fn ask(
     kind: Kind,
     p: &Proc,
@@ -206,15 +216,7 @@ fn ask(
         Kind::LmStudio => {
             // Checked once for both requests below.
             ports.owned_by_server(1234, tree, "server off")?;
-            if let Ok(body) = get(1234, "/api/v1/models") {
-                if let Some(m) = parse_lmstudio_v1(&body) {
-                    return Ok(m);
-                }
-            }
-            match get(1234, "/api/v0/models") {
-                Ok(body) => parse_lmstudio_v0(&body).ok_or_else(|| "needs an API token".into()),
-                Err(_) => Err("server off".into()),
-            }
+            lmstudio_models(get(1234, "/api/v1/models"), || get(1234, "/api/v0/models"))
         }
         Kind::LlamaCpp => {
             let candidates = match flag_value(&p.args, "--port").and_then(|v| v.parse().ok()) {
@@ -242,6 +244,46 @@ fn ask(
             }
             Err(why.into())
         }
+    }
+}
+
+/// LM Studio's answer, from its reply to /api/v1/models and (only asked if
+/// that one doesn't list models) /api/v0/models. A server with "Require
+/// API token" switched on answers both with 401 Unauthorized (or 403), and
+/// that's worth saying: "server off" would send people looking in the wrong
+/// place. So a refusal from either request wins over the other request
+/// simply failing.
+fn lmstudio_models(
+    v1: Result<String, GetError>,
+    v0: impl FnOnce() -> Result<String, GetError>,
+) -> Result<Vec<LoadedModel>, String> {
+    let refused = |r: &Result<String, GetError>| matches!(r, Err(GetError::Status(401 | 403)));
+    if let Ok(body) = &v1 {
+        if let Some(m) = parse_lmstudio_v1(body) {
+            return Ok(m);
+        }
+    }
+    let v0 = v0();
+    if let Ok(body) = &v0 {
+        if let Some(m) = parse_lmstudio_v0(body) {
+            return Ok(m);
+        }
+    }
+    // Some versions answer 200 with an error message instead; one that
+    // talks about a token or authorisation means the same thing.
+    let says_token = |r: &Result<String, GetError>| {
+        r.as_ref().is_ok_and(|body| {
+            let b = body.to_ascii_lowercase();
+            b.contains("token") || b.contains("unauthori")
+        })
+    };
+    if refused(&v1) || refused(&v0) || says_token(&v1) || says_token(&v0) {
+        Err("needs an API token".into())
+    } else if v0.is_ok() {
+        // It answered, but not with a model list we recognise.
+        Err("unexpected reply".into())
+    } else {
+        Err("server off".into())
     }
 }
 
@@ -564,13 +606,24 @@ pub(crate) fn flag_value(args: &str, flag: &str) -> Option<String> {
     None
 }
 
+/// Why `get` didn't return a reply body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GetError {
+    /// No connection, too slow, too big, or not an HTTP reply.
+    Failed,
+    /// The server answered with this status instead of 200 OK.
+    Status(u16),
+}
+
 /// A tiny HTTP GET to this computer only (127.0.0.1), with short timeouts
 /// so a stuck server can never slow the menu down. HTTP/1.0 keeps replies
-/// simple (no chunked encoding). Returns the body of a 200 reply.
-fn get(port: u16, path: &str) -> Result<String, ()> {
+/// simple (no chunked encoding). Returns the body of a 200 reply; any
+/// other status comes back as `GetError::Status`, so a caller can tell
+/// "refused" (401) from "not there".
+fn get(port: u16, path: &str) -> Result<String, GetError> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream =
-        TcpStream::connect_timeout(&addr, Duration::from_millis(300)).map_err(|_| ())?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(300))
+        .map_err(|_| GetError::Failed)?;
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
     // Send the request in one piece. (Writing it bit by bit can leave part
     // of it unread when a small server replies and closes, which Windows
@@ -578,7 +631,9 @@ fn get(port: u16, path: &str) -> Result<String, ()> {
     let request = format!(
         "GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\n\r\n"
     );
-    stream.write_all(request.as_bytes()).map_err(|_| ())?;
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|_| GetError::Failed)?;
     // Read the reply, with two limits so a misbehaving (or hostile) local
     // program can't hold us up or fill memory: at most 8 MB (a model list
     // is a few KB) and at most 2 seconds in total, however slowly it
@@ -590,7 +645,7 @@ fn get(port: u16, path: &str) -> Result<String, ()> {
     loop {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
-            return Err(()); // too slow: give up rather than wait
+            return Err(GetError::Failed); // too slow: give up rather than wait
         }
         let _ = stream.set_read_timeout(Some(left));
         match stream.read(&mut buf) {
@@ -598,22 +653,24 @@ fn get(port: u16, path: &str) -> Result<String, ()> {
             Ok(n) => {
                 raw.extend_from_slice(&buf[..n]);
                 if raw.len() > MAX_BYTES {
-                    return Err(());
+                    return Err(GetError::Failed);
                 }
             }
-            Err(_) => return Err(()),
+            Err(_) => return Err(GetError::Failed),
         }
     }
     let text = String::from_utf8_lossy(&raw);
-    let (head, body) = text.split_once("\r\n\r\n").ok_or(())?;
-    let status_ok = head
+    let (head, body) = text.split_once("\r\n\r\n").ok_or(GetError::Failed)?;
+    // The status is the second word of the first line: "HTTP/1.0 200 OK".
+    let status = head
         .lines()
         .next()
-        .is_some_and(|l| l.split_whitespace().nth(1) == Some("200"));
-    if status_ok {
-        Ok(body.to_string())
-    } else {
-        Err(())
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok());
+    match status {
+        Some(200) => Ok(body.to_string()),
+        Some(code) => Err(GetError::Status(code)),
+        None => Err(GetError::Failed),
     }
 }
 
@@ -873,6 +930,55 @@ mod tests {
     }
 
     #[test]
+    fn lmstudio_reasons() {
+        let v1 = r#"{"models":[{"key":"qwen3-32b","loaded_instances":[{"id":"x"}]}]}"#;
+        let v0 = r#"{"data":[{"id":"a","state":"loaded"}]}"#;
+        let off = || Err(GetError::Failed);
+        let names = |r: Result<Vec<LoadedModel>, String>| {
+            r.map(|m| m.into_iter().map(|x| x.name).collect::<Vec<_>>())
+        };
+        // v1 answers: v0 isn't asked at all.
+        assert_eq!(
+            names(lmstudio_models(Ok(v1.into()), || panic!("v0 asked"))),
+            Ok(vec!["qwen3-32b".to_string()])
+        );
+        // Older LM Studio: v1 missing (404), v0 answers.
+        assert_eq!(
+            names(lmstudio_models(
+                Err(GetError::Status(404)),
+                || Ok(v0.into())
+            )),
+            Ok(vec!["a".to_string()])
+        );
+        // Token required: v1 refused, then v0 refused or failing. Before,
+        // this came out as "server off".
+        for v0_reply in [Err(GetError::Status(401)), Err(GetError::Failed)] {
+            assert_eq!(
+                lmstudio_models(Err(GetError::Status(401)), || v0_reply),
+                Err("needs an API token".into())
+            );
+        }
+        assert_eq!(
+            lmstudio_models(Err(GetError::Status(404)), || Err(GetError::Status(403))),
+            Err("needs an API token".into())
+        );
+        // A 200 reply that's an error about the token says so too.
+        assert_eq!(
+            lmstudio_models(Ok(r#"{"error":"Missing API token"}"#.into()), || Ok(
+                r#"{"error":"Unauthorized"}"#.into()
+            )),
+            Err("needs an API token".into())
+        );
+        // Answers, but not a model list.
+        assert_eq!(
+            lmstudio_models(Err(GetError::Status(404)), || Ok("<html>".into())),
+            Err("unexpected reply".into())
+        );
+        // Nothing answers at all.
+        assert_eq!(lmstudio_models(off(), off), Err("server off".into()));
+    }
+
+    #[test]
     fn descriptions() {
         let mut s = ModelServer {
             kind: "lmstudio".into(),
@@ -1102,7 +1208,17 @@ Aktive Verbindungen
         });
         let body = get(port, "/api/ps").unwrap();
         assert_eq!(parse_ollama(&body).unwrap()[0].name, "tiny");
-        assert!(get(port, "/api/ps").is_err(), "a non-200 reply is an error");
+        let refused = get(port, "/api/ps");
+        assert_eq!(
+            refused,
+            Err(GetError::Status(401)),
+            "a non-200 reply is an error"
+        );
+        // ... and that's how LM Studio with "Require API token" on answers.
+        assert_eq!(
+            lmstudio_models(refused.clone(), || refused.clone()),
+            Err("needs an API token".into())
+        );
         server.join().unwrap();
         // A server that drips its reply a byte at a time is cut off after
         // about 2 seconds instead of stalling the refresh.
