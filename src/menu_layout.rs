@@ -186,15 +186,18 @@ pub fn busy_count(sessions: &[Session]) -> usize {
     sessions.iter().filter(|s| s.status == "busy").count()
 }
 
-/// "3 sessions · 1 busy · 2 idle", or "No AI coding sessions running".
+/// "3 sessions · 1 busy · 2 idle", "5 sessions (2 helpers) · 1 busy ·
+/// 4 idle", or "No AI coding sessions running".
 pub fn session_count(sessions: &[Session]) -> String {
     let busy = busy_count(sessions);
     let idle = sessions.iter().filter(|s| s.status == "idle").count();
-    match sessions.len() {
-        0 => "No AI coding sessions running".to_string(),
-        1 => format!("1 session · {busy} busy · {idle} idle"),
-        n => format!("{n} sessions · {busy} busy · {idle} idle"),
+    if sessions.is_empty() {
+        return "No AI coding sessions running".to_string();
     }
+    format!(
+        "{} · {busy} busy · {idle} idle",
+        crate::helpers::session_words(sessions)
+    )
 }
 
 /// The simple menu's top line: the session count, then CPU and GPU, e.g.
@@ -247,23 +250,42 @@ pub fn machine_lines(m: &Machine) -> Vec<String> {
 /// than one project (git repository), each project's sessions sit under a
 /// greyed-out line naming it. Sessions inside Docker containers are greyed
 /// out too: there's no window on this computer to jump to.
+///
+/// A helper agent (see helpers.rs) is indented under its parent
+/// ("    └ ●  Run the tests"). Clicking it jumps to the parent's window,
+/// since that's where the helper's work shows up.
 fn session_lines(sessions: &[Session], full: bool) -> Vec<Line> {
     let mixed = mixed(sessions);
     let groups = project::group(sessions);
+    let depths: std::collections::HashMap<u32, usize> = sessions
+        .iter()
+        .map(|s| s.pid)
+        .zip(crate::helpers::depths(sessions))
+        .collect();
     let mut out = Vec::new();
     for g in &groups {
         if groups.len() > 1 {
             out.push(Line::info(format!("project:{}", g.dir), g.name));
         }
         for s in &g.sessions {
+            let text = if full {
+                full_text(s, mixed)
+            } else {
+                short_text(s, mixed)
+            };
+            let depth = depths.get(&s.pid).copied().unwrap_or(0);
             out.push(Line {
                 key: format!("session:{}", s.pid),
-                text: if full {
-                    full_text(s, mixed)
+                text: if depth > 0 {
+                    format!("{}└ {text}", "    ".repeat(depth))
                 } else {
-                    short_text(s, mixed)
+                    text
                 },
-                jump: s.host.container.is_none().then_some(s.pid),
+                jump: s
+                    .host
+                    .container
+                    .is_none()
+                    .then(|| crate::helpers::top_level(sessions, s.pid)),
             });
         }
     }
@@ -336,6 +358,7 @@ mod tests {
     fn session(pid: u32, status: &str, project: &str) -> Session {
         Session {
             pid,
+            parent_pid: None,
             agent: "claude".into(),
             agent_name: "Claude Code".into(),
             app: "Ghostty / tmux".into(),
@@ -530,6 +553,38 @@ mod tests {
         assert!(l.details[1].iter().all(|x| x.jump.is_none()));
         assert_eq!(l.details[2][0].text, "Local models");
         assert_eq!(l.lines().count(), 1 + 2 + 1 + 2 + 2);
+    }
+
+    #[test]
+    fn helpers_are_indented_and_jump_to_their_parent() {
+        let mut helper = session(34, "busy", "a");
+        helper.parent_pid = Some(12);
+        helper.name = "Run the tests".into();
+        let mut helpers_helper = session(35, "idle", "b");
+        helpers_helper.parent_pid = Some(34);
+        helpers_helper.name = "Check the docs".into();
+        let s = crate::helpers::order(vec![helper, session(12, "busy", "a"), helpers_helper]);
+        let l = layout(&s, &[], Some(&machine()), SIMPLE);
+        assert_eq!(
+            texts(&l.main),
+            vec![
+                vec!["3 sessions (2 helpers) · 2 busy · 1 idle · CPU 23% · GPU 11%"],
+                vec![
+                    "●  Add login page — Ghostty",
+                    "    └ ●  Run the tests — Ghostty",
+                    "        └ ○  Check the docs — Ghostty",
+                ],
+            ]
+        );
+        // Every line jumps to the top-level session's window.
+        assert!(l.main[1].iter().all(|x| x.jump == Some(12)));
+        // Each keeps its own key, so the menu can tell them apart.
+        assert_eq!(l.main[1][2].key, "session:35");
+        // The helper in another project stays under its parent: no
+        // project headings.
+        assert_eq!(l.main[1].len(), 3);
+        // Details show the full lines, indented the same way.
+        assert!(l.details[1][1].text.starts_with("    └ ●  Run the tests"));
     }
 
     #[test]

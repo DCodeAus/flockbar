@@ -90,14 +90,19 @@ pub struct Group<'a> {
 /// the newest session comes first), and sessions keep their order inside
 /// each project. Projects are told apart by folder, so two different
 /// repositories that happen to share a name stay separate.
+///
+/// A helper agent (see helpers.rs) goes in its parent's project, even if
+/// it's working in another folder, so it stays right under its parent.
 pub fn group(sessions: &[Session]) -> Vec<Group<'_>> {
     let mut groups: Vec<Group> = Vec::new();
     for s in sessions {
-        match groups.iter_mut().find(|g| g.dir == s.project_dir) {
+        let top = crate::helpers::top_level(sessions, s.pid);
+        let home = sessions.iter().find(|x| x.pid == top).unwrap_or(s);
+        match groups.iter_mut().find(|g| g.dir == home.project_dir) {
             Some(g) => g.sessions.push(s),
             None => groups.push(Group {
-                name: &s.project,
-                dir: &s.project_dir,
+                name: &home.project,
+                dir: &home.project_dir,
                 sessions: vec![s],
             }),
         }

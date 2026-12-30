@@ -26,6 +26,8 @@ use std::collections::BTreeSet;
 /// into the session); `host` is deliberately left out of the output.
 const FIELDS: &[(&str, &[&str])] = &[
     ("pid", &["number"]),
+    // Added with helper agents: the session that started this one, or null.
+    ("parent_pid", &["number", "null"]),
     ("agent", &["string"]),
     ("agent_name", &["string"]),
     ("app", &["string"]),
@@ -90,6 +92,7 @@ fn check(session: &Value) {
 fn session_fields_are_pinned() {
     let s = flockbar::Session {
         pid: 42,
+        parent_pid: None,
         agent: "claude".into(),
         agent_name: "Claude Code".into(),
         app: "Ghostty".into(),
@@ -121,6 +124,17 @@ fn session_fields_are_pinned() {
     let v = serde_json::to_value(&no_tty).unwrap();
     check(&v);
     assert_eq!(v["tty"], Value::Null);
+    // A session nobody started has `"parent_pid": null`; a helper agent
+    // names the session that started it.
+    assert_eq!(v["parent_pid"], Value::Null);
+    let helper = flockbar::Session {
+        pid: 43,
+        parent_pid: Some(42),
+        ..no_tty
+    };
+    let v = serde_json::to_value(&helper).unwrap();
+    check(&v);
+    assert_eq!(v["parent_pid"], 42);
 }
 
 /// The real program's output, with a stand-in Claude Code session.

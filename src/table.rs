@@ -79,6 +79,26 @@ impl Col {
     }
 }
 
+/// A cell's text for a session `depth` levels below the top (0 for an
+/// ordinary session): only NAME changes for helpers.
+fn cell_at(c: Col, s: &Session, depth: usize) -> String {
+    match c {
+        Col::Name if depth > 0 => helper_name(s, depth),
+        _ => c.cell(s),
+    }
+}
+
+/// A helper agent's NAME cell: "└ Run the tests", indented two spaces for
+/// each level below the first.
+fn helper_name(s: &Session, depth: usize) -> String {
+    let name = if s.name.is_empty() {
+        &s.agent_name
+    } else {
+        &s.name
+    };
+    format!("{}└ {}", "  ".repeat(depth - 1), safe(name))
+}
+
 /// Outside text, cleaned of control characters, as an owned String.
 fn safe(s: &str) -> String {
     safe_text(s).into_owned()
@@ -163,10 +183,15 @@ fn render_with(
         cols.retain(|c| *c != optional);
     }
 
-    // 2. One row of cells per session.
+    // 2. One row of cells per session. A helper agent (see helpers.rs)
+    //    sits under its parent with "└ " before its name, indented two
+    //    more spaces for each level. A helper with no name of its own
+    //    (tools other than Claude Code) shows its tool's name instead.
+    let depths = crate::helpers::depths(sessions);
     let mut rows: Vec<Vec<String>> = sessions
         .iter()
-        .map(|s| cols.iter().map(|c| c.cell(s)).collect())
+        .zip(&depths)
+        .map(|(s, &depth)| cols.iter().map(|c| cell_at(*c, s, depth)).collect())
         .collect();
 
     // 3b. Each column is as wide as its widest value...
@@ -248,14 +273,11 @@ fn render_with(
             .collect::<Vec<_>>()
             .join(", ")
     };
+    // "5 sessions (2 helpers)": helpers are mentioned only when there are
+    // some.
     let mut footer = format!(
-        "{} {} · {busy} busy · {idle} idle · {}",
-        sessions.len(),
-        if sessions.len() == 1 {
-            "session"
-        } else {
-            "sessions"
-        },
+        "{} · {busy} busy · {idle} idle · {}",
+        crate::helpers::session_words(sessions),
         count(&per_app)
     );
     if per_agent.len() > 1 {
@@ -308,10 +330,12 @@ pub fn model_lines(servers: &[crate::models::ModelServer], colour: bool) -> Vec<
 /// The narrowest these columns could possibly be: every column at full
 /// width except NAME and FOLDER, which can shrink to MIN_TEXT.
 fn min_width(cols: &[Col], sessions: &[Session]) -> usize {
+    let depths = crate::helpers::depths(sessions);
     let widest = |c: Col| {
         sessions
             .iter()
-            .map(|s| c.cell(s).chars().count())
+            .zip(&depths)
+            .map(|(s, &d)| cell_at(c, s, d).chars().count())
             .chain([c.header().len()])
             .max()
             .unwrap_or(0)
@@ -407,6 +431,7 @@ mod tests {
     fn session(name: &str, status: &str, cwd: &str) -> Session {
         Session {
             pid: 4242,
+            parent_pid: None,
             agent: "claude".into(),
             agent_name: "Claude Code".into(),
             app: "Ghostty".into(),
@@ -580,6 +605,49 @@ mod tests {
     }
 
     #[test]
+    fn helpers_sit_under_their_parent() {
+        let mut parent = session("Add login page", "busy", "/Users/sam/code/app");
+        parent.pid = 12;
+        let mut helper = session("Run the tests", "busy", "/Users/sam/code/app");
+        helper.pid = 34;
+        helper.parent_pid = Some(12);
+        let mut codex = session("", "?", "/Users/sam/code/other");
+        codex.pid = 35;
+        codex.parent_pid = Some(34);
+        codex.agent = "codex".into();
+        codex.agent_name = "Codex CLI".into();
+        let mut other = session("Write docs", "idle", "/Users/sam/code/site");
+        other.pid = 50;
+        let s = crate::helpers::order(vec![other, helper, codex, parent]);
+
+        let lines = render(&s, 200, false, None);
+        assert!(lines[1].starts_with("50 ") && lines[1].ends_with("Write docs"));
+        assert!(lines[2].starts_with("12 ") && lines[2].ends_with("Add login page"));
+        assert!(lines[3].starts_with("34 ") && lines[3].ends_with("└ Run the tests"));
+        assert!(lines[4].starts_with("35 ") && lines[4].ends_with("  └ Codex CLI"));
+        assert!(
+            lines
+                .last()
+                .unwrap()
+                .starts_with("4 sessions (2 helpers) · 2 busy"),
+            "got: {lines:?}"
+        );
+
+        // By project, the helpers stay under their parent even though the
+        // Codex helper works in another folder.
+        let lines = render_by_project(&s, 200, false, None);
+        let app = lines
+            .iter()
+            .position(|l| l.starts_with("app · "))
+            .unwrap_or_else(|| panic!("no app heading in {lines:?}"));
+        assert!(lines[app].contains("3 sessions"), "got: {}", lines[app]);
+        assert!(lines[app + 1].starts_with("12 "));
+        assert!(lines[app + 2].ends_with("└ Run the tests"));
+        assert!(lines[app + 3].ends_with("└ Codex CLI"));
+        assert!(!lines.iter().any(|l| l.starts_with("other · ")));
+    }
+
+    #[test]
     fn by_project_fits_narrow_window() {
         let mut s = session("x", "idle", "/srv/a-very-long-project-folder-name-indeed");
         s.project = "a-very-long-project-folder-name-indeed".into();
@@ -634,6 +702,7 @@ mod props {
             .prop_map(
                 |(pid, agent, app, tty, status, name, cwd, uptime, (cpu, mem))| Session {
                     pid,
+                    parent_pid: None,
                     agent: agent.into(),
                     agent_name: format!("{agent} tool"),
                     app,
@@ -661,6 +730,7 @@ mod props {
     fn sessions_one() -> Session {
         Session {
             pid: 1,
+            parent_pid: None,
             agent: "claude".into(),
             agent_name: "Claude Code".into(),
             app: String::new(),

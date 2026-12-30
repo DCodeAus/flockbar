@@ -527,9 +527,20 @@ pub fn column(header: &str, row: &str, title: &str) -> String {
 }
 
 /// The footer's numbers: (sessions, busy, idle), from
-/// "3 sessions · 1 busy · 2 idle · Ghostty 3".
+/// "3 sessions · 1 busy · 2 idle · Ghostty 3". A helper count after the
+/// sessions ("5 sessions (2 helpers)") is allowed and left out: stand-ins
+/// started from inside a real Claude Code session count as its helpers.
 pub fn footer_counts(footer: &str) -> (usize, usize, usize) {
-    let parts: Vec<&str> = footer.split(" · ").collect();
+    let mut parts: Vec<&str> = footer.split(" · ").collect();
+    if let Some(first) = parts.first_mut() {
+        if let Some((sessions, rest)) = first.split_once(" (") {
+            assert!(
+                rest.ends_with(" helper)") || rest.ends_with(" helpers)"),
+                "odd footer part {first:?} in: {footer}"
+            );
+            *first = sessions;
+        }
+    }
     let num = |i: usize, words: &[&str]| -> usize {
         let p = parts
             .get(i)

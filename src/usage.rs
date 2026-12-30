@@ -134,20 +134,24 @@ impl Sampler {
     /// CPU and memory of `pid` plus all its descendants. `children` maps a
     /// process id to the ids of the processes it started.
     pub fn tree(&self, pid: u32, children: &HashMap<u32, Vec<u32>>) -> Usage {
+        self.tree_without(pid, children, &std::collections::HashSet::new())
+    }
+
+    /// Like `tree`, but leaves out the processes in `skip` and everything
+    /// they started. Sessions use this to leave out their helper agents
+    /// (see helpers.rs): each helper has its own row with its own CPU and
+    /// memory, so counting it in the parent's row too would count it twice.
+    pub fn tree_without(
+        &self,
+        pid: u32,
+        children: &HashMap<u32, Vec<u32>>,
+        skip: &std::collections::HashSet<u32>,
+    ) -> Usage {
         let mut total = Usage::default();
-        let mut stack = vec![pid];
-        let mut seen = std::collections::HashSet::new();
-        while let Some(p) = stack.pop() {
-            // `seen` guards against loops if process ids get reused.
-            if !seen.insert(p) {
-                continue;
-            }
+        for p in tree_pids(pid, children, skip) {
             let u = self.process(p);
             total.cpu_percent += u.cpu_percent;
             total.memory_bytes += u.memory_bytes;
-            if let Some(kids) = children.get(&p) {
-                stack.extend(kids);
-            }
         }
         total
     }
@@ -169,6 +173,29 @@ impl Sampler {
         }
         m
     }
+}
+
+/// `pid` and every process below it, except those in `skip` and what they
+/// started. `pid` itself is always included, even if it's in `skip`.
+fn tree_pids(
+    pid: u32,
+    children: &HashMap<u32, Vec<u32>>,
+    skip: &std::collections::HashSet<u32>,
+) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut stack = vec![pid];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(p) = stack.pop() {
+        // `seen` guards against loops if process ids get reused.
+        if !seen.insert(p) || (p != pid && skip.contains(&p)) {
+            continue;
+        }
+        out.push(p);
+        if let Some(kids) = children.get(&p) {
+            stack.extend(kids);
+        }
+    }
+    out
 }
 
 /// 268_435_456 -> "256 MB", 19_542_101_000 -> "18.2 GB".
@@ -566,6 +593,25 @@ mod tests {
         kids.insert(1, vec![2, 3]);
         kids.insert(3, vec![1]); // a loop, as if an id had been reused
         assert_eq!(s.tree(1, &kids), Usage::default());
+    }
+
+    #[test]
+    fn tree_leaves_out_helpers_and_what_they_started() {
+        // 1 -> 2 (a shell) -> 3 (a helper agent) -> 4 (the helper's tool)
+        let mut kids = HashMap::new();
+        kids.insert(1, vec![2]);
+        kids.insert(2, vec![3]);
+        kids.insert(3, vec![4]);
+        let none = std::collections::HashSet::new();
+        let helpers: std::collections::HashSet<u32> = [3].into();
+        let mut all = tree_pids(1, &kids, &none);
+        all.sort();
+        assert_eq!(all, [1, 2, 3, 4]);
+        assert_eq!(tree_pids(1, &kids, &helpers), [1, 2]);
+        // The helper's own row still counts itself and what it started.
+        let mut own = tree_pids(3, &kids, &helpers);
+        own.sort();
+        assert_eq!(own, [3, 4]);
     }
 
     #[test]

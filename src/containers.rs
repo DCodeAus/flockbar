@@ -142,6 +142,7 @@ fn to_session(c: &Container, p: &Proc, agent: &agents::Agent) -> Session {
     let label = format!("Docker: {}", c.name);
     Session {
         pid: p.pid,
+        parent_pid: None,
         agent: agent.id.into(),
         agent_name: agent.name.into(),
         app: label.clone(),

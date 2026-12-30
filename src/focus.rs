@@ -275,6 +275,7 @@ mod tests {
     fn session(label: &str, exe: Option<&str>, tty: Option<&str>, name: &str) -> Session {
         Session {
             pid: 1,
+            parent_pid: None,
             agent: "claude".into(),
             agent_name: "Claude Code".into(),
             app: label.into(),

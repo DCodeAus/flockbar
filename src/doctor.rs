@@ -540,9 +540,17 @@ fn finding(procs: &[Proc], found: &[Session]) -> Section {
         lines.push(Line::new(
             Level::Ok,
             format!(
-                "{} found: {}",
+                "{} found: {}{}",
                 plural(found.len(), "AI coding session", "AI coding sessions"),
-                count_by_tool(found)
+                count_by_tool(found),
+                // Helper agents (see helpers.rs), only when there are some.
+                match crate::helpers::count(found) {
+                    0 => String::new(),
+                    n => format!(
+                        " ({} started by another session)",
+                        plural(n, "helper", "helpers")
+                    ),
+                }
             ),
         ));
     }
@@ -1226,6 +1234,7 @@ mod tests {
         let mut r = Redactor::new(true, Some("/Users/sam".into()));
         let s = Session {
             pid: 42,
+            parent_pid: None,
             agent: "claude".into(),
             agent_name: "Claude Code".into(),
             app: "Ghostty / tmux clientwork:1.0".into(),
@@ -1363,6 +1372,7 @@ mod tests {
     fn counts_sessions_by_tool() {
         let mk = |agent: &str| Session {
             pid: 1,
+            parent_pid: None,
             agent: agent.into(),
             agent_name: String::new(),
             app: String::new(),
@@ -1383,5 +1393,26 @@ mod tests {
         let found = [mk("codex"), mk("claude"), mk("claude")];
         assert_eq!(count_by_tool(&found), "2 Claude Code, 1 Codex CLI");
         assert_eq!(count_by_tool(&[]), "");
+    }
+
+    #[test]
+    fn finding_sessions_mentions_helpers() {
+        let mk = |pid: u32, parent: Option<u32>| Session {
+            parent_pid: parent,
+            agent: "claude".into(),
+            ..crate::helpers::tests::session(pid, None)
+        };
+        let text = |found: &[Session]| {
+            finding(&[crate::procs::fake(1, 0, "x", "x")], found).lines[1]
+                .text
+                .clone()
+        };
+        let one = [mk(12, None)];
+        assert_eq!(text(&one), "1 AI coding session found: 1 Claude Code");
+        let three = [mk(12, None), mk(34, Some(12)), mk(35, Some(12))];
+        assert_eq!(
+            text(&three),
+            "3 AI coding sessions found: 3 Claude Code (2 helpers started by another session)"
+        );
     }
 }

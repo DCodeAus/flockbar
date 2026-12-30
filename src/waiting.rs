@@ -13,6 +13,11 @@
 //! WHICH TOOLS
 //!   Only Claude Code reports busy/idle (see sessions.rs), so only Claude
 //!   Code sessions can trigger this. Other tools show "?" and never do.
+//!
+//! HELPERS DON'T WAIT FOR YOU
+//!   A helper agent (a session started by another session, see helpers.rs)
+//!   reports back to the session that started it, not to you. So helpers
+//!   never trigger a notification; only top-level sessions do.
 
 use crate::Session;
 use std::collections::HashMap;
@@ -39,7 +44,8 @@ impl Watcher {
     /// from busy to idle after working for at least the minimum time.
     pub fn update(&mut self, sessions: &[Session], now: u64) -> Vec<Session> {
         let mut finished = Vec::new();
-        for s in sessions {
+        // Helpers are skipped entirely (see the note at the top).
+        for s in sessions.iter().filter(|s| s.parent_pid.is_none()) {
             let key = key(s);
             match s.status.as_str() {
                 "busy" => {
@@ -109,6 +115,7 @@ mod tests {
     fn session(pid: u32, status: &str) -> Session {
         Session {
             pid,
+            parent_pid: None,
             agent: "claude".into(),
             agent_name: "Claude Code".into(),
             app: "Ghostty".into(),
@@ -182,6 +189,23 @@ mod tests {
     }
 
     #[test]
+    fn helpers_never_say_they_are_waiting() {
+        let mut w = Watcher::new(20);
+        let mut helper = session(34, "busy");
+        helper.parent_pid = Some(12);
+        let parent = session(12, "busy");
+        w.update(&[parent.clone(), helper.clone()], 100);
+        helper.status = "idle".into();
+        // The helper finished a long turn: no notification for it.
+        assert!(w.update(&[parent.clone(), helper.clone()], 200).is_empty());
+        // The parent finishing still notifies.
+        let mut parent = parent;
+        parent.status = "idle".into();
+        let done = w.update(&[parent, helper], 210);
+        assert_eq!(done.iter().map(|s| s.pid).collect::<Vec<_>>(), [12]);
+    }
+
+    #[test]
     fn wording_leaves_out_an_unknown_app() {
         let mut s = session(1, "idle");
         s.app = "unknown".into();
@@ -222,6 +246,7 @@ mod props {
     fn session(pid: u32, id: &str, status: &str) -> Session {
         Session {
             pid,
+            parent_pid: None,
             agent: "claude".into(),
             agent_name: "Claude Code".into(),
             app: String::new(),
