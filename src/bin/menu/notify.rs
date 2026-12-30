@@ -301,39 +301,44 @@ if (-not $app) { $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShel
 // Windows build still checks it compiles.
 #[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
 mod other {
-    pub struct Notifier {
-        /// Full path of `notify-send`.
-        tool: String,
-    }
+    /// How long `notify-send` may take. It normally hands the message to
+    /// the desktop's notification service and exits at once; if that
+    /// service is stuck, it's stopped after this long, so a waiting
+    /// program (and the thread waiting for it) can't pile up with every
+    /// notification.
+    const NOTIFY_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    pub struct Notifier;
 
     impl Notifier {
         /// Returns None if `notify-send` isn't installed in a system
         /// folder (PATH is never searched; see procs::find_tool).
         pub fn start() -> Option<Self> {
-            flockbar::procs::find_tool("notify-send").map(|tool| Notifier { tool })
+            flockbar::procs::find_tool("notify-send").map(|_| Notifier)
         }
 
         pub fn send(&self, title: &str, body: &str, _pid: u32) {
-            let tool = self.tool.clone();
             let (title, body) = (title.to_string(), body.to_string());
-            // Run it on a short-lived thread that waits for it to finish:
-            // on Linux a finished program that nobody waits for lingers in
-            // the process list (a "zombie"). The text goes in as separate
-            // arguments, never through a shell, and after "--" so a session
-            // name starting with "-" can't be read as an option.
+            // Run it on a short-lived thread that waits for it to finish
+            // (on Linux a finished program that nobody waits for lingers in
+            // the process list, a "zombie"), for at most NOTIFY_LIMIT
+            // (procs::run_for stops it after that). It's found by name in
+            // the system folders, like every other tool. The text goes in
+            // as separate arguments, never through a shell, and after "--"
+            // so a session name starting with "-" can't be read as an
+            // option.
             std::thread::spawn(move || {
-                let _ = std::process::Command::new(tool)
-                    .args([
+                let _ = flockbar::procs::run_for(
+                    "notify-send",
+                    &[
                         "--app-name=Flockbar",
                         "--icon=flockbar",
                         "--",
                         &title,
                         &body,
-                    ])
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
+                    ],
+                    NOTIFY_LIMIT,
+                );
             });
         }
     }
