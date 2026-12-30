@@ -24,29 +24,30 @@ const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(windows)]
 const RUN_NAME: &str = "Flockbar";
 
-/// Run Windows' own `reg.exe` (by full path, without a console window).
-/// Found the same way as every other system tool (procs::find_tool, in
-/// the Windows folder), never by bare name: that would search the current
-/// folder and PATH, where a planted `reg.exe` could run instead. If it
-/// can't be found, this fails and "Open at login" shows as unavailable.
-/// Also used by notify.rs. True if it succeeded.
+/// How long a `reg.exe` call may take. It normally answers at once, but
+/// these calls run on the app's main thread (building the menu, ticking
+/// the box), so a stuck one must not freeze the menu.
+#[cfg(windows)]
+const REG_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Run Windows' own `reg.exe` (by full path, without a console window,
+/// with REG_LIMIT). Found the same way as every other system tool
+/// (procs::find_tool, in the Windows folder, through procs::run_status_for),
+/// never by bare name: that would search the current folder and PATH,
+/// where a planted `reg.exe` could run instead. If it can't be found, or
+/// takes too long, this fails and "Open at login" shows as unavailable or
+/// off. Also used by notify.rs. True if it succeeded.
 #[cfg(windows)]
 pub fn reg(args: &[&str]) -> bool {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let Some(exe) = flockbar::procs::find_tool("reg.exe") else {
-        return false;
-    };
-    std::process::Command::new(exe)
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    matches!(
+        flockbar::procs::run_status_for("reg.exe", args, REG_LIMIT),
+        Some((true, _))
+    )
 }
 
 /// Can "Open at login" be changed here? Only Windows can be missing what
-/// it needs (`reg.exe`, if the SystemRoot variable isn't set).
+/// it needs (`reg.exe`, if the SystemRoot variable isn't set, so
+/// procs::find_tool can't find it).
 pub fn available() -> bool {
     #[cfg(windows)]
     {
@@ -58,22 +59,41 @@ pub fn available() -> bool {
     }
 }
 
-/// Like `reg`, but returns what it printed (None if it failed). Used by
-/// notify.rs to read the registered `flockbar:` link command.
+/// Like `reg`, but returns what it printed (None if it failed or took
+/// too long). Used by notify.rs to read the registered `flockbar:` link
+/// command.
 #[cfg(windows)]
 pub fn reg_output(args: &[&str]) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    // Found by full path, like `reg` above.
-    let exe = flockbar::procs::find_tool("reg.exe")?;
-    let out = std::process::Command::new(exe)
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    match flockbar::procs::run_status_for("reg.exe", args, REG_LIMIT) {
+        Some((true, out)) => Some(out),
+        _ => None,
+    }
+}
+
+/// Windows: the last answer from the registry about starting at sign-in
+/// (0 not asked yet, 1 off, 2 on). The menu is built often (every time a
+/// session comes or goes), so rather than run `reg.exe` each time, it's
+/// asked once and again only when the box is ticked or unticked (see
+/// `refresh`). Something else changing the startup list meanwhile (Task
+/// Manager's Startup tab, say) shows after the next tick or restart.
+#[cfg(windows)]
+static REG_IS_ON: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Ask again whether the app starts at login, after changing it. Only
+/// Windows keeps an answer (see REG_IS_ON); macOS and Linux always ask
+/// afresh, which is quick there (a call into macOS, or reading one small
+/// file) and catches an approval made in System Settings.
+pub fn refresh() -> bool {
+    #[cfg(windows)]
+    {
+        let on = reg(&["query", RUN_KEY, "/v", RUN_NAME]);
+        REG_IS_ON.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+        on
+    }
+    #[cfg(not(windows))]
+    {
+        is_on()
+    }
 }
 
 /// Will the app start at login?
@@ -84,7 +104,10 @@ pub fn is_on() -> bool {
     }
     #[cfg(windows)]
     {
-        reg(&["query", RUN_KEY, "/v", RUN_NAME])
+        match REG_IS_ON.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => refresh(),
+            known => known == 2,
+        }
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {

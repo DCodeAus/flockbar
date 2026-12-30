@@ -463,10 +463,13 @@ fn main() {
                 "login" => {
                     // Flip the setting, then show what actually happened
                     // (macOS may need it approving in System Settings).
-                    let want = !login::is_on();
+                    // Asked afresh both times (`refresh`), since Windows
+                    // otherwise reuses its last answer (see login.rs).
+                    let want = !login::refresh();
                     let _ = login::set(want);
+                    let on = login::refresh();
                     if let Some(s) = &shown {
-                        s.login.set_checked(login::is_on());
+                        s.login.set_checked(on);
                         s.login.set_text(login::menu_text());
                     }
                 }

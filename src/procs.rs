@@ -431,6 +431,18 @@ const DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_millis(200);
 /// (containers.rs has its own version for Docker, which shares one
 /// deadline across several calls.)
 pub fn run_for(cmd: &str, args: &[&str], limit: std::time::Duration) -> Option<String> {
+    run_status_for(cmd, args, limit).map(|(_, out)| out)
+}
+
+/// Like `run_for`, but also says whether the tool succeeded (exit code
+/// 0), for tools whose answer is in their exit code rather than their
+/// output: `reg query` for a missing value, say, prints nothing and exits
+/// with 1. None in the same cases as `run_for`.
+pub fn run_status_for(
+    cmd: &str,
+    args: &[&str],
+    limit: std::time::Duration,
+) -> Option<(bool, String)> {
     use std::io::Read;
     use std::process::Stdio;
     let mut command = Command::new(system_tool(cmd));
@@ -458,9 +470,9 @@ pub fn run_for(cmd: &str, args: &[&str], limit: std::time::Duration) -> Option<S
         let _ = send.send(buf);
     });
     let deadline = std::time::Instant::now() + limit;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
@@ -474,7 +486,7 @@ pub fn run_for(cmd: &str, args: &[&str], limit: std::time::Duration) -> Option<S
                 return None;
             }
         }
-    }
+    };
     // It has exited. Its output is normally complete at once, but a
     // program it left running in the background could hold the pipe open
     // for ever, so wait only until the time limit (or at least
@@ -486,7 +498,7 @@ pub fn run_for(cmd: &str, args: &[&str], limit: std::time::Duration) -> Option<S
         .saturating_duration_since(std::time::Instant::now())
         .max(DRAIN_LIMIT);
     let out = output.recv_timeout(wait).ok()?;
-    Some(String::from_utf8_lossy(&out).into_owned())
+    Some((status.success(), String::from_utf8_lossy(&out).into_owned()))
 }
 
 /// PowerShell's -EncodedCommand format: the script as UTF-16 (little
@@ -611,6 +623,16 @@ mod tests {
         // A non-zero exit still gives the output (here, none).
         assert_eq!(run_for("false", &[], limit).as_deref(), Some(""));
         assert_eq!(run_for("no-such-tool-here", &[], limit), None);
+        // run_status_for also says whether it succeeded.
+        assert_eq!(
+            run_status_for("echo", &["hi"], limit),
+            Some((true, "hi\n".to_string()))
+        );
+        assert_eq!(
+            run_status_for("false", &[], limit),
+            Some((false, String::new()))
+        );
+        assert_eq!(run_status_for("no-such-tool-here", &[], limit), None);
         // A tool that takes too long is stopped and gives nothing.
         let started = Instant::now();
         assert_eq!(run_for("sleep", &["10"], Duration::from_millis(200)), None);
