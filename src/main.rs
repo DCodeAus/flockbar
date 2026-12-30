@@ -1,4 +1,4 @@
-//! flockbar — list every AI coding session running on this machine.
+//! flockbar: list every AI coding session running on this machine.
 //!
 //! WHAT IT DOES
 //!   Shows one row per running session of Claude Code (and other AI coding

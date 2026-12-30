@@ -96,7 +96,7 @@ pub struct Report {
 
 /// The note at the bottom, so people know what they're sharing.
 pub const FOOTER: &str = "Paste this into a bug report. It contains no conversation content; \
-session names and folders are included — remove any you'd rather not share.";
+it does include session names and folders, so remove any you'd rather not share.";
 
 /// The same note when `--redact` was used.
 pub const FOOTER_REDACTED: &str = "Paste this into a bug report. It contains no conversation \

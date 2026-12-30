@@ -271,6 +271,9 @@ mod tests {
         );
     }
 
+    // XDG folders are a Linux idea, and the test uses Unix-style paths
+    // ("/cfg" isn't a full path on Windows, which needs a drive letter).
+    #[cfg(unix)]
     #[test]
     fn xdg_folders() {
         let home = Some(OsString::from("/home/sam"));
