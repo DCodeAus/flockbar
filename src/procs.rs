@@ -443,11 +443,21 @@ pub fn run_status_for(
     args: &[&str],
     limit: std::time::Duration,
 ) -> Option<(bool, String)> {
+    let mut command = Command::new(system_tool(cmd));
+    command.args(args);
+    run_command_for(command, limit)
+}
+
+/// Like `run_status_for`, but takes a ready-made command (its program
+/// already found by full path, through `system_tool`), for callers that
+/// also set environment variables: the Windows notifications pass their
+/// text to PowerShell that way, never in the script. Its input is
+/// nothing, its errors are thrown away, and on Windows no console window
+/// shows.
+pub fn run_command_for(mut command: Command, limit: std::time::Duration) -> Option<(bool, String)> {
     use std::io::Read;
     use std::process::Stdio;
-    let mut command = Command::new(system_tool(cmd));
     command
-        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

@@ -225,6 +225,11 @@ if (-not $app) { $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShel
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show($toast)
 "#;
 
+    /// How long PowerShell may take to show a toast. Starting it and
+    /// loading Windows' notification library can take a few seconds on
+    /// a busy or slow computer, so this is longer than notify-send's.
+    const TOAST_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
     pub struct Notifier {
         /// Whether install.ps1 registered Flockbar's notification identity
         /// and link type, so toasts can be shown as Flockbar and clicked.
@@ -264,8 +269,6 @@ if (-not $app) { $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShel
         }
 
         pub fn send(&self, title: &str, body: &str, pid: u32) {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             let mut cmd =
                 std::process::Command::new(flockbar::procs::system_tool("powershell.exe"));
             cmd.args([
@@ -275,8 +278,8 @@ if (-not $app) { $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShel
                 &flockbar::procs::encode_powershell(SCRIPT),
             ])
             .env("FB_TITLE", title)
-            .env("FB_BODY", body)
-            .creation_flags(CREATE_NO_WINDOW);
+            .env("FB_BODY", body);
+            // (procs::run_command_for hides the console window.)
             if self.clickable {
                 cmd.env("FB_APP", session_link::APP_ID);
                 // A note that isn't about a session (id 0) gets no link,
@@ -290,7 +293,13 @@ if (-not $app) { $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShel
                 // Not inherited from anywhere by accident.
                 cmd.env_remove("FB_APP").env_remove("FB_LAUNCH");
             }
-            let _ = cmd.spawn();
+            // On a short-lived thread, so the menu never waits for it, and
+            // with a time limit: PowerShell normally shows the toast and
+            // exits within a second or two, but a stuck one is stopped
+            // rather than left running with every notification.
+            std::thread::spawn(move || {
+                let _ = flockbar::procs::run_command_for(cmd, TOAST_LIMIT);
+            });
         }
     }
 }
