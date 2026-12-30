@@ -315,6 +315,8 @@ report it privately (**Security › Report a vulnerability** on GitHub).
 
 ## Where to start
 
+New to Rust or to this codebase? Read [Onboarding](docs/ONBOARDING.md) first.
+
 Look for issues labelled
 [**good first issue**](https://github.com/DCodeAus/flockbar/labels/good%20first%20issue).
 If you'd like to work on one, say so in the issue so nobody doubles up. Bug
