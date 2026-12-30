@@ -110,9 +110,15 @@ fn main() {
     // This copy does the jump itself rather than asking the running tray
     // app to: Windows is stricter about which programs may bring another
     // window to the front, and one that a click has just started is the
-    // most likely to be allowed. Windows only; elsewhere the option is
-    // ignored.
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // most likely to be allowed. (The jump itself is done by PowerShell,
+    // and Windows may still refuse it; then the session's app flashes in
+    // the taskbar instead.) Windows only; elsewhere the option is ignored.
+    // An argument that isn't valid text is simply "not our option", so an
+    // odd one can't crash the app.
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.into_string().unwrap_or_default())
+        .collect();
     if let (true, Some(pid)) = (cfg!(windows), flockbar::session_link::from_args(&args)) {
         if let Some(pid) = pid {
             open_session(pid);

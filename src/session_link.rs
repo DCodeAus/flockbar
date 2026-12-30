@@ -65,6 +65,45 @@ pub fn from_args(args: &[String]) -> Option<Option<u32>> {
     }
 }
 
+/// The value `reg.exe query <key> /ve` printed for a key's default value,
+/// or None if there isn't one. Its output looks like
+/// `    (Default)    REG_SZ    "C:\...\flockbar-menu.exe" --open-session "%1"`
+/// (the "(Default)" part is translated on other languages' Windows, so
+/// only the "REG_SZ" column is relied on).
+pub fn reg_default_value(output: &str) -> Option<&str> {
+    output
+        .lines()
+        .find_map(|line| line.split_once("    REG_SZ    "))
+        .map(|(_, value)| value.trim())
+        .filter(|v| !v.is_empty())
+}
+
+/// Does `command` (the registered `flockbar:` link command) start the
+/// program at `exe` the way install.ps1 writes it, that is
+/// `"<exe>" --open-session "%1"`? Windows paths ignore case, and a path
+/// may come with the `\\?\` prefix, so both are allowed for. If another
+/// copy's command is registered, toasts aren't made clickable (they'd
+/// start that other copy).
+pub fn opens_this_copy(command: &str, exe: &str) -> bool {
+    let plain = |p: &str| -> String {
+        let p = p.trim();
+        match p.strip_prefix(r"\\?\") {
+            Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
+            _ => p.to_string(),
+        }
+    };
+    let Some(rest) = command.trim().strip_prefix('"') else {
+        return false;
+    };
+    let Some((program, args)) = rest.split_once('"') else {
+        return false;
+    };
+    let exe = plain(exe);
+    !exe.is_empty()
+        && plain(program).eq_ignore_ascii_case(&exe)
+        && args.trim() == format!("{OPEN_FLAG} \"%1\"")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,6 +152,45 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_registered_command() {
+        let out = "\r\nHKEY_CURRENT_USER\\Software\\Classes\\flockbar\\shell\\open\\command\r\n    (Standard)    REG_SZ    \"C:\\Tools\\flockbar-menu.exe\" --open-session \"%1\"\r\n\r\n";
+        assert_eq!(
+            reg_default_value(out),
+            Some("\"C:\\Tools\\flockbar-menu.exe\" --open-session \"%1\"")
+        );
+        assert_eq!(reg_default_value("ERROR: not found"), None);
+        assert_eq!(reg_default_value("    (Default)    REG_SZ    \r\n"), None);
+    }
+
+    #[test]
+    fn checks_the_command_starts_this_copy() {
+        let exe = r"C:\Users\sam\AppData\Local\Programs\flockbar\flockbar-menu.exe";
+        let cmd = format!("\"{exe}\" --open-session \"%1\"");
+        assert!(opens_this_copy(&cmd, exe));
+        assert!(opens_this_copy(&cmd, &exe.to_uppercase()));
+        assert!(opens_this_copy(&cmd, &format!(r"\\?\{exe}")));
+        assert!(opens_this_copy(
+            &format!("\"\\\\?\\{exe}\" --open-session \"%1\""),
+            exe
+        ));
+        // Another copy, another option, no quotes, or nothing at all.
+        assert!(!opens_this_copy(
+            "\"D:\\Tools\\flockbar-menu.exe\" --open-session \"%1\"",
+            exe
+        ));
+        assert!(!opens_this_copy(
+            &format!("\"{exe}\" --open-session \"%1\" --x"),
+            exe
+        ));
+        assert!(!opens_this_copy(
+            &format!("{exe} --open-session \"%1\""),
+            exe
+        ));
+        assert!(!opens_this_copy("", exe));
+        assert!(!opens_this_copy(&cmd, ""));
+    }
+
+    #[test]
     fn reads_the_command_line() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(from_args(&args(&[])), None);
@@ -134,5 +212,37 @@ mod tests {
             ])),
             Some(None)
         );
+    }
+}
+
+/// Property tests: proptest makes up thousands of inputs and checks that
+/// every link made by `link` reads back, that nothing makes `parse` panic,
+/// and that anything after the number (other than one "/") is refused.
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn links_read_back(pid in 1..=u32::MAX) {
+            prop_assert_eq!(parse(&link(pid)), Some(pid));
+        }
+
+        #[test]
+        fn parse_never_panics(text in any::<String>()) {
+            let _ = parse(&text);
+        }
+
+        #[test]
+        fn parse_never_panics_on_bytes(bytes in proptest::collection::vec(any::<u8>(), 0..64)) {
+            let _ = parse(&String::from_utf8_lossy(&bytes));
+        }
+
+        #[test]
+        fn junk_after_the_number_is_refused(pid in 1..=u32::MAX, junk in "[^/0-9].*|/.+") {
+            let text = format!("{}{}", link(pid), junk);
+            prop_assert_eq!(parse(&text), None);
+        }
     }
 }

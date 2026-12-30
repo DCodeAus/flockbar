@@ -9,9 +9,9 @@
 //! PowerShell. When install.ps1 has registered Flockbar's notification
 //! identity and its `flockbar:` link type, the toast is shown as
 //! "Flockbar" and clicking it opens a session link, which jumps to that
-//! session (see src/session_link.rs). Without them (say, a copy that was
-//! unzipped by hand), it's shown under Windows PowerShell's name and
-//! clicking it does nothing.
+//! session (see src/session_link.rs). Without them, or if the link starts
+//! another copy of Flockbar (say, this one was unzipped by hand), it's
+//! shown under Windows PowerShell's name and clicking it does nothing.
 //!
 //! Linux: the desktop's own notifications, through the standard
 //! `notify-send` command (package libnotify-bin on Debian and Ubuntu,
@@ -219,7 +219,9 @@ if (-not $app) { $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShel
         pub fn start() -> Option<Self> {
             // Both must be there: a toast under an identity Windows doesn't
             // know may not show at all, and a link nobody handles does
-            // nothing. They're checked once, when notifications start.
+            // nothing. The link must also start this same copy (another
+            // install's could be registered instead). They're checked
+            // once, when notifications start.
             let app_id = format!(
                 r"HKCU\Software\Classes\AppUserModelId\{}",
                 session_link::APP_ID
@@ -228,8 +230,16 @@ if (-not $app) { $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShel
                 r"HKCU\Software\Classes\{}\shell\open\command",
                 session_link::SCHEME
             );
-            let clickable =
-                crate::login::reg(&["query", &app_id]) && crate::login::reg(&["query", &command]);
+            let this_copy = std::env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned());
+            let registered = crate::login::reg_output(&["query", &command, "/ve"]);
+            let opens_here = match (registered, this_copy) {
+                (Some(out), Some(exe)) => session_link::reg_default_value(&out)
+                    .is_some_and(|cmd| session_link::opens_this_copy(cmd, &exe)),
+                _ => false,
+            };
+            let clickable = opens_here && crate::login::reg(&["query", &app_id]);
             Some(Notifier { clickable })
         }
 

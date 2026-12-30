@@ -41,6 +41,25 @@ pub fn reg(args: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
+/// Like `reg`, but returns what it printed (None if it failed). Used by
+/// notify.rs to read the registered `flockbar:` link command.
+#[cfg(windows)]
+pub fn reg_output(args: &[&str]) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let exe = std::env::var("SystemRoot")
+        .map(|r| format!(r"{r}\System32\reg.exe"))
+        .unwrap_or_else(|_| "reg.exe".into());
+    let out = std::process::Command::new(exe)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// Will the app start at login?
 pub fn is_on() -> bool {
     #[cfg(target_os = "macos")]

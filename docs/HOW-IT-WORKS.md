@@ -579,15 +579,18 @@ are the part that works differently:
   `flockbar:session/1234`. Clicking it makes Windows open the link, which
   starts `flockbar-menu.exe --open-session "flockbar:session/1234"`. That
   copy checks the link is exactly that shape, looks up the sessions running
-  now, brings session 1234's window forward if it's one of them, and exits
-  without showing a second icon. It does the jump itself (rather than
-  asking the running tray app) because Windows is strict about which
-  programs may bring another window to the front, and one that a click has
-  just started is the most likely to be allowed.
-- **Fallback.** If those registry entries aren't there (a copy unzipped by
-  hand, or installed by an older `install.ps1`), toasts are shown under
-  Windows PowerShell's identity instead: they still appear, but clicking
-  them does nothing.
+  now, and if it's one of them asks PowerShell to bring its window forward
+  (as in step 7), then exits without showing a second icon. It does the
+  jump itself (rather than asking the running tray app) because Windows is
+  strict about which programs may bring another window to the front, and
+  one that a click has just started is the most likely to be allowed.
+  Windows can still refuse; then the session's app flashes in the taskbar
+  instead of coming forward.
+- **Fallback.** If those registry entries aren't there (installed by an
+  older `install.ps1`), or the link starts a different copy of Flockbar
+  (say, this one was unzipped by hand), toasts are shown under Windows
+  PowerShell's identity instead: they still appear, but clicking them does
+  nothing.
 
 **On Linux** the same program is a tray app. What's different there:
 

@@ -113,12 +113,14 @@ your own part of the registry (HKCU, no admin rights):
 link like `flockbar:session/1234`. Any program on your computer can open
 such a link, and so can a web page (browsers ask first), so the tray app
 treats it as untrusted: it accepts only that exact shape with a plain
-number, and the only thing it does is bring forward the window of a
-session that's in its list at that moment. Nothing from the link is run,
+number, and the only thing it does is ask PowerShell to bring forward the
+window of a session that's in its list at that moment (Windows may refuse,
+and flash the app in the taskbar instead). Nothing from the link is run,
 passed to a shell or written anywhere. `flockbar uninstall` removes both
-entries if the link starts the tray app in the same folder. Without them
-(for example a copy unzipped by hand) notifications are shown under
-Windows PowerShell's name and clicking them does nothing.
+entries if the link starts the tray app in the same folder. Without them,
+or if the link starts a different copy (for example one unzipped by hand
+runs while another is installed), notifications are shown under Windows
+PowerShell's name and clicking them does nothing.
 
 ## How releases are built
 
