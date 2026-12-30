@@ -56,10 +56,11 @@ pub fn read() -> Vec<super::Proc> {
             continue;
         };
         // A process that exits while we look is simply left out.
-        let Some(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        // Read as bytes: a program can give itself a name that isn't valid
+        // text, and that mustn't make it vanish from the list.
+        let Some(stat) = std::fs::read(format!("/proc/{pid}/stat"))
             .ok()
-            .as_deref()
-            .and_then(parse_stat)
+            .and_then(|raw| parse_stat_bytes(&raw))
         else {
             continue;
         };
@@ -94,6 +95,13 @@ pub(crate) fn parse_stat(text: &str) -> Option<Stat> {
         // Field 22.
         start_ticks: rest.get(19)?.parse().ok()?,
     })
+}
+
+/// `parse_stat` for the file's raw bytes. Anything that isn't valid text
+/// (only ever the name) becomes the "unknown character" sign, as elsewhere
+/// in Flockbar.
+pub(crate) fn parse_stat_bytes(raw: &[u8]) -> Option<Stat> {
+    parse_stat(&String::from_utf8_lossy(raw))
 }
 
 /// Seconds since the computer started, from /proc/uptime ("12345.67 ...").
@@ -174,6 +182,17 @@ mod tests {
         assert_eq!(s.start_ticks, 55);
         assert!(parse_stat("").is_none());
         assert!(parse_stat("1 (x) S 0").is_none());
+    }
+
+    #[test]
+    fn a_name_that_isnt_text_still_counts() {
+        let mut raw = b"99 (bad".to_vec();
+        raw.extend_from_slice(&[0xff, 0xfe]);
+        raw.extend_from_slice(b"name) S 42 99 99 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777 0 0");
+        let s = parse_stat_bytes(&raw).unwrap();
+        assert_eq!(s.comm, "bad\u{fffd}\u{fffd}name");
+        assert_eq!(s.ppid, 42);
+        assert_eq!(s.start_ticks, 777);
     }
 
     #[test]

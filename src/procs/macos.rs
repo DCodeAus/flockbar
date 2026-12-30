@@ -18,8 +18,10 @@
 //!
 //! The kernel hands back a process's environment variables in the same
 //! buffer as its command line. They're never read: only the command-line
-//! words are taken, and the rest of the buffer is ignored and overwritten
-//! by the next process (see docs/decisions/0002-no-conversation-content.md).
+//! words are taken, and the part of the buffer the kernel filled is wiped
+//! (set to zeroes) straight after each process, and the whole buffer once
+//! more before it's freed, so no other process's environment is left lying
+//! in Flockbar's memory (see docs/decisions/0002-no-conversation-content.md).
 //!
 //! If any of this fails (an empty list), the caller falls back to `ps`.
 
@@ -78,10 +80,27 @@ pub fn read() -> Vec<Proc> {
     // One buffer for every command line, sized to the longest the system
     // allows, so it's not allocated afresh for each process.
     let mut buf = vec![0u8; arg_max()];
-    all_records()
+    let out = all_records()
         .into_iter()
         .map(|r| one(r, now, &mut buf))
-        .collect()
+        .collect();
+    // Each use is already wiped (see command_line); this is a last sweep
+    // before the memory goes back to the system.
+    wipe(&mut buf);
+    out
+}
+
+/// Set every byte to zero in a way the compiler can't skip. An ordinary
+/// fill of memory that's about to be freed or overwritten can be optimised
+/// away as pointless; volatile writes can't be, and the fence stops later
+/// code being moved before them.
+pub(crate) fn wipe(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        // SAFETY: `b` is a valid, aligned, exclusive reference to one byte
+        // of `buf`, so writing through it is sound.
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Turn one record into a Proc, adding its command line and terminal name.
@@ -275,9 +294,16 @@ fn command_line(pid: u32, buf: &mut [u8]) -> Option<Vec<String>> {
         )
     } == 0;
     if !ok {
+        // The kernel refuses (another user's process, or it has exited)
+        // before copying anything, so there's nothing to wipe here.
         return None;
     }
-    parse_procargs(&buf[..len.min(buf.len())])
+    let used = len.min(buf.len());
+    let words = parse_procargs(&buf[..used]);
+    // The words are copied out; wipe what the kernel wrote, environment
+    // included, before the next process.
+    wipe(&mut buf[..used]);
+    words
 }
 
 /// Read the command-line words out of a `KERN_PROCARGS2` buffer. Its
@@ -295,6 +321,14 @@ pub(crate) fn parse_procargs(data: &[u8]) -> Option<Vec<String>> {
     while rest.get(at) == Some(&0) {
         at += 1;
     }
+    // A limit worth knowing: a program can rewrite its own title in place
+    // (some servers do), leaving fewer zero-ended words than the count at
+    // the start says. Then the first environment strings are read as its
+    // last words. `ps` has the same limitation. It's harmless here because
+    // command lines are only used to recognise programs: they're never
+    // shown in full and never put in `--json`. (Stopping at the first word
+    // with "=" in it isn't an option: real options look like
+    // "--port=8080".)
     let mut words = Vec::with_capacity(argc.min(64));
     for _ in 0..argc {
         let tail = rest.get(at..)?;
@@ -338,6 +372,18 @@ mod tests {
             &["SECRET=1", "HOME=/Users/sam"],
         );
         assert_eq!(parse_procargs(&b).unwrap(), ["claude", "--resume"]);
+    }
+
+    #[test]
+    fn wipe_zeroes_every_byte() {
+        let mut b: Vec<u8> = (0..=255).cycle().take(5000).collect();
+        wipe(&mut b[10..20]);
+        assert!(b[10..20].iter().all(|&x| x == 0));
+        assert_eq!(b[9], 9);
+        assert_eq!(b[20], 20);
+        wipe(&mut b);
+        assert!(b.iter().all(|&x| x == 0));
+        wipe(&mut []);
     }
 
     #[test]
