@@ -303,15 +303,72 @@ pub fn expired(names: &[String], today: Day) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 /// The events in a file's text, one per line. Lines that can't be read (a
-/// half-written last line after a crash, or a hand edit) are skipped.
+/// half-written last line after a crash, or a hand edit) are skipped, and
+/// so are events of a kind this version doesn't know (written by a newer
+/// Flockbar), so an older one can still read the rest of the file.
 pub fn parse(text: &str) -> Vec<Event> {
-    text.lines()
-        .filter_map(|l| serde_json::from_str(l.trim()).ok())
-        .collect()
+    parse_counting(text).0
+}
+
+/// Lines `parse` skipped, counted so `flockbar doctor` can mention them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Skipped {
+    /// Well-formed events of a kind this version doesn't know (from a
+    /// newer Flockbar). Expected after a downgrade; harmless.
+    pub newer: usize,
+    /// Lines that aren't an event at all: a line cut short by a crash, or
+    /// a hand edit. Blank lines don't count.
+    pub unreadable: usize,
+}
+
+impl Skipped {
+    pub fn total(self) -> usize {
+        self.newer + self.unreadable
+    }
+}
+
+/// `parse`, also counting the lines it skipped and why.
+pub fn parse_counting(text: &str) -> (Vec<Event>, Skipped) {
+    let mut skipped = Skipped::default();
+    let mut events = Vec::new();
+    for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        match serde_json::from_str::<Event>(l) {
+            Ok(e) => events.push(e),
+            Err(_) => {
+                // An event from a newer version still has a time and a
+                // kind, just one this version doesn't have.
+                let v: Option<serde_json::Value> = serde_json::from_str(l).ok();
+                let newer = v.is_some_and(|v| v["t"].is_i64() && v["ev"].is_string());
+                if newer {
+                    skipped.newer += 1;
+                } else {
+                    skipped.unreadable += 1;
+                }
+            }
+        }
+    }
+    (events, skipped)
 }
 
 /// The events stored for a day (none if there's no file).
 pub fn read_day(dir: &Path, day: Day) -> Vec<Event> {
+    read_day_counting(dir, day).0
+}
+
+/// How many lines were skipped across every stored day, for `flockbar
+/// doctor`. Only the count is reported, never what the lines say.
+pub fn skipped_lines(dir: &Path) -> Skipped {
+    let mut all = Skipped::default();
+    for day in day_files(dir).iter().filter_map(|n| day_of_file(n)) {
+        let (_, s) = read_day_counting(dir, day);
+        all.newer += s.newer;
+        all.unreadable += s.unreadable;
+    }
+    all
+}
+
+/// `read_day`, also counting the lines it skipped.
+fn read_day_counting(dir: &Path, day: Day) -> (Vec<Event>, Skipped) {
     use std::io::Read;
     let mut bytes = Vec::new();
     // Read at most a little more than the cap, so a huge file put there
@@ -322,7 +379,7 @@ pub fn read_day(dir: &Path, day: Day) -> Vec<Event> {
     // A crash can cut a name in the middle of a character (an emoji, say).
     // Reading the text "lossily" keeps every other line readable; only the
     // cut one is skipped.
-    parse(&String::from_utf8_lossy(&bytes))
+    parse_counting(&String::from_utf8_lossy(&bytes))
 }
 
 /// The names of the day files in the folder.
@@ -339,7 +396,7 @@ fn day_files(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// How many days are stored (for `flockbar doctor`; it never reads them).
+/// How many days are stored (for `flockbar doctor`; this doesn't open them).
 pub fn days_stored(dir: &Path) -> usize {
     day_files(dir).len()
 }
@@ -1009,11 +1066,50 @@ mod tests {
             "{\"t\":4,\"ev\":\"idle\",\"key\":\"a\",\"future_field\":7}\n",
             "{\"t\":5,\"ev\":\"idle\",\"ke", // cut off by a crash
         );
-        let e = parse(text);
+        let (e, skipped) = parse_counting(text);
         assert_eq!(
             e.iter().map(|e| e.t).collect::<Vec<_>>(),
             [1, 2, 4],
             "{e:?}"
+        );
+        assert_eq!(e, parse(text));
+        // "teleported" is from a newer version; "not json" and the cut
+        // line are unreadable; the blank line isn't counted.
+        assert_eq!(
+            skipped,
+            Skipped {
+                newer: 1,
+                unreadable: 2
+            }
+        );
+        assert_eq!(parse_counting("").1.total(), 0);
+    }
+
+    #[test]
+    fn skipped_lines_are_counted_across_days() {
+        let dir = std::env::temp_dir().join(format!("fb-timeline-skipped-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(skipped_lines(&dir), Skipped::default());
+        std::fs::write(
+            dir.join(D.file_name()),
+            "{\"t\":1,\"ev\":\"busy\",\"key\":\"a\"}\n{\"t\":2,\"ev\":\"paused\"}\n",
+        )
+        .unwrap();
+        let other = Day {
+            day: D.day - 1,
+            ..D
+        };
+        std::fs::write(dir.join(other.file_name()), "{\"t\":3,\"ev\"").unwrap();
+        // Not a day file: never read.
+        std::fs::write(dir.join("notes.txt"), "junk\n").unwrap();
+        let got = skipped_lines(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            got,
+            Skipped {
+                newer: 1,
+                unreadable: 1
+            }
         );
     }
 

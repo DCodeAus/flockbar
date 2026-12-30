@@ -639,7 +639,9 @@ same code for steps 1–7. What's different is how it runs:
   only ever added to the end of that day's file (`2026-12-30.jsonl`), each
   in one write: the append-only log of Designing Data-Intensive
   Applications, chapter 3. So a crash leaves at most one broken last line,
-  which the reader skips. To show the **Today** submenu, `summarise` folds
+  which the reader skips. It also skips kinds of line it doesn't know, so
+  a file written by a newer version still reads in an older one;
+  `flockbar doctor` says how many lines were skipped, if any. To show the **Today** submenu, `summarise` folds
   the day's lines into totals per session: busy time, waiting time (idle
   after a busy turn, until the next turn or the end), turns, and first and
   last seen. Sessions still open count up to now; a run that crashed is
@@ -755,7 +757,8 @@ Docker is installed and running, its list of containers and the programs in
 them (`docker ps`, `docker top`, `docker inspect`);
 Ghostty/iTerm/Terminal tab titles and ttys (only when you ask it to jump);
 with `flockbar doctor`, the menu bar app's settings switches, how many days
-the optional timeline holds (not what's in them) and, on Windows, its
+the optional timeline holds and how many of its lines couldn't be read
+(only the counts, not what's in them) and, on Windows, its
 "start at sign-in" registry entry; with `flockbar today`, the optional
 timeline's own files.
 
