@@ -83,28 +83,32 @@ impl Layout {
     /// in, but not their text. While this stays the same, the menu bar app
     /// only changes the text of each line (a rebuilt menu would close if you
     /// had it open); when it changes, the menu is built again.
+    ///
+    /// Keys hold folder paths, which can contain any character, so each key
+    /// is written with its length in front ("12:session:2257") and each
+    /// group with its number of lines. That way no folder name can make two
+    /// different menus come out the same (with plain separators, a folder
+    /// called "a,b" looked like two lines "a" and "b"), and the menu is
+    /// always rebuilt when its structure really changes.
     pub fn shape(&self) -> String {
-        let part = |groups: &[Vec<Line>]| {
-            groups
-                .iter()
-                .map(|g| {
-                    g.iter()
-                        .map(|l| match l.jump {
-                            Some(pid) => format!("{}>{pid}", l.key),
-                            None => l.key.clone(),
-                        })
-                        .collect::<Vec<_>>()
-                        .join(",")
-                })
-                .collect::<Vec<_>>()
-                .join("|")
-        };
-        format!(
-            "{:?}#{}#{}",
-            self.options,
-            part(&self.main),
-            part(&self.details)
-        )
+        use std::fmt::Write;
+        let mut out = format!("{:?}", self.options);
+        for groups in [&self.main, &self.details] {
+            let _ = write!(out, "[{}]", groups.len());
+            for g in groups {
+                let _ = write!(out, "({})", g.len());
+                for l in g {
+                    let _ = write!(out, "{}:{}", l.key.len(), l.key);
+                    match l.jump {
+                        Some(pid) => {
+                            let _ = write!(out, ">{pid};");
+                        }
+                        None => out.push(';'),
+                    }
+                }
+            }
+        }
+        out
     }
 }
 
@@ -717,6 +721,62 @@ mod tests {
         assert_eq!(l[0].text, "task 0?[2J: busy 10m, waited 1m, 1 turn");
         assert!(l[TODAY_MAX].text.starts_with("and 2 more"));
         assert!(l.iter().all(|x| x.jump.is_none()));
+    }
+
+    /// Folder names can hold the characters a simpler shape used as
+    /// separators. Menus that differ must still have different shapes.
+    #[test]
+    fn shape_cant_be_fooled_by_folder_names() {
+        let line = |key: &str, jump: Option<u32>| Line {
+            key: key.into(),
+            text: String::new(),
+            jump,
+        };
+        let menu = |main: Vec<Vec<Line>>, details: Vec<Vec<Line>>| Layout {
+            main,
+            details,
+            options: Some(SIMPLE),
+        };
+        let pairs = [
+            // One line for a folder called "a,project:/b" vs two lines.
+            (
+                menu(vec![vec![line("project:/a,project:/b", None)]], vec![]),
+                menu(
+                    vec![vec![line("project:/a", None), line("project:/b", None)]],
+                    vec![],
+                ),
+            ),
+            // A '|' in a folder name vs two groups.
+            (
+                menu(vec![vec![line("project:/a|project:/b", None)]], vec![]),
+                menu(
+                    vec![
+                        vec![line("project:/a", None)],
+                        vec![line("project:/b", None)],
+                    ],
+                    vec![],
+                ),
+            ),
+            // A '#' in a folder name vs a line in Details.
+            (
+                menu(vec![vec![line("project:/a#project:/b", None)]], vec![]),
+                menu(
+                    vec![vec![line("project:/a", None)]],
+                    vec![vec![line("project:/b", None)]],
+                ),
+            ),
+            // A '>' in a folder name vs a line you can click.
+            (
+                menu(vec![vec![line("project:/a>7", None)]], vec![]),
+                menu(vec![vec![line("project:/a", Some(7))]], vec![]),
+            ),
+        ];
+        for (a, b) in &pairs {
+            assert_ne!(a, b);
+            assert_ne!(a.shape(), b.shape(), "{a:?} vs {b:?}");
+            // The same menu always has the same shape.
+            assert_eq!(a.shape(), a.clone().shape());
+        }
     }
 
     #[test]
