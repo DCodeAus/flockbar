@@ -128,7 +128,10 @@ fn main() {
     // The background thread that keeps everything up to date. Its Sampler
     // lives as long as the app, so CPU figures cover the last few seconds.
     // It stops on its own when the app quits (sending fails then).
+    // "Refresh now" pokes it through `refresh_now`, so it looks again
+    // straight away instead of waiting out the rest of its pause.
     let proxy = event_loop.create_proxy();
+    let (refresh_now, refresh_asked) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         let mut sampler = Sampler::new();
         loop {
@@ -139,7 +142,7 @@ fn main() {
             {
                 break;
             }
-            std::thread::sleep(REFRESH);
+            pause(&refresh_asked, REFRESH);
         }
     });
 
@@ -230,7 +233,13 @@ fn main() {
 
             Event::UserEvent(AppEvent::Menu(e)) => match e.id.0.as_str() {
                 "quit" => *control_flow = ControlFlow::Exit,
-                "refresh" => shown = None, // rebuilt on the next update
+                "refresh" => {
+                    // Rebuild the whole menu with the update this asks for,
+                    // which arrives as soon as the background thread has
+                    // looked again.
+                    shown = None;
+                    let _ = refresh_now.send(());
+                }
                 "notify" => {
                     settings.notify_waiting = !settings.notify_waiting;
                     settings::save(&settings);
@@ -321,6 +330,20 @@ fn main() {
     });
 }
 
+/// The background thread's wait between updates: `period`, or less if
+/// "Refresh now" is clicked meanwhile. Several clicks while it's busy
+/// count as one, so they don't queue up a run of back-to-back updates.
+fn pause(asked: &std::sync::mpsc::Receiver<()>, period: Duration) {
+    use std::sync::mpsc::RecvTimeoutError;
+    match asked.recv_timeout(period) {
+        Ok(()) => while asked.try_recv().is_ok() {},
+        Err(RecvTimeoutError::Timeout) => {}
+        // Nobody can ask any more (the app is closing): just wait, rather
+        // than spin round the loop.
+        Err(RecvTimeoutError::Disconnected) => std::thread::sleep(period),
+    }
+}
+
 /// Create the icon in the menu bar / tray. None if it couldn't be created.
 ///
 /// On Linux the tray library loads libayatana-appindicator (or the older
@@ -378,5 +401,39 @@ fn single_instance() -> Option<Option<std::fs::File>> {
         Ok(()) => Some(Some(file)),
         Err(std::fs::TryLockError::WouldBlock) => None,
         Err(_) => Some(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn refresh_now_cuts_the_pause_short() {
+        let (ask, asked) = std::sync::mpsc::channel();
+        // Asked (three times, quickly): returns at once, and all three
+        // asks are used up, so the next pause is a full one.
+        for _ in 0..3 {
+            ask.send(()).unwrap();
+        }
+        let t = Instant::now();
+        pause(&asked, Duration::from_secs(30));
+        assert!(t.elapsed() < Duration::from_secs(5));
+        assert!(asked.try_recv().is_err());
+
+        // Not asked: waits the whole period.
+        let t = Instant::now();
+        pause(&asked, Duration::from_millis(150));
+        assert!(t.elapsed() >= Duration::from_millis(150));
+
+        // Asked from another thread partway through: wakes up early.
+        let t = Instant::now();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = ask.send(());
+        });
+        pause(&asked, Duration::from_secs(30));
+        assert!(t.elapsed() < Duration::from_secs(5));
     }
 }

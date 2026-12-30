@@ -15,6 +15,8 @@ and each release on GitHub also lists the pull requests it includes.
 - Other programs Flockbar uses (such as `tmux`) are now only ever run from
   the known system and Homebrew folders. Before, one that wasn't found there
   was looked up on PATH, where a look-alike could stand in for it.
+- **Refresh now** in the menu bar / tray app now looks again straight away,
+  instead of waiting for the next regular update.
 
 ## [0.1.0] - 2026-12-30
 
