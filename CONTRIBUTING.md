@@ -254,6 +254,10 @@ The version number comes from
 If only documentation changed since the last release (`.md` files, `docs/`,
 `LICENSE`), no release is made.
 
+If your change is one users will notice (a new feature, a fix, something
+that looks or behaves differently), add a line for it under **Unreleased**
+in [CHANGELOG.md](CHANGELOG.md), in plain English.
+
 ## Maintainer notes
 
 ### Releases
@@ -262,6 +266,12 @@ Every change merged into main is released automatically once its checks pass
 (v0.1.0, v0.1.1, …). Documentation-only changes are skipped. To start a new
 series, raise `version` in `Cargo.toml`. To release by hand: Actions ›
 release › Run workflow.
+
+Each release's notes on GitHub list its merged pull requests automatically.
+[CHANGELOG.md](CHANGELOG.md) is the human-written summary: from time to time,
+and always when starting a new series, move the lines under **Unreleased**
+into a new heading with the latest release's version and date (for example
+`## [0.2.0] - 2027-03-01`), and update the comparison links at the bottom.
 
 ### Homebrew
 
