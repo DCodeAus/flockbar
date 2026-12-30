@@ -48,7 +48,10 @@ its boundaries helps you judge reports, and judge whether to trust it.
   file and `Flockbar.app` exist, and on Windows its "start at sign-in" entry
   in the registry (`reg query`). The report counts Claude Code's status files
   and says why any were ignored, but never prints their contents or anyone's
-  command line.
+  command line;
+- on Windows, when the tray app starts its notifications: its own
+  `flockbar:` link and notification identity entries in the registry
+  (`reg query`), to check they open this same copy.
 
 **It never:**
 
@@ -67,11 +70,12 @@ its boundaries helps you judge reports, and judge whether to trust it.
 
 **Network:** the only connections are to local model servers that are
 **already running** (LM Studio on port 1234, Ollama on 11434, llama.cpp on
-its own port), always at `127.0.0.1` (your own computer), with a 2-second
-limit and an 8 MB cap on the reply.
+its own port), always at `127.0.0.1` (your own computer), with time
+limits (0.3 seconds to connect, 2 seconds for the whole reply) and an 8 MB
+cap on the reply.
 
 Before asking, Flockbar checks which process is listening on that port
-(`lsof` on macOS, `/proc/net/tcp` and `/proc/<pid>/fd` on Linux,
+(`lsof` on macOS, `/proc/net/tcp`, `/proc/net/tcp6` and `/proc/<pid>/fd` on Linux,
 `netstat -ano` on Windows). It only asks if every listener is the server
 it found in the process list or one of the processes that server
 started. If another program holds the port, the server is listed as
@@ -152,7 +156,7 @@ the panel to read, and removes it on exit.
 [decision 0004](docs/decisions/0004-opt-in-timeline.md)): only if you tick
 **Keep a timeline of agent activity**, the menu bar / tray app writes a line
 each time a session starts, goes busy, goes idle or ends. Each line holds
-only the time, a session key (Claude Code's session id, or the process ID),
+only the time, which of those happened, a session key (Claude Code's session id, or the process ID),
 the tool's name, the session's name and the project folder's name (not its
 path). Never prompts, conversation content or file contents, which Flockbar
 doesn't read in the first place. Claude Code may make up a session's name
@@ -196,10 +200,13 @@ PowerShell's name and clicking them does nothing.
 - The checks include unit and end-to-end tests on macOS, Linux and Windows,
   linting, and `cargo audit` against the RustSec database of known
   vulnerabilities in the libraries used.
-- Every parser of text that other programs control (status files, model
-  servers' replies, `ps` and `docker` output) is fuzz tested weekly
-  ([.github/workflows/fuzz.yml](.github/workflows/fuzz.yml)), and property
-  tested on every change.
+- The parsers of Claude Code's status files, model servers' replies,
+  `ps` and `docker` output, `.git` files and macOS tools' output (`ioreg`,
+  `pmset`), and the cleaner for shown text, are fuzz tested weekly
+  ([.github/workflows/fuzz.yml](.github/workflows/fuzz.yml)) and property
+  tested on every change. The direct process-list readers (macOS and
+  Linux), the timeline reader and the tmux, `wmctrl` and port-check parsers
+  are property tested on every change but not fuzzed.
 - GitHub Actions are pinned to exact versions (commit hashes), and
   Dependabot proposes updates to them and to the Rust libraries.
 - The Linux command-line tool is a static build; the Linux tray app is

@@ -113,8 +113,8 @@ On Linux, a program that has finished but whose parent never collected it
 any more. These pile up inside containers that have no init program to
 collect them.
 
-Every outside program Flockbar runs (`ps`, `lsof`, `tmux` and the rest)
-gets a few seconds to answer. One that hangs is stopped, and Flockbar
+Every outside program Flockbar runs to build the list (`ps`, `lsof`,
+`tmux`, `docker` and the rest) gets a few seconds at most to answer. One that hangs is stopped, and Flockbar
 carries on as if it had printed nothing, so a stuck tool can't freeze the
 list or the menu.
 
@@ -513,7 +513,7 @@ what each app lets other programs do:
 | **Windows** | The app's window | Windows' `AppActivate` for the app's PID |
 | **Linux, X11 desktop** | The terminal's window | `wmctrl -ia <window>` for a window owned by the terminal's PID (or `xdotool windowactivate`) |
 | **Linux, Wayland desktop** | Only the tmux pane | Nothing: Wayland doesn't let apps bring other windows forward |
-| **Inside a Docker container** | Nothing; it shows the `docker exec` command to open it | — |
+| **Inside a Docker container** | Nothing; it shows the `docker exec` command to open it | Nothing |
 
 Why Ghostty works by title: Ghostty's scripting can list its terminals and
 their titles, but (in version 1.4) asking for a terminal's `tty` fails.

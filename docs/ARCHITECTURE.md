@@ -106,6 +106,7 @@ procs::read_process_table          src/procs.rs (macos::read, linux::read, read_
 | `text.rs` | Control-character sanitising | `safe_text`, `strip_bom` | every renderer |
 | `fuzzing.rs` | The "never crash" checks the fuzz targets and property tests share | one `pub fn` per target | `fuzz/fuzz_targets/*.rs`, its own `mod props` |
 | `doctor.rs` | `flockbar doctor` report | `gather`, `render`, `Redactor`, `classify`, `install_method` | `main.rs` |
+| `session_link.rs` | `flockbar:session/<pid>` links that make Windows notifications clickable | `APP_ID` (`DCodeAus.Flockbar`), `SCHEME`, `OPEN_FLAG`, `link`, `parse`, `from_args`, `reg_default_value`, `opens_this_copy` | menu `main.rs` (its `OPEN_FLAG` option), `notify.rs` |
 | `desktop_entry.rs` | Freedesktop `.desktop` files | `exec_value`, `exec_program`, `autostart_entry`, `config_home` | menu `login.rs`, `settings.rs`, `main.rs`; `uninstall.rs`; `doctor.rs` |
 
 ### CLI-only
@@ -123,7 +124,7 @@ procs::read_process_table          src/procs.rs (macos::read, linux::read, read_
 | `view.rs` | Turns a `menu_layout::Layout` into `tray_icon::menu` items; in-place text updates |
 | `settings.rs` | `settings.json` load/save |
 | `login.rs` | "Open at login" (SMAppService, `HKCU\...\Run`, XDG autostart) |
-| `notify.rs` | Notifications (UserNotifications, PowerShell toast, `notify-send`) |
+| `notify.rs` | Notifications (UserNotifications, PowerShell toast, `notify-send`); on Windows, clickable only if the `flockbar:` link registered in HKCU opens this same copy and the `DCodeAus.Flockbar` identity exists |
 | `icon.rs` | The 36x36 RGBA icon drawn in code |
 
 ---
@@ -778,7 +779,8 @@ that a design decision, not a code review detail.
   (`tray_leftovers`).
 - Windows: the detached helper waits for the CLI to exit, kills only the
   tray process whose path matches, removes the Start menu shortcut and Run
-  value only if they point at this copy, removes the folder and PATH entry
+  value only if they point at this copy, removes the `flockbar:` link type
+  and the `DCodeAus.Flockbar` identity only if the link opens this copy, removes the folder and PATH entry
   only if the folder is empty, and the Installed Apps entry only if its
   `InstallLocation` matches and the folder is gone
   (the `SCRIPT` in Windows `remove`).
@@ -1061,8 +1063,12 @@ examples, and CI runs it.
   installs both binaries to `%LOCALAPPDATA%\Programs\flockbar` (and says
   to close a running `flockbar.exe` first if Windows won't replace it),
   registers an HKCU Uninstall entry whose `UninstallString` is
-  `flockbar.exe uninstall --yes`, adds a Start menu shortcut,
-  updates user PATH, and starts the tray app.
+  `flockbar.exe uninstall --yes`, adds a Start menu shortcut carrying
+  the AppUserModelID `DCodeAus.Flockbar`, registers that ID under
+  `HKCU\Software\Classes\AppUserModelId` and the `flockbar:` link type
+  under `HKCU\Software\Classes\flockbar` (opening
+  `flockbar-menu.exe --open-session "%1"`), updates user PATH, and starts
+  the tray app.
 - They are twins with `scripts/smoke-test.*`: change one, change the other.
 
 ---
