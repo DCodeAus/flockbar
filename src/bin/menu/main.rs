@@ -120,10 +120,15 @@ fn main() {
         .map(|a| a.into_string().unwrap_or_default())
         .collect();
     if let (true, Some(pid)) = (cfg!(windows), flockbar::session_link::from_args(&args)) {
-        if let Some(pid) = pid {
-            open_session(pid);
-        }
-        return;
+        // The exit code says what happened (nobody sees it after a click,
+        // but the automated Windows test checks it): 0 jumped, 1 no such
+        // session or the jump failed, 2 not a valid session link.
+        let code = match pid {
+            Some(pid) if open_session(pid) => 0,
+            Some(_) => 1,
+            None => 2,
+        };
+        std::process::exit(code);
     }
 
     // Only one copy at a time: with "Open at login" on, opening the app
@@ -349,14 +354,12 @@ fn main() {
 /// Jump to session `pid`, but only if it's one of the sessions running
 /// right now (and not inside a container, which has no window here). The
 /// number came from a link, which anything on the computer could have
-/// opened, so nothing else is done with it.
-fn open_session(pid: u32) {
-    let found = flockbar::collect(None)
+/// opened, so nothing else is done with it. True if it jumped.
+fn open_session(pid: u32) -> bool {
+    flockbar::collect(None)
         .into_iter()
-        .find(|s| s.pid == pid && s.host.container.is_none());
-    if let Some(s) = found {
-        let _ = focus::focus(&s);
-    }
+        .find(|s| s.pid == pid && s.host.container.is_none())
+        .is_some_and(|s| focus::focus(&s).is_ok())
 }
 
 /// Create the icon in the menu bar / tray. None if it couldn't be created.

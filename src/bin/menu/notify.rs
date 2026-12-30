@@ -7,7 +7,8 @@
 //!
 //! Windows: a standard Windows notification (toast), shown through Windows
 //! PowerShell. When install.ps1 has registered Flockbar's notification
-//! identity and its `flockbar:` link type, the toast is shown as
+//! identity (in the registry, and on its Start menu shortcut) and its
+//! `flockbar:` link type, the toast is shown as
 //! "Flockbar" and clicking it opens a session link, which jumps to that
 //! session (see src/session_link.rs). Without them, or if the link starts
 //! another copy of Flockbar (say, this one was unzipped by hand), it's
@@ -221,7 +222,11 @@ if (-not $app) { $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShel
             // know may not show at all, and a link nobody handles does
             // nothing. The link must also start this same copy (another
             // install's could be registered instead). They're checked
-            // once, when notifications start.
+            // once, when notifications start. (install.ps1 also puts the
+            // identity on the Start menu shortcut, the older documented
+            // way; that isn't checked here, since the registry entry is
+            // enough on current Windows and a missing shortcut shouldn't
+            // turn clicking off.)
             let app_id = format!(
                 r"HKCU\Software\Classes\AppUserModelId\{}",
                 session_link::APP_ID

@@ -573,7 +573,8 @@ are the part that works differently:
   back when its notification is clicked (only packaged Store-style apps and
   COM servers can). Instead, `install.ps1` registers two things for your
   user: Flockbar's notification identity (`DCodeAus.Flockbar`, its
-  AppUserModelID, with the display name "Flockbar") and a `flockbar:` link
+  AppUserModelID, with the display name "Flockbar"; the same ID is also set
+  on its Start menu shortcut, the older documented way) and a `flockbar:` link
   type ([`src/session_link.rs`](../src/session_link.rs)). Each toast is
   shown under that identity and carries a link such as
   `flockbar:session/1234`. Clicking it makes Windows open the link, which
@@ -752,6 +753,7 @@ a vulnerability.
 | [`src/bin/menu/`](../src/bin/menu/) | Step 8: the menu bar app (macOS) and tray app (Windows, Linux): `main.rs` (event loop), `view.rs` (the menu), `icon.rs`, `login.rs`, `settings.rs`, `notify.rs` |
 | [`install.sh`](../install.sh) / [`install.ps1`](../install.ps1) | Installers (twins: keep them in step) |
 | [`tests/`](../tests) | Integration tests: run the real program against stand-in sessions (see [Tests](../CONTRIBUTING.md#tests)) |
+| [`scripts/windows-integration-test.ps1`](../scripts/windows-integration-test.ps1) | Installs a build on Windows and checks clickable notifications end to end, then uninstalls (run by [`windows-integration.yml`](../.github/workflows/windows-integration.yml)) |
 | [`scripts/smoke-test.sh`](../scripts/smoke-test.sh) / [`.ps1`](../scripts/smoke-test.ps1) | End-to-end checks (twins) |
 | [`scripts/build-macos-app.sh`](../scripts/build-macos-app.sh) | Builds the menu bar `.app` and `.dmg` |
 | [`scripts/make-icon.swift`](../scripts/make-icon.swift) / [`make-icon.sh`](../scripts/make-icon.sh) | Draws the app icon and packs `assets/AppIcon.icns` |

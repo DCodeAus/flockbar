@@ -107,7 +107,8 @@ the panel to read, and removes it on exit.
 **Clickable notifications on Windows:** `install.ps1` adds two entries to
 your own part of the registry (HKCU, no admin rights):
 `HKCU\Software\Classes\AppUserModelId\DCodeAus.Flockbar` (just the name
-"Flockbar", so notifications show under it) and
+"Flockbar", so notifications show under it; the Start menu shortcut it
+creates carries the same ID) and
 `HKCU\Software\Classes\flockbar`, a `flockbar:` link type that starts
 `flockbar-menu.exe --open-session "<link>"`. Each notification carries a
 link like `flockbar:session/1234`. Any program on your computer can open
