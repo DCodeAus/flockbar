@@ -10,7 +10,11 @@
 //!     session lines, the way it used to be);
 //!   * "Details": the machine readings, each session's full line and any
 //!     local model servers;
-//!   * "Settings": the tick boxes;
+//!   * "Today" (only with "Keep a timeline of agent activity" ticked): each
+//!     session's busy and waiting time today, from src/timeline.rs. It sits
+//!     straight after Details (or where Details would be, when the details
+//!     are in the main menu);
+//!   * "Settings": the tick boxes, and "Clear timeline";
 //!   * "Refresh now" and "Quit".
 //!
 //! Rebuilding the menu while it's open would close it, so each refresh
@@ -48,6 +52,24 @@ pub struct Shown {
     /// The note shown at the top, if any. A different note (or none)
     /// means the menu is built again.
     pub note: Option<String>,
+    /// The "Keep a timeline of agent activity" tick box.
+    pub timeline: CheckMenuItem,
+    /// The "Today" submenu's lines, kept apart from `lines` (which match
+    /// Layout::lines() one for one), with their own shape: their keys, or
+    /// None when there's no Today submenu.
+    pub today: Vec<MenuItem>,
+    pub today_shape: Option<String>,
+}
+
+/// The Today submenu's shape: which lines it has, not their text.
+fn today_shape(today: Option<&[Line]>) -> Option<String> {
+    today.map(|lines| {
+        lines
+            .iter()
+            .map(|l| l.key.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    })
 }
 
 /// The text next to the icon in the menu bar, e.g.
@@ -86,6 +108,7 @@ pub fn build_menu(
     settings: &settings::Settings,
     notifications_work: bool,
     note: Option<&str>,
+    today: Option<&[Line]>,
 ) -> (Menu, Shown) {
     let layout = menu_layout::layout(sessions, servers, m, settings.menu_options());
     let menu = Menu::new();
@@ -121,6 +144,18 @@ pub fn build_menu(
             false,
         );
         let _ = menu.append(&details);
+    }
+
+    // The Today submenu, only while the timeline is being kept.
+    let mut today_items = Vec::new();
+    if let Some(lines) = today {
+        let today_menu = Submenu::new("Today", true);
+        for line in lines {
+            let item = MenuItem::new(&line.text, false, None);
+            let _ = today_menu.append(&item);
+            today_items.push(item);
+        }
+        let _ = menu.append(&today_menu);
     }
 
     // The Settings submenu.
@@ -163,6 +198,23 @@ pub fn build_menu(
         None,
     );
     let _ = settings_menu.append(&details);
+    // The optional timeline (off unless ticked; what it keeps is in
+    // SECURITY.md and src/timeline.rs), and a way to delete it.
+    let _ = settings_menu.append(&PredefinedMenuItem::separator());
+    let timeline = CheckMenuItem::with_id(
+        "timeline",
+        "Keep a timeline of agent activity",
+        true,
+        settings.timeline,
+        None,
+    );
+    let _ = settings_menu.append(&timeline);
+    let _ = settings_menu.append(&MenuItem::with_id(
+        "timeline_clear",
+        "Clear timeline",
+        true,
+        None,
+    ));
     let _ = menu.append(&settings_menu);
 
     let _ = menu.append(&PredefinedMenuItem::separator());
@@ -181,6 +233,9 @@ pub fn build_menu(
         cpu_gpu,
         details,
         note: note.map(str::to_string),
+        timeline,
+        today: today_items,
+        today_shape: today_shape(today),
     };
     (menu, shown)
 }
@@ -230,12 +285,21 @@ pub fn update(
     settings: &settings::Settings,
     notifications_work: bool,
     note: Option<&str>,
+    today: Option<&[Line]>,
 ) {
     let layout = menu_layout::layout(found, servers, Some(machine), settings.menu_options());
     match shown {
-        // Same lines (and the same note): just update the text.
-        Some(s) if s.shape == layout.shape() && s.note.as_deref() == note => {
+        // Same lines, the same note and the same Today lines: just update
+        // the text.
+        Some(s)
+            if s.shape == layout.shape()
+                && s.note.as_deref() == note
+                && s.today_shape == today_shape(today) =>
+        {
             for (item, line) in s.lines.iter().zip(layout.lines()) {
+                item.set_text(&line.text);
+            }
+            for (item, line) in s.today.iter().zip(today.unwrap_or_default()) {
                 item.set_text(&line.text);
             }
         }
@@ -248,6 +312,7 @@ pub fn update(
                 settings,
                 notifications_work,
                 note,
+                today,
             );
             t.set_menu(Some(Box::new(menu)));
             *shown = Some(s);

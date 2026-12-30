@@ -49,6 +49,7 @@ New-Item -ItemType Directory -Path (Join-Path $Work 'config\sessions') -Force | 
 $Fake = $null
 $Codex = $null
 $OldConfig = $env:CLAUDE_CONFIG_DIR
+$OldLocal = $env:LOCALAPPDATA
 
 try {
     # 1. Make the stand-in. The tool recognises Claude by the program's name,
@@ -117,6 +118,9 @@ try {
     #    On Windows the removal finishes a moment after the program exits
     #    (and the very first PowerShell run on a fresh machine can spend a
     #    while preparing modules), so wait up to 60 seconds.
+    #    The data folder points into the throwaway folder too, so it can
+    #    never touch your real timeline (see src/timeline.rs).
+    $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path (Join-Path $Work 'localappdata')).FullName
     $CopyDir = Join-Path $Work 'bin'
     New-Item -ItemType Directory -Path $CopyDir | Out-Null
     $Copy = Join-Path $CopyDir 'flockbar.exe'
@@ -144,6 +148,7 @@ try {
     Write-Output 'smoke test passed'
 } finally {
     $env:CLAUDE_CONFIG_DIR = $OldConfig
+    $env:LOCALAPPDATA = $OldLocal
     foreach ($P in @($Fake, $Codex)) {
         if ($P -and -not $P.HasExited) { Stop-Process -Id $P.Id -Force -ErrorAction SilentlyContinue }
     }

@@ -15,6 +15,13 @@
 //! if installed) and its folder, takes that folder off your PATH, and
 //! removes the entry from Settings > Apps > Installed apps.
 //!
+//! The optional timeline (see src/timeline.rs) belongs to the tray app, so
+//! its files are deleted only when this uninstall also removes the tray app
+//! (Linux and Windows, when it's installed beside flockbar), and then only
+//! files named like its day files, and the folder only if nothing else is
+//! left in it. Otherwise (on macOS the menu bar app is a separate app) it
+//! just says where the timeline is.
+//!
 //! It never touches Claude Code or its ~/.claude folder.
 
 use std::io::{BufRead, IsTerminal, Write};
@@ -41,6 +48,15 @@ pub fn run(yes: bool) -> i32 {
     // command instead.
     if let Some(advice) = managed_elsewhere(&exe) {
         eprintln!("{advice}");
+        // Those installs are removed some other way, which won't know about
+        // the timeline, so say where it is.
+        if let Some(dir) = flockbar::timeline::dir().filter(|d| d.is_dir()) {
+            eprintln!(
+                "The menu bar app's timeline is in {}. Choose Clear timeline in its \
+                 Settings first, or delete that folder.",
+                shown(&dir)
+            );
+        }
         return 1;
     }
 
@@ -95,6 +111,27 @@ fn managed_elsewhere(exe: &Path) -> Option<String> {
     None
 }
 
+/// The optional timeline: delete its files (only ours, see
+/// timeline::clear) when the tray app that records it is going too
+/// (`with_tray`); otherwise just say where it is, if there is one.
+fn tidy_timeline(with_tray: bool) {
+    let Some(dir) = flockbar::timeline::dir().filter(|d| d.is_dir()) else {
+        return;
+    };
+    if with_tray {
+        let n = flockbar::timeline::clear(&dir);
+        if n > 0 {
+            println!("Removed the timeline ({n} day files) in {}", shown(&dir));
+        }
+    } else {
+        println!(
+            "The menu bar / tray app's timeline is still in {}. Choose Clear timeline \
+             in its Settings, or delete that folder.",
+            shown(&dir)
+        );
+    }
+}
+
 /// Ask "are you sure?". Without a person at the keyboard to answer, play
 /// safe and say no; scripts can pass --yes.
 fn confirm(exe: &Path) -> bool {
@@ -147,6 +184,11 @@ fn remove(exe: &Path) -> i32 {
             {
                 println!("If the tray app is still running, choose Quit in its menu.");
             }
+            tidy_timeline(
+                extras
+                    .iter()
+                    .any(|p| p.file_name() == Some(flockbar::desktop_entry::MENU_PROGRAM.as_ref())),
+            );
             println!("flockbar is uninstalled. (Claude Code itself was not touched.)");
             0
         }
@@ -217,6 +259,10 @@ if ($loc -and ($loc.TrimEnd('\') -eq $dir) -and -not (Test-Path -LiteralPath $di
     Remove-Item -LiteralPath $key -Recurse -Force
 }
 "#;
+
+    // The timeline is only data, so it can go now, from here (only if the
+    // tray app it belongs to is being removed too).
+    tidy_timeline(dir.join("flockbar-menu.exe").is_file());
 
     let spawned = std::process::Command::new(flockbar::procs::system_tool("powershell.exe"))
         .args([

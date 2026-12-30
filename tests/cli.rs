@@ -33,6 +33,7 @@ fn help_lists_commands_and_columns() {
         "--agent",
         "--by-project",
         "focus",
+        "today",
         "uninstall",
         "Columns:",
         "STATUS",
@@ -593,7 +594,9 @@ fn uninstall_asks_first_then_removes_the_copy() {
     let copy = copy_of_flockbar(&dir, "bin");
 
     // No one at the keyboard to say yes: refuse, and keep the file.
-    let r = run_program(&copy, &["uninstall"], &[]);
+    let data = TempDir::new("uninstall-data");
+    let env = data_env(&data);
+    let r = run_program(&copy, &["uninstall"], &env_refs(&env));
     assert_eq!(r.code(), Some(1), "{r:?}");
     assert!(r.stderr.contains("--yes"), "{}", r.stderr);
     assert!(r.stdout.contains("Nothing removed."), "{}", r.stdout);
@@ -601,7 +604,7 @@ fn uninstall_asks_first_then_removes_the_copy() {
 
     // With --yes it goes. (On Windows a helper removes it just after the
     // program exits, so give it a moment.)
-    let r = run_program(&copy, &["uninstall", "--yes"], &[]);
+    let r = run_program(&copy, &["uninstall", "--yes"], &env_refs(&env));
     assert_eq!(r.code(), Some(0), "{r:?}");
     let deadline = std::time::Instant::now() + PATIENCE;
     while copy.exists() && std::time::Instant::now() < deadline {
@@ -620,16 +623,141 @@ fn uninstall_leaves_copies_owned_by_other_tools_alone() {
     // even with --yes, flockbar says which command to use and keeps the
     // file. The folders here only look like those places.
     let dir = TempDir::new("managed");
+    let env = data_env(&dir);
     for (rel, advice) in [
         ("proj/target/release", "cargo clean"),
         ("home/.cargo/bin", "cargo uninstall flockbar"),
         ("opt/homebrew/bin", "brew uninstall flockbar"),
     ] {
         let copy = copy_of_flockbar(&dir, rel);
-        let r = run_program(&copy, &["uninstall", "--yes"], &[]);
+        let r = run_program(&copy, &["uninstall", "--yes"], &env_refs(&env));
         assert_eq!(r.code(), Some(1), "{rel}: {r:?}");
         assert!(r.stderr.contains(advice), "{rel}: {}", r.stderr);
         assert!(copy.exists(), "{rel}: the copy was removed");
+    }
+}
+
+/// Home and data folders inside `dir`, so a test never reads or deletes
+/// a real timeline (see src/timeline.rs).
+fn data_env(dir: &TempDir) -> Vec<(&'static str, std::ffi::OsString)> {
+    let p = |sub: &str| {
+        let d = dir.path().join(sub);
+        std::fs::create_dir_all(&d).unwrap();
+        d.into_os_string()
+    };
+    vec![
+        ("HOME", p("home")),
+        ("XDG_DATA_HOME", p("data")),
+        ("XDG_CONFIG_HOME", p("config")),
+        ("LOCALAPPDATA", p("localappdata")),
+        ("APPDATA", p("appdata")),
+    ]
+}
+
+fn env_refs<'a>(
+    env: &'a [(&'static str, std::ffi::OsString)],
+) -> Vec<(&'static str, &'a std::ffi::OsStr)> {
+    env.iter().map(|(k, v)| (*k, v.as_os_str())).collect()
+}
+
+/// Where the timeline would be with `data_env`'s folders.
+fn timeline_dir(env: &[(&'static str, std::ffi::OsString)]) -> std::path::PathBuf {
+    let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
+    flockbar::timeline::dir_for(
+        std::env::consts::OS,
+        get("HOME"),
+        get("LOCALAPPDATA"),
+        get("XDG_DATA_HOME"),
+    )
+    .unwrap()
+}
+
+/// Write today's timeline file with one session: busy 10 minutes, then
+/// waiting 5, then busy again for 2 and ended.
+fn plant_timeline(env: &[(&'static str, std::ffi::OsString)]) -> std::path::PathBuf {
+    let dir = timeline_dir(env);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Just over 18 minutes ago, so the session has ended by now.
+    let now = flockbar::timeline::now();
+    let t0 = now - 1100;
+    let day = flockbar::timeline::local_day(now);
+    let lines = [
+        format!(r#"{{"t":{t0},"ev":"app_start"}}"#),
+        format!(
+            r#"{{"t":{t0},"ev":"busy","key":"s1","agent":"Claude Code","name":"Add login page","project":"my-app"}}"#
+        ),
+        format!(r#"{{"t":{},"ev":"idle","key":"s1"}}"#, t0 + 600),
+        "this line is broken".to_string(),
+        format!(r#"{{"t":{},"ev":"busy","key":"s1"}}"#, t0 + 900),
+        format!(r#"{{"t":{},"ev":"ended","key":"s1"}}"#, t0 + 1020),
+    ];
+    let file = dir.join(day.file_name());
+    std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+    file
+}
+
+#[test]
+fn today_without_a_timeline_says_how_to_turn_it_on() {
+    let dir = TempDir::new("today-off");
+    let env = data_env(&dir);
+    let r = run(&["today"], &env_refs(&env));
+    assert!(r.ok(), "{r:?}");
+    assert!(r.stdout.contains("timeline is off"), "{}", r.stdout);
+    assert!(
+        r.stdout.contains("Keep a timeline of agent activity"),
+        "{}",
+        r.stdout
+    );
+    let r = run(&["today", "--json"], &env_refs(&env));
+    assert_eq!(r.stdout.trim(), "[]");
+    // Only reads: nothing was created.
+    assert!(!timeline_dir(&env).exists());
+}
+
+#[test]
+fn today_sums_up_the_timeline_file() {
+    let dir = TempDir::new("today");
+    let env = data_env(&dir);
+    // Skip just after midnight, when the planted events would be yesterday's.
+    let now = flockbar::timeline::now();
+    if flockbar::timeline::local_day(now - 1100) != flockbar::timeline::local_day(now) {
+        return;
+    }
+    plant_timeline(&env);
+    let r = run(&["today"], &env_refs(&env));
+    assert!(r.ok(), "{r:?}");
+    assert!(r.stdout.contains("Add login page"), "{}", r.stdout);
+    assert!(r.stdout.contains("12m"), "{}", r.stdout);
+    assert!(r.stdout.contains("5m"), "{}", r.stdout);
+    let r = run(&["today", "--json"], &env_refs(&env));
+    let v: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(v[0]["busy_secs"], 720);
+    assert_eq!(v[0]["waiting_secs"], 300);
+    assert_eq!(v[0]["turns"], 2);
+    assert_eq!(v[0]["project"], "my-app");
+}
+
+/// The timeline belongs to the tray app: uninstalling with the tray app
+/// beside flockbar (Linux) deletes it; on macOS, where the menu bar app is
+/// a separate app, it's kept and its folder named.
+#[cfg(unix)]
+#[test]
+fn uninstall_and_the_timeline() {
+    let dir = TempDir::new("uninstall-timeline");
+    let env = data_env(&dir);
+    let copy = copy_of_flockbar(&dir, "bin");
+    std::fs::write(dir.path().join("bin/flockbar-menu"), "stand-in").unwrap();
+    let file = plant_timeline(&env);
+    std::fs::write(timeline_dir(&env).join("mine.txt"), "not a day file").unwrap();
+    let r = run_program(&copy, &["uninstall", "--yes"], &env_refs(&env));
+    assert_eq!(r.code(), Some(0), "{r:?}");
+    if cfg!(target_os = "linux") {
+        assert!(!file.exists(), "timeline left behind");
+        // Only day files go.
+        assert!(timeline_dir(&env).join("mine.txt").exists());
+    } else {
+        assert!(file.exists(), "a separate app's timeline was deleted");
+        assert!(r.stdout.contains("timeline is still in"), "{}", r.stdout);
     }
 }
 
