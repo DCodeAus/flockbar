@@ -20,9 +20,9 @@
 #     $env:FLOCKBAR_DIR = 'D:\Tools'      install somewhere else
 #     $env:FLOCKBAR_VERSION = 'v0.1.0'    a specific version, not the latest
 #     $env:FLOCKBAR_LOCAL_DIR = 'target\release'
-#         install the flockbar.exe (and flockbar-menu.exe) already in that
-#         folder instead of downloading: for testing a build you made
-#         yourself (the automated Windows test uses this). No checksum is
+#         install the flockbar.exe (and flockbar-menu.exe, if it's there)
+#         already in that folder instead of downloading: for testing a build
+#         you made yourself (the automated Windows test uses this). No checksum is
 #         checked, as there's nothing published to check against.
 #
 # WHAT IT ASKS
