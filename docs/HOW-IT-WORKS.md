@@ -363,7 +363,13 @@ isn't run. A folder outside any repository is its own project. See
   or one of its helper processes. Otherwise the models show as unknown,
   with "port held by another program" or "couldn't check who owns the
   port", so another local program can't pass itself off as the server.
-  For LM Studio, a port held by either the app or `llmster` counts. The
+  There's a gap of a few milliseconds between that check and the request:
+  if the server quit in exactly that moment and another program took the
+  port, that program would be asked instead. The worst it could do is show
+  made-up model names (cleaned of control characters, like everything
+  shown) until the next refresh checks again. If LM Studio has "Require
+  API token" switched on, it refuses the request and shows "models
+  unknown (needs an API token)". For LM Studio, a port held by either the app or `llmster` counts. The
   name `llmster` comes from LM Studio's own `lms` tool and hasn't been
   checked against a running copy; if a version runs its server under
   another name, it shows as "port held by another program".
@@ -378,9 +384,12 @@ isn't run. A folder outside any repository is its own project. See
   aren't listed at all.
 - **Battery:** macOS's `pmset -g batt` (percentage, charging or not, time
   left); on Linux, `/sys/class/power_supply/BAT*`. Not shown on Windows yet.
+  A reading over 100% (some worn batteries report one) shows as 100%.
 - **Heat:** macOS doesn't publish temperatures to normal programs, but
   `pmset -g therm` reports when it has recorded a thermal warning (it's
-  slowing the chip down to cool it). "Normal" means none.
+  slowing the chip down to cool it). "Normal" means none. If `pmset`
+  fails or prints something unrecognised, the heat is left out rather
+  than shown as normal (and `flockbar doctor` says it couldn't be read).
 - **Memory pressure:** macOS's own measure of whether it's running short of
   memory (`sysctl kern.memorystatus_vm_pressure_level`): normal, warning or
   critical. More useful than "GB used", because macOS deliberately fills
