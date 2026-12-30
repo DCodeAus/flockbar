@@ -269,6 +269,8 @@ pub fn machine_lines(m: &Machine) -> Vec<String> {
 fn session_lines(sessions: &[Session], full: bool) -> Vec<Line> {
     let mixed = mixed(sessions);
     let groups = project::group(sessions);
+    // Built once for all the sessions (see helpers::Tree).
+    let tree = crate::helpers::Tree::new(sessions);
     let depths: std::collections::HashMap<u32, usize> = sessions
         .iter()
         .map(|s| s.pid)
@@ -293,11 +295,7 @@ fn session_lines(sessions: &[Session], full: bool) -> Vec<Line> {
                 } else {
                     text
                 },
-                jump: s
-                    .host
-                    .container
-                    .is_none()
-                    .then(|| crate::helpers::top_level(sessions, s.pid)),
+                jump: s.host.container.is_none().then(|| tree.top_level(s.pid)),
             });
         }
     }

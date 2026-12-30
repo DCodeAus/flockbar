@@ -242,12 +242,19 @@ fn render_with(
     let mut out = Vec::with_capacity(rows.len() + 3);
     out.push(paint("1", line(&header, &w, None)));
     if by_project {
+        // Each session's row number, found by where it sits in `sessions`
+        // (built once, rather than searching the list for every row).
+        let row: std::collections::HashMap<*const Session, usize> = sessions
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s as *const Session, i))
+            .collect();
         // A blank line and a heading before each project's rows.
         for g in crate::project::group(sessions) {
             out.push(String::new());
             out.push(paint("1", cut_right(&project_heading(&g), width)));
             for s in &g.sessions {
-                if let Some(i) = sessions.iter().position(|x| std::ptr::eq(x, *s)) {
+                if let Some(&i) = row.get(&(*s as *const Session)) {
                     out.push(lines[i].clone());
                 }
             }

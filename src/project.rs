@@ -16,6 +16,7 @@
 //! The project's display name is its folder's name, e.g. "flockbar".
 
 use crate::Session;
+use std::collections::HashMap;
 use std::path::Path;
 
 /// The project folder for a session working in `cwd`: the nearest folder
@@ -98,18 +99,33 @@ pub struct Group<'a> {
 ///
 /// A helper agent (see helpers.rs) goes in its parent's project, even if
 /// it's working in another folder, so it stays right under its parent.
+///
+/// The lookups (each session's top level, each process id's session, each
+/// folder's group) are built once up front, so this takes time in line
+/// with the number of sessions rather than its square.
 pub fn group(sessions: &[Session]) -> Vec<Group<'_>> {
-    let mut groups: Vec<Group> = Vec::new();
+    let tree = crate::helpers::Tree::new(sessions);
+    // The first session with each process id (there's only ever one on a
+    // real machine; the first is kept so the answer never changes).
+    let mut by_pid: HashMap<u32, &Session> = HashMap::new();
     for s in sessions {
-        let top = crate::helpers::top_level(sessions, s.pid);
-        let home = sessions.iter().find(|x| x.pid == top).unwrap_or(s);
-        match groups.iter_mut().find(|g| g.dir == home.project_dir) {
-            Some(g) => g.sessions.push(s),
-            None => groups.push(Group {
-                name: &home.project,
-                dir: &home.project_dir,
-                sessions: vec![s],
-            }),
+        by_pid.entry(s.pid).or_insert(s);
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    // Where each project folder's group is in `groups`.
+    let mut slot: HashMap<&str, usize> = HashMap::new();
+    for s in sessions {
+        let home = by_pid.get(&tree.top_level(s.pid)).copied().unwrap_or(s);
+        match slot.get(home.project_dir.as_str()) {
+            Some(&i) => groups[i].sessions.push(s),
+            None => {
+                slot.insert(&home.project_dir, groups.len());
+                groups.push(Group {
+                    name: &home.project,
+                    dir: &home.project_dir,
+                    sessions: vec![s],
+                });
+            }
         }
     }
     groups
@@ -277,6 +293,91 @@ mod props {
             let got = worktree_main_repo(&dot_git);
             let _ = fs::remove_dir_all(&dir);
             prop_assert_eq!(got, Some(main));
+        }
+    }
+
+    /// The way grouping used to work, before its lookups were built once:
+    /// kept here so the faster version can be checked against it.
+    fn group_before(sessions: &[Session]) -> Vec<Group<'_>> {
+        let mut groups: Vec<Group> = Vec::new();
+        for s in sessions {
+            let top = top_level_before(sessions, s.pid);
+            let home = sessions.iter().find(|x| x.pid == top).unwrap_or(s);
+            match groups.iter_mut().find(|g| g.dir == home.project_dir) {
+                Some(g) => g.sessions.push(s),
+                None => groups.push(Group {
+                    name: &home.project,
+                    dir: &home.project_dir,
+                    sessions: vec![s],
+                }),
+            }
+        }
+        groups
+    }
+
+    /// helpers::top_level as it used to be (a fresh table every call).
+    fn top_level_before(sessions: &[Session], pid: u32) -> u32 {
+        let parent: std::collections::HashMap<u32, Option<u32>> =
+            sessions.iter().map(|s| (s.pid, s.parent_pid)).collect();
+        let mut cur = pid;
+        for _ in 0..sessions.len() {
+            match parent.get(&cur).copied().flatten() {
+                Some(p) if parent.contains_key(&p) && p != cur => cur = p,
+                _ => break,
+            }
+        }
+        cur
+    }
+
+    /// Random session lists. Process ids come from a small range, so the
+    /// lists have helpers, helpers of helpers, parents that are missing,
+    /// sessions that name themselves as parent, loops of parents and even
+    /// repeated ids: every odd case the old and new code must agree on.
+    fn sessions() -> impl Strategy<Value = Vec<Session>> {
+        prop::collection::vec((0u32..12, prop::option::of(0u32..12), 0usize..3), 0..16).prop_map(
+            |rows| {
+                rows.into_iter()
+                    .map(|(pid, parent, dir)| {
+                        let dir = ["", "/a", "/b"][dir];
+                        Session {
+                            project: name(dir),
+                            project_dir: dir.to_string(),
+                            ..crate::helpers::tests::session(pid, parent)
+                        }
+                    })
+                    .collect()
+            },
+        )
+    }
+
+    proptest! {
+        /// Grouping gives exactly what it gave before: the same projects in
+        /// the same order, holding the very same sessions in the same order.
+        #[test]
+        fn group_matches_the_old_way(list in sessions()) {
+            let new = group(&list);
+            let old = group_before(&list);
+            prop_assert_eq!(new.len(), old.len());
+            for (n, o) in new.iter().zip(&old) {
+                prop_assert_eq!(n.name, o.name);
+                prop_assert_eq!(n.dir, o.dir);
+                prop_assert_eq!(n.sessions.len(), o.sessions.len());
+                for (a, b) in n.sessions.iter().zip(&o.sessions) {
+                    prop_assert!(std::ptr::eq(*a, *b));
+                }
+            }
+        }
+
+        /// Every process id's top level (including ids not in the list)
+        /// is the same through a Tree, the free function and the old way.
+        #[test]
+        fn top_level_matches_the_old_way(list in sessions()) {
+            let tree = crate::helpers::Tree::new(&list);
+            for pid in 0..14 {
+                let old = top_level_before(&list, pid);
+                prop_assert_eq!(tree.top_level(pid), old);
+                prop_assert_eq!(crate::helpers::top_level(&list, pid), old);
+            }
         }
     }
 }
