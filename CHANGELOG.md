@@ -1,11 +1,22 @@
 # Changelog
 
 Notable changes to Flockbar, newest first. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Every merged
-change is released automatically (see [CONTRIBUTING.md](CONTRIBUTING.md#how-changes-become-releases)),
-and each release on GitHub also lists the pull requests it includes.
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Releases go out
+automatically once a week when something has changed (see
+[CONTRIBUTING.md](CONTRIBUTING.md#how-changes-become-releases)), and each
+release on GitHub also lists the pull requests it includes.
 
 ## [Unreleased]
+
+### Changed
+
+- Releases now go out once a week (Monday mornings, Canberra time) when
+  something has changed, instead of after every merge.
+
+### Added
+
+- Every download carries a signed build record. Check one with
+  `gh attestation verify <file> --repo DCodeAus/flockbar`.
 
 ## [0.1.0] - 2026-12-30
 

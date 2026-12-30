@@ -12,7 +12,8 @@ Include what you found, how to reproduce it, and what an attacker could do
 with it.
 
 You'll get a reply as soon as possible. Once a fix is ready it's released
-straight away (every update is published automatically), and the advisory credits you
+straight away (security fixes are released by hand rather than waiting for
+the weekly release), and the advisory credits you
 unless you'd rather it didn't.
 
 Only the latest release is supported; fixes aren't backported.

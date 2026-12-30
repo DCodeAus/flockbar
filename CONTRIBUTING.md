@@ -238,10 +238,12 @@ isn't. Add the tool to the list in the README too.
 
 ## How changes become releases
 
-You don't need to do anything to release. When a pull request is merged into
-`main` and CI passes, the release workflow
-([.github/workflows/release.yml](.github/workflows/release.yml)) builds every
-download and publishes a new release.
+You don't need to do anything to release. Every Monday morning (Canberra
+time) the release workflow
+([.github/workflows/release.yml](.github/workflows/release.yml)) looks at
+`main`: if something people download has changed since the last release and
+CI passed on the newest commit, it builds every download and publishes a new
+release. Changes merged during the week go out together.
 
 The version number comes from
 [scripts/next-version.sh](scripts/next-version.sh):
@@ -262,10 +264,13 @@ in [CHANGELOG.md](CHANGELOG.md), in plain English.
 
 ### Releases
 
-Every change merged into main is released automatically once its checks pass
-(v0.1.0, v0.1.1, …). Documentation-only changes are skipped. To start a new
-series, raise `version` in `Cargo.toml`. To release by hand: Actions ›
-release › Run workflow.
+Releases go out automatically every Monday morning when main has changed and
+its checks passed (v0.1.0, v0.1.1, …). Documentation-only changes are
+skipped. For an urgent fix, release straight away by hand: Actions › release
+› Run workflow. To start a new series, raise `version` in `Cargo.toml`.
+
+Every download carries a signed build record (provenance). To check one:
+`gh attestation verify <file> --repo DCodeAus/flockbar`.
 
 Each release's notes on GitHub list its merged pull requests automatically.
 [CHANGELOG.md](CHANGELOG.md) is the human-written summary: from time to time,

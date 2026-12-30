@@ -46,7 +46,7 @@ first time you open it macOS may say it can't check it. Go to System Settings â€
 Privacy & Security, scroll down and click **Open Anyway**. When it asks about
 notifications, click **Allow** so it can tell you when an agent is waiting.
 
-**Homebrew (Mac, coming once the project is public).** This installs the
+**Homebrew (Mac, coming soon).** This installs the
 app and the `flockbar` command, and `brew upgrade` keeps them current:
 
 ```sh
@@ -112,6 +112,14 @@ xattr -d com.apple.quarantine ~/.local/bin/flockbar
 On Windows, right-click the .zip, choose Extract All, and move
 `flockbar.exe` into a folder on your PATH (or run it in place with
 `.\flockbar.exe`).
+
+Each download has a `.sha256` file next to it, and a signed build record
+showing which commit built it. With the [GitHub CLI](https://cli.github.com)
+you can check a file really came from this project:
+
+```sh
+gh attestation verify flockbar-aarch64-apple-darwin.tar.gz --repo DCodeAus/flockbar
+```
 
 To build from source you need Rust (`brew install rust`,
 `winget install Rustlang.Rustup`, or [rustup.rs](https://rustup.rs)):

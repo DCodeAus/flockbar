@@ -1,2 +1,5 @@
 target/
 dist/
+
+# macOS Finder metadata
+.DS_Store
