@@ -132,6 +132,7 @@ flockbar --agent codex    # only one tool's sessions
 flockbar --json           # output for scripts
 flockbar focus 51234      # jump to that session's window and tab
 flockbar doctor           # health report for bug reports (--redact hides names)
+flockbar today            # today's busy and waiting times (needs the timeline, below)
 flockbar uninstall        # remove Flockbar
 flockbar --help           # everything else
 ```
@@ -187,6 +188,8 @@ servers.
   count next to the icon.
 - **Show details in the main menu**: tick it to get the full view in the
   main menu instead of the Details submenu.
+- **Keep a timeline of agent activity** (off unless you tick it) and
+  **Clear timeline**: see below.
 
 **Quit** closes only Flockbar; your sessions keep running.
 
@@ -200,6 +203,31 @@ On Windows the icon sits in the system tray by the clock, with the same menu
 If you can't see it, it may be hidden under the **^** arrow; drag it onto the
 taskbar. Clicking a notification doesn't jump to the session on Windows yet,
 and battery, GPU and heat aren't shown there yet.
+
+### Today timeline (optional)
+
+Tick **Settings › Keep a timeline of agent activity** and the menu bar /
+tray app keeps a short record of your day. A **Today** submenu appears after
+**Details**, with a line per session, busiest first:
+
+```
+Add login page: busy 1h 20m, waited 25m, 6 turns
+```
+
+"Busy" is time the agent spent working. "Waited" is time it sat idle after
+a turn, waiting for you. `flockbar today` prints the same as a table
+(`flockbar today --json` for scripts). It only reads; only the menu bar /
+tray app records, while it's running. Times are approximate: the app looks
+every few seconds, and only Claude Code reports busy and idle.
+
+What's kept: each session's name, its tool, its project folder's name and
+the times it started, went busy, went idle and ended. Never what you or the
+agent wrote. It stays on this computer, in one file per day
+(`~/Library/Application Support/Flockbar/timeline/` on a Mac,
+`%LOCALAPPDATA%\Flockbar\timeline\` on Windows,
+`~/.local/share/flockbar/timeline/` on Linux), and files older than 14 days
+are deleted. Unticking stops recording but keeps the files;
+**Clear timeline** deletes them.
 
 ### Linux tray app
 
@@ -259,7 +287,9 @@ What the columns mean:
 Flockbar only reads. It never starts, stops or types into a session, and
 never reads Claude Code's key files or conversations. Nothing leaves your
 computer. The only network traffic is asking local model servers that are
-already running what they've loaded, at 127.0.0.1 (your own machine).
+already running what they've loaded, at 127.0.0.1 (your own machine). The
+optional [Today timeline](#today-timeline-optional) is off unless you turn
+it on, and stays on your computer.
 [SECURITY.md](SECURITY.md) lists exactly what it touches and how to report a
 problem privately.
 
@@ -285,7 +315,8 @@ problem privately.
 
 Run `flockbar uninstall`. It asks first, then removes the program (on Windows
 also its folder, PATH entry and Installed apps entry; on Linux also the tray
-app, its app-list entry, icon and autostart file). If you installed with
+app, its app-list entry, icon and autostart file, and the optional
+timeline's files when the tray app goes too). If you installed with
 Homebrew or cargo it tells you to use `brew uninstall flockbar` or
 `cargo uninstall flockbar` instead. Claude Code and your `~/.claude` folder
 are never touched.
@@ -295,8 +326,9 @@ If the `flockbar` command came with the Mac app (the .dmg or
 uninstall` leaves it alone and tells you to remove the whole app instead:
 `brew uninstall --cask flockbar`, or the steps below.
 
-For the Mac app on its own, untick **Open at login**, choose **Quit**, and
-drag Flockbar from Applications to the Bin.
+For the Mac app on its own, untick **Open at login**, choose **Settings ›
+Clear timeline** if you kept one, choose **Quit**, and drag Flockbar from
+Applications to the Bin.
 
 ## Contributing
 

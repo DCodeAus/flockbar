@@ -586,6 +586,29 @@ same code for steps 1–7. What's different is how it runs:
   boxes under **Settings**) is saved in a small settings file (`~/Library/Application Support/Flockbar/settings.json`;
   `%APPDATA%\Flockbar\settings.json` on Windows,
   `~/.config/flockbar/settings.json` on Linux).
+- **The optional "today" timeline** ([`src/timeline.rs`](../src/timeline.rs)),
+  off unless you tick **Settings › Keep a timeline of agent activity**. Each
+  refresh already brings the list of sessions, so the app compares it with
+  the last one (a `Recorder`, a sibling of the waiting watcher) and writes a
+  line only when a session started, went busy, went idle or ended. No extra
+  looking happens. A line holds the time, the session key, the tool, the
+  session's name and the project folder's name, nothing more. Lines are
+  only ever added to the end of that day's file (`2026-12-30.jsonl`), each
+  in one write: the append-only log of Designing Data-Intensive
+  Applications, chapter 3. So a crash leaves at most one broken last line,
+  which the reader skips. To show the **Today** submenu, `summarise` folds
+  the day's lines into totals per session: busy time, waiting time (idle
+  after a busy turn, until the next turn or the end), turns, and first and
+  last seen. Sessions still open count up to now; a run that crashed is
+  closed at its last line; a clock that jumps back adds nothing. Today's
+  lines are kept in memory too, so the menu never re-reads the file. Files
+  live in `~/Library/Application Support/Flockbar/timeline/`
+  (`%LOCALAPPDATA%\Flockbar\timeline\` on Windows,
+  `~/.local/share/flockbar/timeline/` on Linux), private to you, for 14
+  days, and stop at about 2 MB a day. `flockbar today` reads the same files
+  and prints a table; the command-line tool never records. Why it's opt-in
+  and what it may store is in
+  [decision 0004](decisions/0004-opt-in-timeline.md).
 - **Open at login.** The tick box uses macOS's own login items
   (`SMAppService`, macOS 13+), the method Apple recommends: nothing is
   installed, it shows under System Settings › General › Login Items, and if
@@ -688,15 +711,18 @@ local model servers that are already running, asked over 127.0.0.1; if
 Docker is installed and running, its list of containers and the programs in
 them (`docker ps`, `docker top`, `docker inspect`);
 Ghostty/iTerm/Terminal tab titles and ttys (only when you ask it to jump);
-with `flockbar doctor`, the menu bar app's settings switches and, on
-Windows, its "start at sign-in" registry entry.
+with `flockbar doctor`, the menu bar app's settings switches, how many days
+the optional timeline holds (not what's in them) and, on Windows, its
+"start at sign-in" registry entry; with `flockbar today`, the optional
+timeline's own files.
 
 **Never:** reads the `.key` files or any conversation content; sends
 anything off your computer (the only connections are to 127.0.0.1); starts
 a model server; changes, stops or types into a session; needs admin rights.
 The only things it changes are bringing a window forward when you ask,
-turning "Open at login" on or off when you tick it, and removing itself when
-you run `uninstall`. System tools are run by full path from the system
+turning "Open at login" on or off when you tick it, writing the optional
+timeline when you've ticked that (on this computer only), and removing
+itself when you run `uninstall`. System tools are run by full path from the system
 folders, so a look-alike program elsewhere on your PATH can't stand in for
 them. See [SECURITY.md](../SECURITY.md) for the full list and how to report
 a vulnerability.
@@ -726,6 +752,9 @@ a vulnerability.
   helper agents); only helpers with a process of their own are.
 - **CPU per session is the session plus everything it started**, measured
   over the last refresh, so a short burst between refreshes can be missed.
+- **The today timeline is approximate**: it's only recorded while the menu
+  bar / tray app runs, the app looks every few seconds, other tools than
+  Claude Code show no turns, and a turn past midnight counts in both days.
 - **The status file is Claude Code's internal format**, so a future version
   could change it; the program then shows blanks rather than breaking.
 - **Unsigned app.** Without a paid Apple Developer ID, a downloaded app is
@@ -747,11 +776,12 @@ a vulnerability.
 | [`src/text.rs`](../src/text.rs) | Step 6: cleaning control characters out of outside text before it's shown |
 | [`src/focus.rs`](../src/focus.rs) | Step 7: jumping to a session |
 | [`src/waiting.rs`](../src/waiting.rs) | Step 8: noticing when an agent finishes and is waiting for you |
-| [`src/menu_layout.rs`](../src/menu_layout.rs) | Step 8: what the menu bar app's menu says (simple, or with details) |
+| [`src/menu_layout.rs`](../src/menu_layout.rs) | Step 8: what the menu bar app's menu says (simple, or with details, and the Today lines) |
+| [`src/timeline.rs`](../src/timeline.rs) | Step 8: the optional "today" timeline: recording changes, its files, and summing up a day |
 | [`src/usage.rs`](../src/usage.rs) | Step 5b: CPU, GPU, memory, battery and heat |
 | [`src/models.rs`](../src/models.rs) | Step 5b: local model servers (LM Studio, Ollama, llama.cpp) |
 | [`src/containers.rs`](../src/containers.rs) | Step 5c: AI tools running inside Docker containers |
-| [`src/main.rs`](../src/main.rs) | The command line: options, `--watch`, `focus`, `doctor`, `uninstall` |
+| [`src/main.rs`](../src/main.rs) | The command line: options, `--watch`, `focus`, `doctor`, `today`, `uninstall` |
 | [`src/doctor.rs`](../src/doctor.rs) | `flockbar doctor`: the health report for bug reports |
 | [`src/uninstall.rs`](../src/uninstall.rs) | Removing the program again |
 | [`src/desktop_entry.rs`](../src/desktop_entry.rs) | Linux launcher and autostart files: their `Exec=` quoting, and checking which program they start |

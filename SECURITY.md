@@ -43,7 +43,8 @@ its boundaries helps you judge reports, and judge whether to trust it.
   (`tmux list-clients`) and, on Linux, the list of windows and their owners'
   process ids (`wmctrl -lp` or `xdotool search --pid`);
 - when you run `flockbar doctor`: the same things again, plus the menu bar
-  app's settings file (only its on/off switches are shown), whether its lock
+  app's settings file (only its on/off switches are shown), how many days
+  the optional timeline holds (never what's in them), whether its lock
   file and `Flockbar.app` exist, and on Windows its "start at sign-in" entry
   in the registry (`reg query`). The report counts Claude Code's status files
   and says why any were ignored, but never prints their contents or anyone's
@@ -115,6 +116,25 @@ and icon, and its autostart file, the last two only if they start the tray
 app in the same folder). On Linux the tray library also writes the icon as
 a small picture in `$XDG_RUNTIME_DIR/tray-icon` (or `/tmp/tray-icon`) for
 the panel to read, and removes it on exit.
+
+**The optional timeline** (off by default; see
+[decision 0004](docs/decisions/0004-opt-in-timeline.md)): only if you tick
+**Keep a timeline of agent activity**, the menu bar / tray app writes a line
+each time a session starts, goes busy, goes idle or ends. Each line holds
+only the time, a session key (Claude Code's session id, or the process ID),
+the tool's name, the session's name and the project folder's name (not its
+path). Never prompts, conversation content or file contents, which Flockbar
+doesn't read in the first place. It's written only to this computer, one
+file per day, in `~/Library/Application Support/Flockbar/timeline/` (macOS),
+`%LOCALAPPDATA%\Flockbar\timeline\` (Windows) or
+`$XDG_DATA_HOME/flockbar/timeline/` (Linux, `~/.local/share/...` by default),
+with the folder readable only by you (0700) and each file too (0600) on
+macOS and Linux. Files older than 14 days are deleted at start-up and daily,
+and a day's file stops at about 2 MB. Unticking stops recording and keeps
+the files; **Clear timeline** deletes them (only files named like
+`2026-12-30.jsonl`, then the folder if it's empty), as does
+`flockbar uninstall` on Linux and Windows when it removes the tray app too.
+`flockbar today` only reads them; the command-line tool never records.
 
 ## How releases are built
 
