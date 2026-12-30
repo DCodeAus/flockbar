@@ -7,8 +7,9 @@ commands), read [How it works](HOW-IT-WORKS.md) first; this guide doesn't
 repeat it.
 
 References are written as `path:line` or `path:first-last`, relative to the
-repository root, against `main` at the time of writing. If a reference has
-drifted, search for the function name next to it.
+repository root, against `main` at the time of writing. Code that is likely
+to change soon is cited by function name only. If a reference has drifted,
+search for the function name next to it.
 
 - [1. Overview](#1-overview)
 - [2. Module map](#2-module-map)
@@ -80,7 +81,7 @@ procs::read_process_table          src/procs.rs:39 (unix), :62 (Windows)
 | Module | Responsibility | Key items | Called by |
 |---|---|---|---|
 | `lib.rs` | `Session`, `Snapshot`, the pipeline | `Session` (`:46-84`), `collect` (`:92`), `collect_with` (`:97`), `snapshot` (`:110`) | both binaries, `doctor` |
-| `procs.rs` | Process table; running external tools | `Proc` (`:13-32`), `read_process_table`, `cwd_of` (`:153`), `parse_etime` (`:186`), `system_tool` (`:216`), `run` (`:258`), `encode_powershell` (`:271`), `fake` (test only, `:297`) | everything that runs a tool |
+| `procs.rs` | Process table; running external tools | `Proc` (`:13-32`), `read_process_table`, `cwd_of` (`:153`), `parse_etime` (`:186`), `system_tool`, `run`, `encode_powershell`, `fake` (test only) | everything that runs a tool |
 | `agents.rs` | Which AI tools exist and how to spot them | `AGENTS` (`:33-115`), `identify` (`:123`), `by_id` (`:118`) | `lib.rs`, `containers.rs`, `doctor.rs`, `main.rs` (`--agent` parser) |
 | `sessions.rs` | Claude Code status files | `SessionFile` (`:14-24`), `MAX_FILE_BYTES` (`:29`), `read_all`, `sessions_dir` (`:77`), `home_dir` (`:86`), `belongs_to` (`:99`) | `lib.rs`, `doctor.rs`, `table::tilde` |
 | `host.rs` | Hosting app, tmux pane | `Host` (`:72-88`), `find_host` (`:97`), `tmux_panes` (`:52`), `app_bundle_path`/`_name` (`:172`, `:179`), `is_app` (`:188`) | `lib.rs`, `helpers.rs`, `focus.rs`, `doctor.rs` |
@@ -220,7 +221,7 @@ this order by `identify` (`src/agents.rs:123-147`):
 3. Then `scripts`: the first non-option argument's basename without
    `.js/.mjs/.cjs/.ts/.py/.exe` (`script_name`, `:159-170`).
 
-Ambiguous names (`amp`, `goose`, `vibe`) are only matched by package or by
+Ambiguous names (`amp`, `vibe`) are only matched by package or by
 script-under-interpreter, never as a bare program (`src/agents.rs:84-93`,
 `:101-107`, tests at `:265-273`).
 
@@ -259,8 +260,8 @@ ignored file.
 `host::find_host` (`src/host.rs:97-147`) walks parents from the session's
 ppid, up to 64 hops, stopping at pid 1. At each step:
 
-- a parent that started after the session (`q.elapsed < p.elapsed`,
-  `:115`) means the real parent exited and the pid was reused, so the walk
+- a parent that started after the session (`q.elapsed < p.elapsed`)
+  means the real parent exited and the pid was reused, so the walk
   stops;
 - tmux panes (from one `tmux list-panes -a` call per snapshot,
   `src/host.rs:52-68`), `tmux*`, `screen` and `sshd*` are noted as "via"
@@ -279,10 +280,10 @@ separator is load-bearing.
 session before the `--agent` filter (`src/lib.rs:159-162`), so a Codex
 helper of a Claude session is still a helper when only Codex is shown. For
 each session it walks up the parent chain and records the nearest other
-session, stopping at pid 1, at a loop, at 64 hops (`:60`), at any step
-where the parent started after the process below it (`:67-70`, checked at
+session, stopping at pid 1, at a loop, at 64 hops, at any step
+where the parent started after the process below it (checked at
 every step, unlike `find_host` which compares only against the session),
-or at a terminal/editor app (`host::is_app`, `:76-78`), because an agent
+or at a terminal/editor app (`host::is_app`), because an agent
 launched in a new window is its own session. Background on what can't be
 seen (in-process sub-agents, separate tmux panes) is in
 [How it works: Helper agents](HOW-IT-WORKS.md#helper-agents).
@@ -417,21 +418,21 @@ with the same id (`:150-156`).
 | Focus | `powershell.exe -NoProfile -NonInteractive -Command "<fixed script>"`, `AppActivate([int]$env:CS_PID)` | `src/focus.rs:233-262` |
 | Toasts | `powershell.exe -EncodedCommand <fixed script>`, text in `FB_TITLE` / `FB_BODY` | `src/bin/menu/notify.rs:176-217` |
 | Open at login | `reg.exe add/delete/query HKCU\...\CurrentVersion\Run /v Flockbar` | `src/bin/menu/login.rs:19-41`, `:74-91` |
-| Uninstall | detached `powershell.exe -EncodedCommand`, paths in `CS_PID` / `CS_EXE` / `CS_DIR` | `src/uninstall.rs:142-234` |
+| Uninstall | detached `powershell.exe -EncodedCommand`, paths in `CS_PID` / `CS_EXE` / `CS_DIR` | Windows `remove` in `src/uninstall.rs` |
 | No console | `windows_subsystem = "windows"` for the tray app; `CREATE_NO_WINDOW` (`0x0800_0000`) on spawned tools | `src/bin/menu/main.rs:3`, `src/containers.rs:361-366` |
 | ANSI | `enable_ansi_support` before colour or redraw codes | `src/main.rs:303-312` |
 
 Two PowerShell styles exist. Focus uses `-Command` with a fixed one-line
 script and the pid in an environment variable. Toasts and uninstall use
-`-EncodedCommand` (UTF-16LE then Base64, `procs::encode_powershell`,
-`src/procs.rs:271-294`) because their scripts are multi-line and contain
+`-EncodedCommand` (UTF-16LE then Base64, `procs::encode_powershell`)
+because their scripts are multi-line and contain
 quotes that Windows command-line quoting could mangle. In every case
 untrusted values travel through environment variables, never script text.
 
 `\\?\` verbatim paths: `canonicalize()` on Windows yields them and some
 PowerShell cmdlets reject them, so `uninstall::plain_path` strips the prefix
-for drive paths only, leaving `\\?\UNC\` alone (`src/uninstall.rs:281-287`),
-and the helper script strips it again defensively (`:162-163`).
+for drive paths only, leaving `\\?\UNC\` alone, and the helper script
+strips it again defensively.
 `doctor::plain` does the same for display (`src/doctor.rs:507-510`).
 
 ### Linux
@@ -441,8 +442,8 @@ and the helper script strips it again defensively (`:162-163`).
 | Processes | `ps`, plus `/proc/<pid>/exe` | `src/procs.rs:39-58`, `:142-148` |
 | cwd fallback | `/proc/<pid>/cwd` | `src/procs.rs:169-174` |
 | Battery | first `type=Battery` in `/sys/class/power_supply` without `scope=Device` | `src/usage.rs:343-374` |
-| Tray | `tray-icon` (GTK 3 + libayatana-appindicator, loaded at runtime); panic caught into a readable message | `src/bin/menu/main.rs:330-345` |
-| Notifications | `notify-send --app-name=Flockbar --icon=flockbar -- <title> <body>` from an absolute path only, waited on a thread to avoid zombies | `src/bin/menu/notify.rs:224-264` |
+| Tray | `tray-icon` (GTK 3 + libayatana-appindicator, loaded at runtime); panic caught into a readable message | `build_tray` in `src/bin/menu/main.rs` |
+| Notifications | `notify-send --app-name=Flockbar --icon=flockbar -- <title> <body>` from an absolute path only, waited on a thread to avoid zombies | `mod other` in `src/bin/menu/notify.rs` |
 | Open at login | `$XDG_CONFIG_HOME/autostart/flockbar.desktop`, written atomically | `src/bin/menu/login.rs:104-136`, `src/desktop_entry.rs:127-139` |
 | Focus | not supported | `src/focus.rs:264-267` |
 
@@ -450,7 +451,7 @@ and the helper script strips it again defensively (`:162-163`).
 `Exec=` key (`src/desktop_entry.rs:30-60`) and its inverse
 (`:66-104`), and refuses paths with control characters. `install.sh`
 writes the launcher with a simpler quoting rule and skips it for folder
-names that would need escaping (`install.sh:153-169`).
+names that would need escaping.
 `without_deleted_suffix` (`src/desktop_entry.rs:110-115`) handles
 `current_exe()` returning `... (deleted)` after an in-place upgrade.
 
@@ -471,7 +472,7 @@ uninstall helper is exercised by `scripts/smoke-test.ps1` in CI.
 
 ### Process structure
 
-- **Single instance.** `single_instance` (`src/bin/menu/main.rs:352-382`)
+- **Single instance.** `single_instance` (`src/bin/menu/main.rs`)
   opens `running.lock` and calls `std::fs::File::try_lock`. The OS
   releases it on exit or crash. `WouldBlock` means another copy is running
   and `main` returns; any other error runs anyway rather than refusing to
@@ -485,13 +486,13 @@ uninstall helper is exercised by `scripts/smoke-test.ps1` in CI.
   (`notify.rs:23-36`).
 - **Refresh thread.** One background thread owns a `Sampler` for the app's
   lifetime, calls `snapshot(None, ...)`, posts `Update`, then sleeps
-  `REFRESH` (3 s) (`main.rs:86`, `:132-144`). The effective cadence is 3 s
+  `REFRESH` (3 s). The effective cadence is 3 s
   plus snapshot time (which includes any model-server HTTP and Docker
   calls). The thread exits when `send_event` fails after the loop ends.
-- **Tray creation** waits for `StartCause::Init` (`main.rs:169-187`):
+- **Tray creation** waits for `StartCause::Init`:
   macOS uses a template (monochrome) icon, others a coloured one.
 - **Focus** runs on a short-lived thread so AppleScript/PowerShell can't
-  block the loop (`main.rs:300-305`, `:311-317`).
+  block the loop.
 
 ### Pure layout vs view
 
@@ -513,14 +514,15 @@ refreshes. `Shown` (`view.rs:30-46`) holds the item handles.
 Item ids: session lines get `session:<pid>` (`view.rs:170`); greyed lines
 have auto ids and are disabled. Settings items use fixed ids `notify`,
 `login`, `cpu_gpu`, `details`; plus `refresh` and `quit`
-(`view.rs:104-141`). `main.rs:231-308` dispatches on them.
+(`view.rs:104-141`). The `AppEvent::Menu` match in `main.rs` dispatches
+on them.
 
 ### Settings
 
 `Settings` (`src/bin/menu/settings.rs:13-34`) is `#[serde(default)]` with
 three booleans; defaults are notifications on, CPU/GPU in title on,
-details off. `load` falls back to defaults on any error (`:64-69`); `save`
-writes `settings.json.tmp` then renames (`:74-86`). `menu_options`
+details off. `load` falls back to defaults on any error; `save`
+writes `settings.json.tmp` then renames. `menu_options`
 (`:38-43`) maps it to `menu_layout::Options`. The CPU/GPU item is omitted on
 Windows, where nothing can be shown beside a tray icon (`view.rs:114-123`).
 
@@ -530,7 +532,7 @@ Windows, where nothing can be shown beside a tray icon (`view.rs:114-123`).
 `busy_since: HashMap<String, u64>` keyed by Claude's `session_id`, or
 `pid:<n>` if absent (`key`, `:85-91`), so a reused pid with a new session
 id is a new session. Time is `Instant`-based seconds since app start
-(`src/bin/menu/main.rs:154`, `:191`), so wall-clock jumps don't matter.
+(`started` in `src/bin/menu/main.rs`), so wall-clock jumps don't matter.
 
 Per `update(sessions, now)`:
 
@@ -543,7 +545,7 @@ Per `update(sessions, now)`:
 | session gone | entry dropped by `retain` (`:78-79`) |
 
 The threshold is `WAITING_MIN_BUSY_SECS = 20` (`main.rs:90`). Notifications
-only fire if the setting is on and a `Notifier` started (`main.rs:192-196`).
+only fire if the setting is on and a `Notifier` started.
 The property test in `src/waiting.rs:312-349` checks the watcher against a
 reference model over random histories.
 
@@ -581,7 +583,7 @@ colour codes are added:
 | CLI table cells, footer, project headings, machine line | `src/table.rs:65-79`, `:99`, `:149`, `:272`, `:302-306` |
 | Model server lines (CLI and menu) | `src/models.rs:349-368` |
 | Every menu line | `src/menu_layout.rs:157-161` |
-| Tray tooltip | `src/bin/menu/main.rs:223` |
+| Tray tooltip | the `AppEvent::Update` handler in `src/bin/menu/main.rs` |
 | Notification title and body | `src/waiting.rs:105-118` |
 | `focus` messages | `src/main.rs:271-285` |
 | `doctor` report (every title, line, extra and hint) | `src/doctor.rs:139-157` |
@@ -593,17 +595,17 @@ colour codes are added:
 
 The rule (CONTRIBUTING, House rules) is: go through `procs::system_tool` /
 `procs::run`, pass argv, never a shell. `system_tool`
-(`src/procs.rs:216-253`) looks in `/bin`, `/usr/bin`, `/usr/sbin`, `/sbin`,
+looks in `/bin`, `/usr/bin`, `/usr/sbin`, `/sbin`,
 then Homebrew and Linuxbrew prefixes, and on Windows builds
 `%SystemRoot%\System32\...` paths for `powershell.exe` and `reg.exe`.
 
 Be precise about the fallback: if no candidate exists, `system_tool`
-returns the **bare name** (`src/procs.rs:252`), and `Command::new` then does
+returns the **bare name**, and `Command::new` then does
 a PATH lookup. That happens on every refresh for `tmux` on machines without
-tmux in one of those folders (`src/host.rs:53`). Call sites that must not
+tmux in one of those folders (`host::tmux_panes`). Call sites that must not
 fall back check for an absolute path themselves: `notify-send`
-(`src/bin/menu/notify.rs:234-238`), `docker` (`src/containers.rs:290`), and
-doctor's "installed" checks (`src/doctor.rs:842`, `:1069`).
+(the Linux `Notifier::start`), `docker` (`containers::docker_path`), and
+doctor's "installed" checks for tmux and `notify-send`.
 `login.rs` builds its own `reg.exe` path instead of calling `system_tool`
 (`src/bin/menu/login.rs:29-34`).
 
@@ -628,21 +630,21 @@ that a design decision, not a code review detail.
 
 ### Uninstall safety
 
-- Refuses without a TTY unless `--yes` (`src/uninstall.rs:82-92`).
+- Refuses without a TTY unless `--yes` (`confirm`, `src/uninstall.rs`).
 - Refuses Homebrew, cargo and build-tree copies, with the right command
-  (`managed_elsewhere`, `src/uninstall.rs:56-78`). See
+  (`managed_elsewhere`). See
   [section 11](#11-known-limitations-and-refactor-candidates) for a gap
   here.
 - Linux: removes the tray binary beside it, and the autostart file and
   launcher only if their `Exec` resolves (canonicalised) to that same
   `flockbar-menu`; the icon only if the launcher was ours
-  (`tray_leftovers`, `src/uninstall.rs:244-276`).
+  (`tray_leftovers`).
 - Windows: the detached helper waits for the CLI to exit, kills only the
   tray process whose path matches, removes the Start menu shortcut and Run
   value only if they point at this copy, removes the folder and PATH entry
   only if the folder is empty, and the Installed Apps entry only if its
   `InstallLocation` matches and the folder is gone
-  (`src/uninstall.rs:158-201`).
+  (the `SCRIPT` in Windows `remove`).
 
 ---
 
@@ -656,7 +658,7 @@ itself with a `skipping:` message and passes.
 
 `#[cfg(test)] mod tests` at the bottom of each module, using literal tool
 output (real `ps` lines, `docker top` tables, server replies) and
-`procs::fake` (`src/procs.rs:297-307`) to build process tables. Session
+`procs::fake` to build process tables. Session
 literals for tests live in several modules; `helpers::tests::session`
 (`src/helpers.rs:199-220`) is `pub(crate)` and reused by `doctor.rs`.
 
@@ -795,29 +797,33 @@ pinned by commit SHA.
 
 ### Release pipeline (`.github/workflows/release.yml`)
 
-This describes the pipeline as it stands with the weekly-release change.
-Job names are cited rather than line numbers because that change moves
-lines.
+Job names are cited rather than line numbers.
 
-- **Triggers.** A weekly schedule on Monday at 9am AEDT, with afternoon
-  retries (1pm and 5pm) so a week isn't skipped if CI on main was still
-  running or briefly red; plus `workflow_dispatch` for urgent fixes.
+- **Triggers.** A weekly schedule on Monday at 9am Queensland time
+  (`0 23 * * 0` UTC; Queensland is UTC+10 all year, so it never shifts
+  with daylight saving), with retries at 1pm and 5pm Queensland time
+  (`0 3 * * 1`, `0 7 * * 1`) so a week isn't skipped if CI on main was
+  still running or briefly red; plus `workflow_dispatch` for urgent fixes.
   Releases are only ever cut from `main` (the `plan` job is guarded on
   `github.ref == 'refs/heads/main'`), and every job checks out
   `github.sha`, the commit the run started from.
 - **`plan` job.** Computes the next version with
   `scripts/next-version.sh <latest tag> <Cargo.toml version>`, then
   decides `release`:
-  - false if HEAD already has a `v*` tag, which makes the afternoon retries
-    no-ops after a successful morning run, provided nothing has merged to
-    main in between (a merge before a retry would produce a second release
-    that day);
+  - false if HEAD already has a `v*` tag (this exact commit is already
+    released);
   - false unless the `ci` workflow has a successful `push` run for exactly
     this SHA on main (queried with `gh api .../workflows/ci.yml/runs`);
+  - for the 1pm and 5pm retries only, false if the latest release was
+    published less than 12 hours ago, so a retry releases only when the
+    9am run didn't, even if something merged in between;
   - for scheduled runs only, false if `git diff --name-only <latest> HEAD`
     contains only docs paths (`*.md`, `docs/`, `site/`, `LICENSE`,
     `dependabot.yml`, issue templates, `pages.yml`). A manual dispatch
     skips this check and releases whenever CI passed.
+
+  Either way it writes the outcome (releasing, or the reason for skipping)
+  to the run's summary page, so a skipped week is easy to spot.
 - **`build` job.** Matrix of `aarch64-apple-darwin`, `x86_64-apple-darwin`,
   `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`,
   `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`. Unix targets ship
@@ -836,6 +842,8 @@ lines.
   fine-grained token scoped to `DCodeAus/homebrew-tap` only), it PUTs
   `Casks/flockbar.rb` through the GitHub contents API, passing the
   existing blob SHA when updating. Without the secret it logs and succeeds.
+  Users install from the tap with `brew trust --cask dcodeaus/tap/flockbar`
+  then `brew install --cask dcodeaus/tap/flockbar`.
   Release builds never use the CI cache.
 
 ### Versioning
@@ -865,13 +873,13 @@ assumes plain `X.Y.Z` (see section 11).
   and `.sha256` from the latest or a pinned release, verifies with
   `sha256sum` or `shasum` (`:100-109`), installs to `~/.local/bin` (or
   `FLOCKBAR_DIR`). On a Linux desktop (or `--with-tray`) it also installs
-  the tray app via copy-then-rename to survive a running copy
-  (`:137-139`), the launcher and the icon.
+  the tray app via copy-then-rename to survive a running copy, the
+  launcher and the icon.
 - `install.ps1` picks x64 or ARM64 from `OSArchitecture` (`:59-66`),
-  verifies the hash (`:85-89`), stops only this folder's running tray app
-  (`:100-102`), installs both binaries to `%LOCALAPPDATA%\Programs\flockbar`,
+  verifies the hash (`:85-89`), stops only this folder's running tray app,
+  installs both binaries to `%LOCALAPPDATA%\Programs\flockbar`,
   registers an HKCU Uninstall entry whose `UninstallString` is
-  `flockbar.exe uninstall --yes` (`:119-135`), adds a Start menu shortcut,
+  `flockbar.exe uninstall --yes`, adds a Start menu shortcut,
   updates user PATH, and starts the tray app.
 - They are twins with `scripts/smoke-test.*`: change one, change the other.
 
@@ -918,10 +926,10 @@ assumes plain `X.Y.Z` (see section 11).
    (`src/menu_layout.rs:28-33`) and `Settings::menu_options`. Because
    `shape()` includes `{:?}` of the options (`:103-107`), toggling it forces
    a rebuild automatically. Test the layout in `menu_layout.rs`.
-3. Add a `CheckMenuItem::with_id("<id>", ...)` in `view::build_menu`
-   (`src/bin/menu/view.rs:93-132`), store it in `Shown` if you need to
+3. Add a `CheckMenuItem::with_id("<id>", ...)` to the Settings submenu in
+   `view::build_menu` (`src/bin/menu/view.rs:93-132`), store it in `Shown` if you need to
    update its tick later.
-4. Handle `"<id>"` in the match at `src/bin/menu/main.rs:231-308`: flip,
+4. Handle `"<id>"` in the `AppEvent::Menu` match in `src/bin/menu/main.rs`: flip,
    `settings::save`, update the item, and set `shown = None` (or call
    `view::update` directly) if the layout changed.
 5. `doctor` prints every boolean in `settings.json` automatically
@@ -932,15 +940,17 @@ assumes plain `X.Y.Z` (see section 11).
 - Keep decision logic pure and OS-parameterised so every OS's behaviour is
   testable on any runner. Patterns to copy: `focus::likely(s, os)`
   (`src/focus.rs:71`), `desktop_entry.rs` (built everywhere, no I/O in the
-  logic), `uninstall::tray_leftovers` (`src/uninstall.rs:243-276`), and the
+  logic), `uninstall::tray_leftovers`, and the
   `other` notifier compiled on all OSes with `allow(dead_code)`
-  (`src/bin/menu/notify.rs:221-264`).
+  (`mod other` in `src/bin/menu/notify.rs`).
 - Run tools through `procs::system_tool`/`run`; if a PATH fallback would be
-  unsafe, require an absolute path as `notify.rs:234-238` does. Pass argv,
+  unsafe, require an absolute path as the Linux `Notifier::start` in
+  `notify.rs` does. Pass argv,
   never a shell. For PowerShell, put values in environment variables and
   prefer `-EncodedCommand` for anything multi-line. Add `CREATE_NO_WINDOW`
   for anything the tray app spawns.
-- Anything blocking goes off the event loop (see `main.rs:300-305`) and
+- Anything blocking goes off the event loop (see how `main.rs` runs
+  `focus::focus` on a thread) and
   needs a timeout if it talks to another process (see `containers.rs`).
 - Write files atomically (temp then rename), as `settings::save` and
   `login::autostart_set` do.
@@ -983,14 +993,13 @@ engineering ones.
 
 ### Behaviour
 
-- **`flockbar uninstall` doesn't recognise the app-bundle copy.**
-  `uninstall::run` canonicalises `current_exe()` (`src/uninstall.rs:31`), so
+- **`flockbar uninstall` and the app-bundle copy.**
+  `uninstall::run` canonicalises `current_exe()`, so
   a Homebrew cask symlink or a `.dmg` install resolves to
   `/Applications/Flockbar.app/Contents/MacOS/flockbar`. `managed_elsewhere`
-  (`src/uninstall.rs:56-78`) has no case for that path (doctor's
-  `install_method` does, `src/doctor.rs:304-309`), so `uninstall --yes`
-  deletes the CLI from inside the signed bundle and leaves the cask
-  installed.
+  has no case for that path (doctor's `install_method` does), so
+  `uninstall --yes` deletes the CLI from inside the signed bundle and
+  leaves the cask installed.
 - **Model-server queries are serial and inside the snapshot.** Each server
   can cost up to about 2.8 s per endpoint (300 ms connect, 500 ms write,
   2 s read),
@@ -1000,20 +1009,18 @@ engineering ones.
 - **Fixed ports** for Ollama (11434) and LM Studio (1234)
   (`src/models.rs:158`, `:162`, `:167`); `OLLAMA_HOST` and custom LM Studio
   ports aren't honoured.
-- **"Refresh now" doesn't refresh.** It only clears `shown` so the next
-  scheduled update rebuilds (`src/bin/menu/main.rs:233`); the background
-  thread has no wake-up channel.
+- **"Refresh now" waits for the next refresh.** It only clears `shown` so
+  the next scheduled update rebuilds the menu; the background thread has no
+  wake-up channel.
 - **Busy counts differ between the CLI and the menu.** The table footer and
-  project headings count helpers (`src/table.rs:261-262`, `:297`); the menu
-  title and summary count top-level sessions only
-  (`src/menu_layout.rs:192-198`).
-- **`find_host` checks start order only against the session**
-  (`src/host.rs:115`), while `find_parents` checks every step
-  (`src/helpers.rs:67-70`); a reused pid higher up the chain can still name
-  the wrong app.
-- **`system_tool` falls back to a PATH lookup** (`src/procs.rs:252`), which
-  `run` then uses; `tmux` hits this on machines without it in a known
-  folder.
+  project headings count helpers (`table::render_with` and
+  `table::project_heading`); the menu title and summary count top-level sessions only
+  (`menu_layout::status_count`).
+- **`find_host` checks start order only against the session**, while
+  `find_parents` checks every step; a reused pid higher up the chain can
+  still name the wrong app.
+- **`system_tool` falls back to a PATH lookup**, which `run` then uses;
+  `tmux` hits this on machines without it in a known folder.
 - **Docker output over 4 MiB is cut off.** The reader thread stops at the
   cap and drops the pipe (`src/containers.rs:373-380`), so that call yields
   nothing (docker exits on the broken pipe) or a truncated list. There's no
@@ -1028,15 +1035,15 @@ engineering ones.
   A two-part Cargo version such as `0.2` is printed as is (not `0.2.0`), and
   a pre-release tag such as `v0.2.0-rc1` stops the script with "unbound
   variable".
-- **`install.sh` copies the CLI in place** (`install.sh:114`), which fails
-  with "Text file busy" on Linux if `flockbar --watch` is running; the tray
-  app already uses copy-then-rename (`:137-139`).
+- **`install.sh` copies the CLI in place**, which can fail with "Text file
+  busy" on Linux if `flockbar --watch` is running; the tray app already
+  uses copy-then-rename.
 
 ### Code health
 
 - **Path logic is duplicated three times.** Settings and lock locations are
-  computed in `src/bin/menu/settings.rs:46-60`, `src/bin/menu/main.rs:352-366`
-  and `src/doctor.rs:911-942`, with "must match" comments. Moving them into
+  computed in `settings::path`, `single_instance` (menu `main.rs`)
+  and `doctor::settings_path`, with "must match" comments. Moving them into
   a small library module would remove the drift risk.
 - **Stale references.** `src/doctor.rs:910` and `:1029` point at
   `src/bin/menu.rs`, which is now `src/bin/menu/settings.rs` and
@@ -1044,14 +1051,13 @@ engineering ones.
 - **Misplaced doc comment.** `src/host.rs:166-171` documents
   `app_bundle_name` but sits on `app_bundle_path`.
 - **`login.rs` re-implements the `reg.exe` path** (`src/bin/menu/login.rs:29-34`)
-  instead of using `procs::system_tool("reg.exe")` (`src/procs.rs:247-251`).
-- **BOM handling differs.** `settings::load` doesn't strip a UTF-8 BOM
-  (`src/bin/menu/settings.rs:64-68`); `doctor::settings_switches` does
-  (`src/doctor.rs:405`), so doctor can report a file as valid that the app
-  ignores.
+  instead of using `procs::system_tool("reg.exe")`.
+- **BOM handling differs.** `settings::load` doesn't strip a UTF-8 BOM;
+  `doctor::settings_switches` does, so doctor can report a file as valid
+  that the app ignores.
 - **No size caps** on `settings.json`, `.git` pointer files or `.desktop`
-  files (`src/bin/menu/settings.rs:66`, `src/project.rs:58`,
-  `src/uninstall.rs:256`), unlike status files.
+  files (`settings::load`, `project::worktree_main_repo`,
+  `uninstall::tray_leftovers`), unlike status files.
 - **`Session` has no `Default` or builder.** About ten full struct literals
   across tests must change for every new field.
 - **No `#![forbid(unsafe_code)]`** on the library, though it has no `unsafe`;
