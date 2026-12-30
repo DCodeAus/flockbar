@@ -83,9 +83,12 @@ session name or path can become a command. Values handed to AppleScript or Power
 separate arguments or environment variables, never pasted into script text.
 When jumping to a session, the only values passed to tmux, wmctrl and
 xdotool are numbers (process and window ids, the window id written out again
-from the number Flockbar read) and tmux targets that are a plain name, a
+from the number Flockbar read), tmux targets that are a plain name, a
 window number and a pane number (letters, digits, `_` and `-`, at most 100
-characters, not starting with `-`); anything else skips that step.
+characters, not starting with `-`, with `=` put in front by Flockbar so tmux
+matches the name exactly), and the terminal path of an attached tmux
+client (`/dev/` then letters, digits, `/`, `_`, `.` or `-`, no `..`) for
+`tmux switch-client -c`; anything else skips that step.
 
 **Text from other programs** (session names, folders, app, model and
 container names) is cleaned of control characters before it's shown in the

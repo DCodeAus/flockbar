@@ -57,6 +57,27 @@ pub fn title(sessions: &[Session], m: &Machine, settings: &settings::Settings) -
     menu_layout::title(sessions, m, settings.menu_options())
 }
 
+/// The longest note shown at the top of the menu, in characters.
+pub const NOTE_MAX: usize = 80;
+
+/// A "couldn't jump" message short enough for a menu line: the title and
+/// the first sentence of the reason, cut to NOTE_MAX characters (ending
+/// in "…" if cut). The notification carries the whole text.
+pub fn short_note(title: &str, why: &str) -> String {
+    let first = match why.find(". ") {
+        Some(i) => &why[..=i],
+        None => why,
+    };
+    let text = format!("{title}: {first}");
+    if text.chars().count() <= NOTE_MAX {
+        text
+    } else {
+        let mut cut: String = text.chars().take(NOTE_MAX - 1).collect();
+        cut.push('…');
+        cut
+    }
+}
+
 /// Build the whole menu, and remember its items for in-place updates.
 pub fn build_menu(
     sessions: &[Session],

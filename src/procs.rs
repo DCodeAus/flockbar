@@ -303,6 +303,21 @@ pub fn run(cmd: &str, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
+/// Run a system tool (found by full path, as in `run`) with arguments
+/// passed as a list, no shell, and say whether it succeeded. For commands
+/// whose output doesn't matter but whose success does, such as tmux
+/// selecting a pane. Its output is thrown away.
+pub fn run_ok(cmd: &str, args: &[&str]) -> bool {
+    Command::new(system_tool(cmd))
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|st| st.success())
+        .unwrap_or(false)
+}
+
 /// PowerShell's -EncodedCommand format: the script as UTF-16 (little
 /// endian), then Base64. Passing a script this way avoids Windows'
 /// command-line quoting rules, which can mangle quotes inside it.
