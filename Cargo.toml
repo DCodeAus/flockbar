@@ -71,4 +71,13 @@ menubar = [
 ]
 
 [dev-dependencies]
+# Benchmarks (benches/refresh.rs, run with `cargo bench`). Only what's needed
+# to run them from cargo: no charts, no parallel analysis.
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+
+# The in-memory steps of a refresh, on made-up process lists (see
+# docs/PERFORMANCE.md). `harness = false` lets criterion run them.
+[[bench]]
+name = "refresh"
+harness = false
