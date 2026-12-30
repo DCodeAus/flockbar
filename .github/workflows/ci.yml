@@ -290,6 +290,7 @@ jobs:
       # coverage build is compiled differently.
       - name: Cache the build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        continue-on-error: true
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -338,7 +339,8 @@ jobs:
   # The one check branch protection requires. It always runs, even when the
   # jobs above were skipped (a documentation-only pull request), and fails
   # if any of them failed or was cancelled. Skipped counts as passed. When
-  # adding a job above, add it to "needs" here too.
+  # adding a job above, add it to "needs" here too. (windows-integration.yml
+  # isn't included: it only runs when certain paths change, so it can't be a required check.)
   ci-ok:
     name: CI passed
     needs: [changes, test, coverage, docs]
