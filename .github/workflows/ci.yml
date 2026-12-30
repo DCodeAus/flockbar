@@ -1,8 +1,14 @@
 # Runs on every push to main and every pull request, on Linux (Intel and
-# ARM), macOS and Windows. A pull request that only changes documentation
-# (Markdown, docs/, site/, LICENSE, the issue and pull request templates)
-# skips it; a newer push to the same pull request cancels the older run.
-# Pushes to main always run in full.
+# ARM), macOS and Windows. A newer push to the same pull request cancels
+# the older run. Pushes to main always run in full.
+#  0. "changes" looks at which files the pull request touches. If it only
+#     changes documentation (Markdown, docs/, site/, LICENSE, the issue and
+#     pull request templates), every job below is skipped. The last job,
+#     "CI passed", always runs: it fails if any job failed or was
+#     cancelled, and passes if they all passed or were skipped. It is the
+#     one check branch protection requires, so a documentation-only pull
+#     request still gets a result instead of waiting for checks that never
+#     start.
 #  1. formatting and lint checks (cargo fmt, clippy); on Linux, also check
 #     the benchmarks still build, without running them
 #  2. the tests: unit and property tests (next to the code in src/) and
@@ -33,14 +39,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    # Changes that can't affect the build or tests don't need a run.
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-      - 'site/**'
-      - 'LICENSE'
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.github/pull_request_template.md'
 
 permissions:
   contents: read
@@ -52,7 +50,56 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Decides whether the code changed. Changes that can't affect the build
+  # or tests (documentation only) don't need the jobs below; they're
+  # skipped, and "CI passed" at the end still reports a result. Plain git,
+  # so no extra action is needed: compare the pull request's base and head
+  # commits and drop the documentation paths from the list.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the whole history, so the base commit is there
+
+      - name: Did the code change?
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Pushes to main always run everything.
+          if [ "$EVENT" != pull_request ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The files the pull request changes (three dots: compared with
+          # where it branched from the base, as GitHub's "Files changed"
+          # tab does), minus the documentation ones. Anything left is code.
+          code_files=$(git diff --name-only "$BASE...$HEAD" -- . \
+            ':(exclude,glob)**/*.md' \
+            ':(exclude,glob)docs/**' \
+            ':(exclude,glob)site/**' \
+            ':(exclude)LICENSE' \
+            ':(exclude,glob).github/ISSUE_TEMPLATE/**' \
+            ':(exclude).github/pull_request_template.md')
+          if [ -n "$code_files" ]; then
+            echo "Code changed:"
+            echo "$code_files"
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Only documentation changed; the build and tests are skipped."
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
   test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -213,16 +260,22 @@ jobs:
   # fails the build; it's there so a change that adds untested code is
   # easy to spot. Even if this job breaks (say the install fails), the run
   # still counts as passed, so it can't hold up a release; the test job
-  # above is what checks the tests pass.
+  # above is what checks the tests pass. Each step that could fail is
+  # marked continue-on-error, not just the job, so the job itself still
+  # reports success and "CI passed" at the end doesn't count it as failed.
   coverage:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
         with:
           persist-credentials: false
 
       - name: Rust toolchain (with the LLVM coverage tools)
+        continue-on-error: true
         run: |
           rustup toolchain install stable --profile minimal --component llvm-tools-preview
           rustup default stable
@@ -235,11 +288,35 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-llvm-cov
+        continue-on-error: true
         run: cargo install --locked cargo-llvm-cov --version 0.9.4
 
       - name: Coverage summary
+        continue-on-error: true
         shell: bash # stops on any failure, even part way along a pipe
         run: |
           cargo llvm-cov --locked --no-report
           cargo llvm-cov report --summary-only | tee coverage.txt
           { echo '### Test coverage'; echo '~~~'; cat coverage.txt; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
+
+  # The one check branch protection requires. It always runs, even when the
+  # jobs above were skipped (a documentation-only pull request), and fails
+  # if any of them failed or was cancelled. Skipped counts as passed. When
+  # adding a job above, add it to "needs" here too.
+  ci-ok:
+    name: CI passed
+    needs: [changes, test, coverage]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Every job passed or was skipped
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS"
+          if [ "$FAILED" = true ]; then
+            echo "A job failed or was cancelled."
+            exit 1
+          fi
