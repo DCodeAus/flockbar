@@ -57,6 +57,13 @@ release on GitHub also lists the pull requests it includes.
 - Release numbering copes with short versions such as `0.2` and test
   versions such as `1.0.0-rc.1` in `Cargo.toml`.
 
+### Security
+
+- Local model servers are only asked which models they have loaded if
+  the server's own process is the one listening on the port. Another
+  program holding the port is shown as "models unknown (port held by
+  another program)" instead of being believed.
+
 ## [0.1.0] - 2026-12-30
 
 The first public version.

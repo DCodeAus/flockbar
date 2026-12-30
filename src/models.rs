@@ -21,12 +21,24 @@
 //!
 //!   llama.cpp: GET /v1/models on the port it was started with (--port),
 //!   or its defaults (9931 in current versions, 8080 in older ones).
+//!
+//! WHO IS ON THE OTHER END?
+//!   Any program on this computer could open one of those ports first and
+//!   answer with made-up models. So before asking, we check which process
+//!   is listening on the port, and only ask if every listener is the
+//!   server we found in the process list (or one of its helpers). If
+//!   another program holds the port, or we can't tell, the server is
+//!   still listed but its models show as unknown, with the reason.
+//!     macOS: `lsof` lists the processes listening on the port.
+//!     Linux: /proc/net/tcp lists listening sockets, and /proc/<pid>/fd
+//!       shows which of them the server's processes have open.
+//!     Windows: `netstat -ano` lists listening ports with their process.
 
 use crate::procs::Proc;
 use crate::usage::{Sampler, Usage};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
@@ -88,6 +100,13 @@ fn classify(p: &Proc) -> Option<Kind> {
     if p.name == "LM Studio" || p.name == "lm-studio" {
         return Some(Kind::LmStudio);
     }
+    // llmster: LM Studio's background server, which runs without the app
+    // (started by `lms daemon up` or `lms server start`, or at login).
+    // LM Studio's own `lms` tool calls this process "llmster". `lms`
+    // itself is only the command-line client, so it doesn't count.
+    if p.name == "llmster" {
+        return Some(Kind::LmStudio);
+    }
     // `ollama serve`: the server itself (started by the Ollama app or by
     // hand). Not `ollama run` / `ollama ps` (the command-line client) and
     // not `ollama runner` (a worker the server starts per model).
@@ -111,14 +130,28 @@ pub fn find(
     sampler: &Sampler,
 ) -> Vec<ModelServer> {
     let mut out = Vec::new();
+    // Who listens on which port, looked up at most once per refresh.
+    let ports = Ports::default();
     for p in procs {
         let Some(kind) = classify(p) else { continue };
         // A llama-server started by Ollama or LM Studio is part of that
-        // server, not a separate one.
-        if kind == Kind::LlamaCpp && has_server_ancestor(p, by_pid) {
+        // server, not a separate one; so is an llmster started by the LM
+        // Studio app.
+        if (kind == Kind::LlamaCpp || p.name == "llmster") && has_server_ancestor(p, by_pid) {
             continue;
         }
-        let (models, note) = match ask(kind, p) {
+        // The server and every process it started: the only processes
+        // allowed to be listening on the port we ask. LM Studio's app and
+        // its background server (llmster) share port 1234, and either may
+        // be the one holding it, so for LM Studio all of its processes
+        // count.
+        let mut tree: HashSet<u32> = HashSet::new();
+        for q in procs {
+            if q.pid == p.pid || (kind == Kind::LmStudio && classify(q) == Some(Kind::LmStudio)) {
+                tree.extend(crate::usage::tree_pids(q.pid, children, &HashSet::new()));
+            }
+        }
+        let (models, note) = match ask(kind, p, &tree, &ports) {
             Ok(m) => (Some(m), None),
             Err(why) => (None, Some(why)),
         };
@@ -151,14 +184,28 @@ fn has_server_ancestor(p: &Proc, by_pid: &HashMap<u32, &Proc>) -> bool {
     false
 }
 
-/// Ask a running server which models it has loaded.
-fn ask(kind: Kind, p: &Proc) -> Result<Vec<LoadedModel>, String> {
+/// Why the models are unknown when another program holds the port.
+const HELD: &str = "port held by another program";
+/// Why the models are unknown when we couldn't see who holds the port.
+const UNCHECKED: &str = "couldn't check who owns the port";
+
+/// Ask a running server which models it has loaded. `tree` is the server
+/// and its helper processes; a port is only asked if they own it.
+fn ask(
+    kind: Kind,
+    p: &Proc,
+    tree: &HashSet<u32>,
+    ports: &Ports,
+) -> Result<Vec<LoadedModel>, String> {
     match kind {
         Kind::Ollama => {
+            ports.owned_by_server(11434, tree, "not answering")?;
             let body = get(11434, "/api/ps").map_err(|_| "not answering".to_string())?;
             parse_ollama(&body).ok_or_else(|| "unexpected reply".into())
         }
         Kind::LmStudio => {
+            // Checked once for both requests below.
+            ports.owned_by_server(1234, tree, "server off")?;
             if let Ok(body) = get(1234, "/api/v1/models") {
                 if let Some(m) = parse_lmstudio_v1(&body) {
                     return Ok(m);
@@ -170,19 +217,336 @@ fn ask(kind: Kind, p: &Proc) -> Result<Vec<LoadedModel>, String> {
             }
         }
         Kind::LlamaCpp => {
-            let ports = match flag_value(&p.args, "--port").and_then(|v| v.parse().ok()) {
+            let candidates = match flag_value(&p.args, "--port").and_then(|v| v.parse().ok()) {
                 Some(port) => vec![port],
                 None => vec![9931, 8080],
             };
-            for port in ports {
-                if let Ok(body) = get(port, "/v1/models") {
-                    if let Some(m) = parse_llamacpp(&body) {
-                        return Ok(m);
+            // If no port answers, say the most useful reason: another
+            // program on a port matters more than not being able to check,
+            // which matters more than nothing listening.
+            let mut why = "not answering";
+            for port in candidates {
+                match ports.check(port, tree) {
+                    PortCheck::Server => {
+                        if let Ok(body) = get(port, "/v1/models") {
+                            if let Some(m) = parse_llamacpp(&body) {
+                                return Ok(m);
+                            }
+                        }
                     }
+                    PortCheck::Nobody => {}
+                    PortCheck::Other => why = HELD,
+                    PortCheck::Unknown if why != HELD => why = UNCHECKED,
+                    PortCheck::Unknown => {}
                 }
             }
-            Err("not answering".into())
+            Err(why.into())
         }
+    }
+}
+
+/// The longest a port check's tool (lsof or netstat) may take. If it's
+/// stuck, the models show as unknown rather than holding up the refresh.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+const TOOL_LIMIT: Duration = Duration::from_secs(2);
+
+/// Looks up who is listening on local ports. Made once per refresh:
+/// Windows' netstat lists every port in one go, and Linux's socket tables
+/// are read once, so several ports cost the same as one. (macOS asks
+/// lsof about each port, which is quick.)
+#[derive(Default)]
+struct Ports {
+    /// netstat's output (Windows) or the socket tables (Linux), once
+    /// read. None inside means they couldn't be read.
+    #[cfg(any(windows, target_os = "linux"))]
+    table: std::cell::OnceCell<Option<String>>,
+}
+
+impl Ports {
+    /// Ok if the server (or one of its helpers) is what's listening on
+    /// `port`; otherwise the reason to show instead of its models.
+    /// `nobody` is the reason when nothing is listening at all.
+    fn owned_by_server(&self, port: u16, tree: &HashSet<u32>, nobody: &str) -> Result<(), String> {
+        match self.check(port, tree) {
+            PortCheck::Server => Ok(()),
+            PortCheck::Nobody => Err(nobody.into()),
+            PortCheck::Other => Err(HELD.into()),
+            PortCheck::Unknown => Err(UNCHECKED.into()),
+        }
+    }
+}
+
+/// Who is listening on a port, compared with the server we found.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PortCheck {
+    /// Every listener is the server or one of its helpers: safe to ask.
+    Server,
+    /// Nothing is listening.
+    Nobody,
+    /// Some other program is listening (perhaps alongside the server).
+    Other,
+    /// We couldn't find out.
+    Unknown,
+}
+
+/// The rule, given the ids of the processes listening on a port (None if
+/// we couldn't find out) and the server's own processes. Every listener
+/// has to be the server's, not just one of them: on macOS another program
+/// can listen on 127.0.0.1 alongside a server listening on all addresses,
+/// and then it's the one that gets our connection. (Linux has its own
+/// version of the rule, `decide_linux`.)
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn decide(owners: Option<&[u32]>, tree: &HashSet<u32>) -> PortCheck {
+    match owners {
+        None => PortCheck::Unknown,
+        Some([]) => PortCheck::Nobody,
+        Some(o) if o.iter().all(|pid| tree.contains(pid)) => PortCheck::Server,
+        Some(_) => PortCheck::Other,
+    }
+}
+
+/// macOS (and other Unix systems with `lsof`): ask `lsof` which processes
+/// listen on the port.
+#[cfg(all(unix, not(target_os = "linux")))]
+impl Ports {
+    fn check(&self, port: u16, tree: &HashSet<u32>) -> PortCheck {
+        decide(port_owner_pids(port).as_deref(), tree)
+    }
+}
+
+/// The ids of the processes listening on TCP `port`, from
+/// `lsof -nP -iTCP:<port> -sTCP:LISTEN -t` (-n and -P skip slow name
+/// lookups; -t prints just the ids). None if lsof isn't there or takes
+/// longer than TOOL_LIMIT. lsof prints nothing both when nothing listens
+/// and on errors; either way the server isn't asked, so that's safe.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn port_owner_pids(port: u16) -> Option<Vec<u32>> {
+    // Only trust an empty answer from the real lsof in a system folder.
+    if !std::path::Path::new(&crate::procs::system_tool("lsof")).is_absolute() {
+        return None;
+    }
+    let filter = format!("-iTCP:{port}");
+    let out = crate::procs::run_for("lsof", &["-nP", &filter, "-sTCP:LISTEN", "-t"], TOOL_LIMIT)?;
+    Some(parse_lsof(&out))
+}
+
+/// `lsof -t` output: one process id per line. Anything else is skipped.
+#[cfg_attr(any(not(unix), target_os = "linux"), allow(dead_code))]
+fn parse_lsof(out: &str) -> Vec<u32> {
+    let mut pids: Vec<u32> = out.lines().filter_map(|l| l.trim().parse().ok()).collect();
+    pids.sort_unstable();
+    pids.dedup();
+    pids
+}
+
+/// Windows: ask `netstat -ano` (once per refresh) which processes listen
+/// on the port.
+#[cfg(windows)]
+impl Ports {
+    fn check(&self, port: u16, tree: &HashSet<u32>) -> PortCheck {
+        let out = self.table.get_or_init(|| {
+            // Only the real netstat in Windows' own folder: without
+            // SystemRoot we couldn't be sure which program would run.
+            let netstat = crate::procs::system_tool("netstat.exe");
+            if !std::path::Path::new(&netstat).is_absolute() {
+                return None;
+            }
+            crate::procs::run_for("netstat.exe", &["-ano"], TOOL_LIMIT)
+        });
+        match out {
+            Some(text) => decide(parse_netstat(text, port).as_deref(), tree),
+            None => PortCheck::Unknown,
+        }
+    }
+}
+
+/// `netstat -ano` output: the ids of the processes listening on TCP
+/// `port`, over IPv4 or IPv6. A row looks like
+/// "  TCP    127.0.0.1:11434    0.0.0.0:0    LISTENING    4242".
+/// The state word is translated on non-English Windows, so a listening
+/// row is spotted by its remote address instead, which is always
+/// "0.0.0.0:0" or "[::]:0". None if no TCP rows were found at all (netstat
+/// didn't run, or printed something we don't understand).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_netstat(out: &str, port: u16) -> Option<Vec<u32>> {
+    let mut saw_tcp = false;
+    let mut pids = Vec::new();
+    for line in out.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 4 || !matches!(cols[0], "TCP" | "TCPv6") {
+            continue;
+        }
+        saw_tcp = true;
+        let local_port = cols[1]
+            .rsplit_once(':')
+            .and_then(|(_, p)| p.parse::<u16>().ok());
+        let listening = matches!(cols[2], "0.0.0.0:0" | "[::]:0");
+        let pid = cols[cols.len() - 1].parse::<u32>().ok();
+        if let (true, Some(lp), Some(pid)) = (listening, local_port, pid) {
+            if lp == port {
+                pids.push(pid);
+            }
+        }
+    }
+    pids.sort_unstable();
+    pids.dedup();
+    saw_tcp.then_some(pids)
+}
+
+/// Linux: no tool needed. /proc/net/tcp and tcp6 list every listening
+/// socket with its owner's user id and an "inode" number, and
+/// /proc/<pid>/fd shows which sockets a process has open (as links named
+/// "socket:[inode]"). Only the server's own processes are looked at.
+#[cfg(target_os = "linux")]
+impl Ports {
+    fn check(&self, port: u16, tree: &HashSet<u32>) -> PortCheck {
+        use std::os::unix::fs::MetadataExt;
+        // Both socket tables, read once per refresh. (Each starts with a
+        // heading line, which the parser skips.)
+        let tables = self.table.get_or_init(|| {
+            let mut text = String::new();
+            let mut read_any = false;
+            for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+                if let Ok(t) = std::fs::read_to_string(table) {
+                    read_any = true;
+                    text.push_str(&t);
+                    text.push('\n');
+                }
+            }
+            read_any.then_some(text)
+        });
+        let Some(tables) = tables else {
+            return PortCheck::Unknown;
+        };
+        let listeners = parse_proc_net_tcp(tables, port);
+        if listeners.is_empty() {
+            return PortCheck::Nobody;
+        }
+        let me = std::fs::metadata("/proc/self").map(|m| m.uid()).ok();
+        let mut seen = SocketsSeen::default();
+        for pid in tree {
+            match std::fs::read_dir(format!("/proc/{pid}/fd")) {
+                Ok(fds) => {
+                    for fd in fds.flatten() {
+                        if let Ok(target) = std::fs::read_link(fd.path()) {
+                            if let Some(inode) = socket_inode(&target.to_string_lossy()) {
+                                seen.inodes.insert(inode);
+                            }
+                        }
+                    }
+                }
+                // A server running as another user (Ollama's Linux
+                // installer sets one up) doesn't let us see its open
+                // files. Note whose it is instead. A process that has just
+                // ended has nothing open, so it's simply skipped.
+                Err(_) => match std::fs::metadata(format!("/proc/{pid}")) {
+                    Ok(m) if Some(m.uid()) != me => {
+                        seen.other_users.insert(m.uid());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => seen.unreadable = true,
+                },
+            }
+        }
+        decide_linux(&listeners, &seen, me)
+    }
+}
+
+/// A listening socket from /proc/net/tcp: its inode number and the user
+/// id of whoever opened it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct Listener {
+    inode: u64,
+    uid: u32,
+}
+
+/// What we could see of the server's processes on Linux.
+#[derive(Default, Debug)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct SocketsSeen {
+    /// The sockets the server's processes have open.
+    inodes: HashSet<u64>,
+    /// The user ids of server processes run by another user, whose open
+    /// files we aren't allowed to see.
+    other_users: HashSet<u32>,
+    /// A server process we couldn't look at at all.
+    unreadable: bool,
+}
+
+/// The Linux rule: every listener must be one of the server's open
+/// sockets. When the server runs as another user and we can't see its
+/// sockets, a listener opened by that same user counts too: a program
+/// running as you couldn't have opened a socket as someone else.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn decide_linux(listeners: &[Listener], seen: &SocketsSeen, me: Option<u32>) -> PortCheck {
+    if listeners.is_empty() {
+        return PortCheck::Nobody;
+    }
+    let mut unmatched = false;
+    for l in listeners {
+        if seen.inodes.contains(&l.inode) {
+            continue;
+        }
+        // The other-user allowance needs to know who we are: without our
+        // own user id, any listener could be ours, so we can't tell.
+        let Some(me) = me else {
+            return PortCheck::Unknown;
+        };
+        if !(l.uid != me && seen.other_users.contains(&l.uid)) {
+            unmatched = true;
+        }
+    }
+    match (unmatched, seen.unreadable) {
+        (false, _) => PortCheck::Server,
+        // The listener might belong to a server process we couldn't see.
+        (true, true) => PortCheck::Unknown,
+        (true, false) => PortCheck::Other,
+    }
+}
+
+/// The listening sockets on `port` in /proc/net/tcp or /proc/net/tcp6.
+/// A line looks like
+/// "0: 0100007F:2CAA 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000  0 81234 ..."
+/// (the local address and port in hex, state 0A = listening, then the
+/// owner's user id in column 8 and the socket's inode in column 10).
+/// Every listening address counts, not just 127.0.0.1, which only makes
+/// the check stricter.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_proc_net_tcp(text: &str, port: u16) -> Vec<Listener> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 10 || cols[3] != "0A" {
+            continue;
+        }
+        let local_port = cols[1]
+            .rsplit_once(':')
+            .and_then(|(_, p)| u16::from_str_radix(p, 16).ok());
+        if local_port != Some(port) {
+            continue;
+        }
+        if let (Ok(uid), Ok(inode)) = (cols[7].parse(), cols[9].parse()) {
+            out.push(Listener { inode, uid });
+        }
+    }
+    out
+}
+
+/// "socket:[81234]" (where a /proc/<pid>/fd link points) -> 81234.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn socket_inode(link: &str) -> Option<u64> {
+    link.strip_prefix("socket:[")?
+        .strip_suffix(']')?
+        .parse()
+        .ok()
+}
+
+/// Anything else (no /proc, lsof or netstat): we can't tell, so don't ask.
+#[cfg(not(any(unix, windows)))]
+impl Ports {
+    fn check(&self, _port: u16, _tree: &HashSet<u32>) -> PortCheck {
+        PortCheck::Unknown
     }
 }
 
@@ -407,6 +771,21 @@ mod tests {
             Some(Kind::LlamaCpp)
         );
         assert_eq!(classify(&fake(7, 1, "node", "node server.js")), None);
+        // LM Studio's background server counts; its command-line tool
+        // doesn't.
+        assert_eq!(
+            classify(&fake(8, 1, "/Users/x/.lmstudio/llmster/llmster", "llmster")),
+            Some(Kind::LmStudio)
+        );
+        assert_eq!(
+            classify(&fake(
+                9,
+                1,
+                "/Users/x/.lmstudio/bin/lms",
+                "lms server start"
+            )),
+            None
+        );
     }
 
     #[test]
@@ -418,6 +797,24 @@ mod tests {
         let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
         assert!(has_server_ancestor(&procs[1], &by_pid));
         assert!(!has_server_ancestor(&procs[0], &by_pid));
+    }
+
+    #[test]
+    fn llmster_inside_the_lm_studio_app_is_not_separate() {
+        let procs = [
+            fake(
+                20,
+                1,
+                "/Applications/LM Studio.app/Contents/MacOS/LM Studio",
+                "",
+            ),
+            fake(21, 20, "/Users/x/.lmstudio/llmster/llmster", "llmster"),
+            fake(30, 1, "/Users/x/.lmstudio/llmster/llmster", "llmster"),
+        ];
+        let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
+        assert!(has_server_ancestor(&procs[1], &by_pid));
+        // Running on its own (no app open), it's the LM Studio server.
+        assert!(!has_server_ancestor(&procs[2], &by_pid));
     }
 
     #[test]
@@ -503,6 +900,176 @@ mod tests {
         );
         s.models = Some(vec![]);
         assert!(describe(&s).contains("no model loaded"));
+    }
+
+    #[test]
+    fn port_owner_rule() {
+        let tree: HashSet<u32> = [100, 101, 102].into();
+        assert_eq!(decide(None, &tree), PortCheck::Unknown);
+        assert_eq!(decide(Some(&[]), &tree), PortCheck::Nobody);
+        assert_eq!(decide(Some(&[100]), &tree), PortCheck::Server);
+        // A helper the server started counts as the server.
+        assert_eq!(decide(Some(&[102]), &tree), PortCheck::Server);
+        assert_eq!(decide(Some(&[100, 101]), &tree), PortCheck::Server);
+        assert_eq!(decide(Some(&[555]), &tree), PortCheck::Other);
+        // Another program listening alongside the server still counts as
+        // another program: it might be the one that gets the connection.
+        assert_eq!(decide(Some(&[100, 555]), &tree), PortCheck::Other);
+    }
+
+    #[test]
+    fn lsof_output() {
+        assert_eq!(parse_lsof("4242\n"), vec![4242]);
+        assert_eq!(parse_lsof("4242\n17\n4242\n"), vec![17, 4242]);
+        assert_eq!(parse_lsof(""), Vec::<u32>::new());
+        assert_eq!(parse_lsof("lsof: WARNING: can't stat()\n99\n"), vec![99]);
+    }
+
+    #[test]
+    fn proc_net_tcp_lines() {
+        // Real layout of /proc/net/tcp: 11434 is 2CAA in hex, and
+        // 127.0.0.1 is written backwards as 0100007F.
+        let v4 = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:2CAA 00000000:0000 0A 00000000:00000000 00:00000000 00000000   997        0 81234 1 0000000000000000 100 0 0 10 0
+   1: 00000000:04D2 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 81235 1 0000000000000000 100 0 0 10 0
+   2: 0100007F:2CAA 0100007F:D431 01 00000000:00000000 00:00000000 00000000   997        0 81236 1 0000000000000000 20 4 30 10 -1
+   3: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 81237 1 0000000000000000 100 0 0 10 0
+";
+        // Only the listening (0A) line on port 11434; the connected (01)
+        // line on the same port and the other ports are skipped.
+        assert_eq!(
+            parse_proc_net_tcp(v4, 11434),
+            vec![Listener {
+                inode: 81234,
+                uid: 997
+            }]
+        );
+        assert_eq!(
+            parse_proc_net_tcp(v4, 1234),
+            vec![Listener {
+                inode: 81235,
+                uid: 1000
+            }]
+        );
+        assert!(parse_proc_net_tcp(v4, 9931).is_empty());
+        // /proc/net/tcp6: ::1 and :: (all addresses), port 1234 = 04D2.
+        let v6 = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000000000000000000001000000:04D2 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 90001 1 0000000000000000 100 0 0 10 0
+   1: 00000000000000000000000000000000:04D2 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 90002 1 0000000000000000 100 0 0 10 0
+   2: 00000000000000000000000001000000:04D2 00000000000000000000000001000000:E1F0 01 00000000:00000000 00:00000000 00000000  1000        0 90003 1 0000000000000000 20 4 30 10 -1
+";
+        assert_eq!(
+            parse_proc_net_tcp(v6, 1234),
+            vec![
+                Listener {
+                    inode: 90001,
+                    uid: 1000
+                },
+                Listener {
+                    inode: 90002,
+                    uid: 1001
+                }
+            ]
+        );
+        assert!(parse_proc_net_tcp("", 1234).is_empty());
+        assert_eq!(socket_inode("socket:[81234]"), Some(81234));
+        assert_eq!(socket_inode("pipe:[81234]"), None);
+        assert_eq!(socket_inode("/dev/null"), None);
+    }
+
+    #[test]
+    fn linux_port_owner_rule() {
+        let l = |inode, uid| Listener { inode, uid };
+        let me = Some(1000);
+        let seen = SocketsSeen {
+            inodes: [81234, 5].into(),
+            ..Default::default()
+        };
+        assert_eq!(decide_linux(&[], &seen, me), PortCheck::Nobody);
+        assert_eq!(
+            decide_linux(&[l(81234, 1000)], &seen, me),
+            PortCheck::Server
+        );
+        assert_eq!(decide_linux(&[l(777, 1000)], &seen, me), PortCheck::Other);
+        assert_eq!(
+            decide_linux(&[l(81234, 1000), l(777, 1000)], &seen, me),
+            PortCheck::Other
+        );
+        // The server runs as another user (997) whose sockets we can't
+        // see: a listener opened by that user counts as the server's, but
+        // one opened by us (or a third user) doesn't.
+        let ollama_user = SocketsSeen {
+            other_users: [997].into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_linux(&[l(1, 997)], &ollama_user, me),
+            PortCheck::Server
+        );
+        assert_eq!(
+            decide_linux(&[l(1, 1000)], &ollama_user, me),
+            PortCheck::Other
+        );
+        assert_eq!(
+            decide_linux(&[l(1, 1001)], &ollama_user, me),
+            PortCheck::Other
+        );
+        // Our own uid never counts through the other-user rule.
+        let same = SocketsSeen {
+            other_users: [1000].into(),
+            ..Default::default()
+        };
+        assert_eq!(decide_linux(&[l(1, 1000)], &same, me), PortCheck::Other);
+        // A server process we couldn't look at at all: we can't tell.
+        let hidden = SocketsSeen {
+            unreadable: true,
+            ..Default::default()
+        };
+        assert_eq!(decide_linux(&[l(1, 1000)], &hidden, me), PortCheck::Unknown);
+        // Our own user id unknown: the other-user allowance can't be used,
+        // though a socket seen in the server's own files still counts.
+        assert_eq!(
+            decide_linux(&[l(1, 997)], &ollama_user, None),
+            PortCheck::Unknown
+        );
+        assert_eq!(
+            decide_linux(&[l(81234, 1000)], &seen, None),
+            PortCheck::Server
+        );
+    }
+
+    #[test]
+    fn netstat_output() {
+        let out = "
+Active Connections
+
+  Proto  Local Address          Foreign Address        State           PID
+  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1060
+  TCP    127.0.0.1:11434        0.0.0.0:0              LISTENING       4242
+  TCP    127.0.0.1:11434        127.0.0.1:50123        ESTABLISHED     4242
+  TCP    127.0.0.1:50123        127.0.0.1:11434        ESTABLISHED     9999
+  TCP    192.168.1.5:1234       0.0.0.0:0              LISTENING       3000
+  TCP    [::]:11434             [::]:0                 LISTENING       4243
+  TCP    [::1]:1234             [::]:0                 LISTENING       3001
+  TCP    [::1]:8080             [::1]:50200            ESTABLISHED     3002
+  UDP    0.0.0.0:11434          *:*                                    5000
+";
+        assert_eq!(parse_netstat(out, 11434), Some(vec![4242, 4243]));
+        assert_eq!(parse_netstat(out, 1234), Some(vec![3000, 3001]));
+        // Port 8080 only has a connected row, port 9931 nothing.
+        assert_eq!(parse_netstat(out, 8080), Some(vec![]));
+        assert_eq!(parse_netstat(out, 9931), Some(vec![]));
+        // German Windows: different words, same columns.
+        let de = "
+Aktive Verbindungen
+
+  Proto  Lokale Adresse         Remoteadresse          Status           PID
+  TCP    127.0.0.1:11434        0.0.0.0:0              ABH\u{d6}REN          4242
+";
+        assert_eq!(parse_netstat(de, 11434), Some(vec![4242]));
+        // Nothing recognisable (netstat didn't run): we can't tell.
+        assert_eq!(parse_netstat("", 11434), None);
+        assert_eq!(parse_netstat("Das System kann ...", 11434), None);
     }
 
     /// Talk to a real local HTTP server (a stand-in, on a random port) to
@@ -715,6 +1282,44 @@ mod props {
             if let Some(s) = size { m["meta"] = json!({"size": s}); }
             let got = parse_llamacpp(&json!({"data": [m]}).to_string()).unwrap();
             prop_assert_eq!(got, vec![LoadedModel { name, size_bytes: size }]);
+        }
+
+        /// Command output and /proc files about ports come from outside;
+        /// odd text must never crash flockbar.
+        #[test]
+        fn port_owner_parsers_never_panic(text in any::<String>(), port: u16) {
+            let _ = parse_lsof(&text);
+            let _ = parse_netstat(&text, port);
+            let _ = parse_proc_net_tcp(&text, port);
+            let _ = socket_inode(&text);
+        }
+
+        /// A listening row for the port is always found, whatever the
+        /// state word says and whichever way the address is written.
+        #[test]
+        fn netstat_finds_the_listener(
+            port: u16,
+            pid: u32,
+            state in "[A-Za-z\u{c0}-\u{ff}]{1,12}",
+            v6: bool,
+        ) {
+            // (Windows labels IPv6 rows "TCP" too.)
+            let (local, remote) = if v6 {
+                (format!("[::]:{port}"), "[::]:0")
+            } else {
+                (format!("127.0.0.1:{port}"), "0.0.0.0:0")
+            };
+            let out = format!("  TCP    {local}    {remote}    {state}    {pid}\n");
+            prop_assert_eq!(parse_netstat(&out, port), Some(vec![pid]));
+        }
+
+        /// A /proc/net/tcp listening line comes back as its inode and uid.
+        #[test]
+        fn proc_net_tcp_round_trips(port: u16, uid: u32, inode: u64) {
+            let line = format!(
+                "   0: 0100007F:{port:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000 {uid} 0 {inode} 1 0 100 0 0 10 0\n"
+            );
+            prop_assert_eq!(parse_proc_net_tcp(&line, port), vec![Listener { inode, uid }]);
         }
 
         #[test]

@@ -263,6 +263,10 @@ pub fn find_tool(name: &str) -> Option<String> {
             "System32\\WindowsPowerShell\\v1.0\\powershell.exe"
         } else if name.eq_ignore_ascii_case("reg.exe") {
             "System32\\reg.exe"
+        } else if name.eq_ignore_ascii_case("netstat.exe") {
+            // Used to check which program is listening on a local model
+            // server's port (models.rs).
+            "System32\\netstat.exe"
         } else {
             return None;
         };
@@ -301,6 +305,57 @@ pub fn run(cmd: &str, args: &[&str]) -> String {
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default()
+}
+
+/// Like `run`, but gives up after `limit`: the tool is stopped and None
+/// is returned, so a stuck tool can't hold up the refresh. Also None if it
+/// couldn't be started. Its output is returned whatever its exit code
+/// (lsof, for one, exits with 1 when it finds nothing). (containers.rs
+/// has its own version for Docker, which shares one deadline across
+/// several calls.)
+pub fn run_for(cmd: &str, args: &[&str], limit: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut command = Command::new(system_tool(cmd));
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        // No console window flashing up when this runs from the tray app.
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command.spawn().ok()?;
+    // Read what it prints on a helper thread. A tool with a lot to say
+    // would otherwise fill the pipe and stall, waiting for us to read,
+    // while we wait for it to finish.
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            // Too slow (or we lost track of it): stop it. Its pipe then
+            // closes, so the helper thread finishes by itself.
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let out = reader.join().ok()?;
+    Some(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// PowerShell's -EncodedCommand format: the script as UTF-16 (little
@@ -414,6 +469,25 @@ mod tests {
         assert_eq!(find_in(&[&a_s], "../b/tool"), None);
         assert_eq!(find_in(&[&a_s], ""), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn tools_with_a_time_limit() {
+        use std::time::{Duration, Instant};
+        let limit = Duration::from_secs(5);
+        assert_eq!(run_for("echo", &["hi"], limit).as_deref(), Some("hi\n"));
+        // A non-zero exit still gives the output (here, none).
+        assert_eq!(run_for("false", &[], limit).as_deref(), Some(""));
+        assert_eq!(run_for("no-such-tool-here", &[], limit), None);
+        // A tool that takes too long is stopped and gives nothing.
+        let started = Instant::now();
+        assert_eq!(run_for("sleep", &["10"], Duration::from_millis(200)), None);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

@@ -35,6 +35,10 @@ update check.
 - No built-in update check. People update through Homebrew, by re-running
   the install command, or by downloading the latest release.
 - Model servers on another machine on the network aren't shown.
+- A local port is only asked if the model server Flockbar found (or a
+  process it started) is what's listening on it, so another program on
+  the computer can't answer in its place. When the owner can't be
+  checked, the models are shown as unknown rather than asked.
 - Any change that adds a connection to anywhere other than `127.0.0.1` needs
   a new decision record replacing this one, plus updates to
   [SECURITY.md](../../SECURITY.md) and the README's Privacy section.
