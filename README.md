@@ -46,10 +46,12 @@ first time you open it macOS may say it can't check it. Go to System Settings â€
 Privacy & Security, scroll down and click **Open Anyway**. When it asks about
 notifications, click **Allow** so it can tell you when an agent is waiting.
 
-**Homebrew (Mac, coming soon).** This installs the
-app and the `flockbar` command, and `brew upgrade` keeps them current:
+**Homebrew (Mac).** This installs the app and the `flockbar` command, and
+`brew upgrade` keeps them current. Homebrew asks you to trust a cask from
+outside its main collection once, before the first install:
 
 ```sh
+brew trust --cask dcodeaus/tap/flockbar
 brew install --cask dcodeaus/tap/flockbar
 ```
 

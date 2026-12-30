@@ -16,6 +16,7 @@ release on GitHub also lists the pull requests it includes.
 
 ### Added
 
+- Install with Homebrew: `brew install --cask dcodeaus/tap/flockbar`.
 - Every download carries a signed build record. Check one with
   `gh attestation verify <file> --repo DCodeAus/flockbar`.
 
