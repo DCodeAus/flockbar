@@ -1,5 +1,10 @@
 # Flockbar
 
+[![CI](https://github.com/DCodeAus/flockbar/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DCodeAus/flockbar/actions/workflows/ci.yml?query=branch%3Amain)
+[![Latest release](https://img.shields.io/github/v/release/DCodeAus/flockbar)](https://github.com/DCodeAus/flockbar/releases/latest)
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
+![Platforms: macOS, Windows, Linux](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
+
 Flockbar keeps track of all the AI coding agents running on your computer.
 It shows which ones are busy, which are waiting on you, and how hard your
 machine is working, whatever terminal or app each agent is in.
