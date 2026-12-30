@@ -456,9 +456,12 @@ pub fn gather(version: &str, redact: bool) -> Report {
     report
         .sections
         .push(status_files(&by_pid, &snap.sessions, &r));
-    report
-        .sections
-        .push(each_session(&snap.sessions, os, &mut r));
+    report.sections.push(each_session(
+        &snap.sessions,
+        os,
+        focus::Desktop::current(),
+        &mut r,
+    ));
     report.sections.push(machine(&snap.machine, os));
     report.sections.push(other_programs(&snap.models));
     report.sections.push(app(&procs, os, &r));
@@ -717,10 +720,10 @@ fn status_files(by_pid: &HashMap<u32, &Proc>, found: &[Session], r: &Redactor) -
 
 /// One entry per session: tool, app, terminal, folder, and whether jumping
 /// to it should work here.
-fn each_session(found: &[Session], os: &str, r: &mut Redactor) -> Section {
+fn each_session(found: &[Session], os: &str, desktop: focus::Desktop, r: &mut Redactor) -> Section {
     let mut lines = Vec::new();
     for s in found {
-        let (likely, why) = focus::likely(s, os);
+        let (likely, why) = focus::likely(s, os, desktop);
         let jump = match likely {
             Likely::ExactTab => "exact tab",
             Likely::AppOnly => "app only",
@@ -768,6 +771,13 @@ fn each_session(found: &[Session], os: &str, r: &mut Redactor) -> Section {
              matches the session's name",
         ));
     }
+    if os == "linux" {
+        lines.extend(linux_jumping(
+            desktop.display,
+            procs::find_tool("wmctrl").is_some(),
+            procs::find_tool("xdotool").is_some(),
+        ));
+    }
     if os == "macos" && !found.is_empty() {
         lines.push(Line::new(
             Level::Info,
@@ -779,6 +789,37 @@ fn each_session(found: &[Session], os: &str, r: &mut Redactor) -> Section {
         title: "Sessions".into(),
         lines,
     }
+}
+
+/// On Linux, what jumping to a session can use: the kind of desktop
+/// (X11, Wayland or none) and whether the window tools are installed.
+fn linux_jumping(display: focus::Display, wmctrl: bool, xdotool: bool) -> Vec<Line> {
+    use focus::Display;
+    let found = |yes: bool| if yes { "found" } else { "not installed" };
+    let mut desk = Line::new(
+        Level::Info,
+        format!("Desktop: {} (for jumping to sessions)", display.name()),
+    );
+    desk = match display {
+        Display::X11 => desk,
+        Display::Wayland => desk.hint(
+            "Wayland doesn't let apps bring other windows forward; jumping can only pick the \
+             tmux pane",
+        ),
+        Display::None => desk.hint("No desktop: jumping can only pick the tmux pane"),
+    };
+    let mut tools = Line::new(
+        if display == Display::X11 && !wmctrl && !xdotool {
+            Level::Warn
+        } else {
+            Level::Info
+        },
+        format!("wmctrl: {} · xdotool: {}", found(wmctrl), found(xdotool)),
+    );
+    if display == Display::X11 && !wmctrl && !xdotool {
+        tools = tools.hint(focus::INSTALL_WMCTRL);
+    }
+    vec![desk, tools]
 }
 
 /// Which machine readings work on this computer.
@@ -1131,6 +1172,30 @@ fn app(procs: &[Proc], os: &str, r: &Redactor) -> Section {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_jumping_lines() {
+        use focus::Display;
+        let text = |d, w, x| {
+            render(
+                &Report {
+                    sections: vec![Section {
+                        title: "t".into(),
+                        lines: linux_jumping(d, w, x),
+                    }],
+                    essential_failed: false,
+                    redacted: false,
+                },
+                false,
+            )
+        };
+        let none = text(Display::X11, false, false);
+        assert!(none.contains("Desktop: X11") && none.contains("sudo apt install wmctrl"));
+        let ok = text(Display::X11, true, false);
+        assert!(ok.contains("wmctrl: found · xdotool: not installed"));
+        assert!(!ok.contains("apt install"));
+        assert!(text(Display::Wayland, false, false).contains("Wayland doesn't let"));
+    }
     use crate::procs::fake;
 
     fn report(redact: bool) -> Report {
@@ -1256,7 +1321,11 @@ mod tests {
                 ..Default::default()
             },
         };
-        let section = each_session(&[s], "macos", &mut r);
+        let desktop = focus::Desktop {
+            display: focus::Display::X11,
+            window_tool: true,
+        };
+        let section = each_session(&[s], "macos", desktop, &mut r);
         let text = render(
             &Report {
                 sections: vec![section],

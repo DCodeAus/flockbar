@@ -7,6 +7,17 @@ and each release on GitHub also lists the pull requests it includes.
 
 ## [Unreleased]
 
+### Added
+
+- Jumping to a session now works on Linux. On an X11 desktop it brings the
+  terminal's window forward with `wmctrl` (or `xdotool`), and says to install
+  wmctrl if neither is there. On Wayland, which doesn't let apps bring other
+  windows forward, it explains that instead. `flockbar doctor` shows which
+  kind of desktop you have and whether those tools are installed.
+- Jumping to a session inside tmux, on any system and over SSH, now also
+  switches a terminal showing tmux to that session if none was, and brings
+  that terminal forward. tmux names are checked before they're passed on.
+
 ### Fixed
 
 - `flockbar uninstall` no longer deletes the command from inside

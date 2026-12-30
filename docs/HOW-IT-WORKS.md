@@ -442,10 +442,11 @@ what each app lets other programs do:
 | **iTerm** | Exact tab | AppleScript: find the session whose `tty` is `/dev/ttys004`, select it |
 | **Terminal** | Exact tab | AppleScript: find the tab whose `tty` matches, select it |
 | **Ghostty** | Exact tab when the title matches, otherwise the app | AppleScript: find the one terminal whose title is the session's name |
-| **tmux** | Right pane, then its terminal | `tmux select-window` / `select-pane` |
+| **tmux** (any system, also over SSH) | Right pane, then its terminal | `tmux select-window` / `select-pane`, and `switch-client` if no terminal shows that tmux session yet |
 | **Any other Mac app** (VS Code, Cursor, Claude desktop...) | The app | `open -a /Applications/That.app` |
 | **Windows** | The app's window | Windows' `AppActivate` for the app's PID |
-| **Linux** | Not yet | — |
+| **Linux, X11 desktop** | The terminal's window | `wmctrl -ia <window>` for a window owned by the terminal's PID (or `xdotool windowactivate`) |
+| **Linux, Wayland desktop** | Only the tmux pane | Nothing: Wayland doesn't let apps bring other windows forward |
 | **Inside a Docker container** | Nothing; it shows the `docker exec` command to open it | — |
 
 Why Ghostty works by title: Ghostty's scripting can list its terminals and
@@ -459,6 +460,34 @@ their saved name just bring Ghostty forward.
 The names and ttys are passed to AppleScript as separate arguments, never
 pasted into the script text, so an unusual session name can't break or
 change the script.
+
+**tmux.** tmux's server runs apart from any terminal, so a session inside
+tmux doesn't know which app it's in. Flockbar asks tmux which terminals are
+attached to it (`tmux list-clients`): if one already shows the session's tmux
+session it uses that one, otherwise it switches the most recently used one
+over. Then it follows that terminal's chain of parent programs (as in step 4)
+to find the app to bring forward. The tmux target (like `work:1.0`) is only
+passed on if it's a plain name, a window number and a pane number; anything
+else (a name with spaces, say) skips the tmux step. Only tmux's default
+server is looked at, so sessions on a server started with `-L` or `-S` don't
+show a pane.
+
+**Linux.** On an X11 desktop, Flockbar lists the windows with `wmctrl -lp`
+(window id, desktop, owner's PID, machine, title), picks one owned by the
+terminal app found in step 4 (or its parent: Ptyxis's windows belong to
+`ptyxis`, not `ptyxis-agent`) and activates it with `wmctrl -ia`. Without
+`wmctrl` it tries `xdotool search --pid` and `xdotool windowactivate`. With
+neither, it says to install wmctrl. On Wayland (`XDG_SESSION_TYPE=wayland`
+or `WAYLAND_DISPLAY` set), only the desktop itself decides which window is in
+front, so Flockbar doesn't try; it picks the tmux pane if there is one and
+says why it can't do more. Over SSH or on a text console (no `DISPLAY`), the
+tmux step is all there is, and it's enough: the attached terminal now shows
+that pane.
+
+> **Try it yourself** (Linux, X11): see what Flockbar reads:
+> ```sh
+> wmctrl -lp
+> ```
 
 **The permission prompt.** The first time it controls iTerm, Terminal or
 Ghostty, macOS asks *"Flockbar wants to control …"*. Click OK. If you
@@ -490,7 +519,8 @@ a hint under anything that needs one:
 - for each session, the app it's in, its tty, and whether jumping to it should
   reach the exact tab, only the app, or nothing on this system. This is a
   prediction from the same rules as step 7 (`focus::likely`); nothing is
-  brought forward;
+  brought forward. On Linux it also says whether the desktop is X11 or
+  Wayland and whether `wmctrl` and `xdotool` are installed;
 - which machine readings work here (CPU, memory, GPU, battery, heat, memory
   pressure), whether tmux and Docker are running (Docker gets the usual
   1.5 seconds and is never started), and whether local model servers answered;
@@ -588,7 +618,8 @@ same code for steps 1–7. What's different is how it runs:
   installed, the menu says notifications aren't available.
 - **Settings and lock file** are in `~/.config/flockbar/` (or
   `$XDG_CONFIG_HOME/flockbar/`).
-- **Jumping to a session** isn't supported on Linux yet (see Known limits).
+- **Jumping to a session** works on X11 with `wmctrl` or `xdotool`
+  installed; on Wayland only the tmux pane is picked (see step 7).
 
 The app is packaged by [`scripts/build-macos-app.sh`](../scripts/build-macos-app.sh):
 the program goes in `Flockbar.app/Contents/MacOS/`, an `Info.plist`
@@ -671,7 +702,9 @@ a vulnerability.
 - **Busy/idle is Claude Code only.** Other tools don't publish their state, so
   they show `?`.
 - **Ghostty exact-tab jumping depends on titles** (see step 7).
-- **Jumping on Linux** isn't supported yet; the list works fine.
+- **Jumping on Linux** brings the terminal's window forward, not a
+  particular tab, and needs X11 plus `wmctrl` or `xdotool`. On Wayland it
+  can't bring windows forward at all (only the tmux pane is picked).
 - **Windows has no TTY**, so that column is always `-`, and jumping brings
   the app forward but can't pick a Windows Terminal tab.
 - **The tray app on Linux** needs a panel that shows AppIndicator icons

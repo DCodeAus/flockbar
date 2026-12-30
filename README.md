@@ -137,8 +137,16 @@ flockbar --help           # everything else
 ```
 
 `focus` finds the exact tab in iTerm, Terminal, Ghostty and tmux. For other
-apps, and on Windows, it brings the window forward. It doesn't work on Linux
-yet.
+apps, and on Windows, it brings the window forward.
+
+On Linux, it brings the terminal's window forward on an X11 desktop. That
+needs `wmctrl` (or `xdotool`), which most systems don't have yet: install
+it with `sudo apt install wmctrl` (Fedora: `sudo dnf install wmctrl`).
+Wayland desktops (the default on recent GNOME and KDE) don't let one app
+bring another app's window to the front, on purpose, so there `focus` can
+only pick the right tmux pane. Run your sessions inside tmux to jump to
+them anywhere, including over SSH. `flockbar doctor` says which kind of
+desktop you have and whether `wmctrl` is installed.
 
 ### The menu bar app
 
@@ -213,7 +221,9 @@ at login** to have it start by itself (that writes
 - Tray icons on Linux don't show a tooltip. Panels that support labels show
   the "2 busy · CPU 23%" readout beside the icon instead; others show only
   the icon, and the menu's first line has the same figures.
-- Clicking a session doesn't jump to it on Linux yet.
+- Clicking a session jumps to it on an X11 desktop with `wmctrl` installed,
+  and picks the right tmux pane anywhere (see `focus` above). On Wayland it
+  can't bring the window forward.
 
 Agents running inside Docker containers (for example a sandbox container for an agent) are
 listed too while Docker is running. You can't jump to those ones.
