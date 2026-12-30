@@ -358,14 +358,16 @@ without it.
 operating system. Flockbar keeps it to the menu bar app on macOS:
 `src/bin/menu/login.rs` ("Open at login") and `src/bin/menu/notify.rs`
 (notifications). Each `unsafe` block has a `SAFETY:` comment saying why
-it's fine (`src/bin/menu/login.rs:14`); the two `unsafe impl` lines in
-`notify.rs` don't yet, and adding them is a good first change:
+it's fine (`src/bin/menu/login.rs:14`):
 
 ```rust
 // SAFETY: a plain call into Apple's ServiceManagement framework,
 // asking about this app's own login item.
 unsafe { SMAppService::mainAppService().status() }
 ```
+
+The two `unsafe impl` lines in `notify.rs` don't have one yet; adding them
+is a good first change.
 
 The command-line tool and the shared library have none. Keep it that way.
 
@@ -564,8 +566,8 @@ git grep -n -i flockbar | wc -l     # the app's own name: lots of hits
 | Login item / startup entry | `RUN_NAME` in `src/bin/menu/login.rs:25` |
 | Linux launcher | `src/desktop_entry.rs:21-28` and `:131`, `assets/flockbar.desktop` |
 | Windows notifications | No app id of its own: toasts borrow PowerShell's (`src/bin/menu/notify.rs:190`). Register your own AppUserModelID if you want your name on them |
-| Install scripts | `REPO` in `install.sh:51`, `$Repo` and `Publisher` in `install.ps1:48` and `:125`, plus the one-liners in their headers |
-| Homebrew cask and tap | `scripts/make-cask.sh:30-39`, the `homebrew` job in `.github/workflows/release.yml`, the `brew trust --cask` / `brew install --cask dcodeaus/tap/flockbar` lines in README, `docs/HOW-IT-WORKS.md` and `src/doctor.rs:994` |
+| Install scripts | `REPO` in `install.sh:51`, `$Repo` in `install.ps1:48` and `Publisher` in its HKCU Uninstall entry, plus the one-liners in their headers |
+| Homebrew cask and tap | `scripts/make-cask.sh:30-39`, the `homebrew` job in `.github/workflows/release.yml`, the `dcodeaus/tap/flockbar` install lines in README, `docs/HOW-IT-WORKS.md` and `src/doctor.rs:994` |
 | Uninstall messages | `managed_elsewhere` in `src/uninstall.rs` (`brew` / `cargo uninstall flockbar`) |
 | GitHub bits | README badges (lines 3-7), `.github/CODEOWNERS`, `.github/ISSUE_TEMPLATE/config.yml`, links in `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, `docs/HOW-IT-WORKS.md` |
 | Website | `site/index.html` (URLs and `og:` tags) |
