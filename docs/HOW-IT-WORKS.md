@@ -548,7 +548,8 @@ same code for steps 1–7. What's different is how it runs:
   now **idle** has just finished and is waiting for you, so a notification
   is sent. On macOS it uses the system's notifications (UserNotifications):
   the notification's id carries the session, so clicking it jumps there. On
-  Windows it's a standard toast; on Linux, `notify-send`. The on/off switch (like the other tick
+  Windows it's a standard toast (see "On Windows" below); on Linux,
+  `notify-send`. The on/off switch (like the other tick
   boxes under **Settings**) is saved in a small settings file (`~/Library/Application Support/Flockbar/settings.json`;
   `%APPDATA%\Flockbar\settings.json` on Windows,
   `~/.config/flockbar/settings.json` on Linux).
@@ -561,6 +562,32 @@ same code for steps 1–7. What's different is how it runs:
   busy light) and packed by `scripts/make-icon.sh`.
 - **System font.** Menus are drawn by macOS, so they use the system font,
   not your terminal's font or colours.
+
+**On Windows** the same program is a tray app by the clock. Notifications
+are the part that works differently:
+
+- **Shown through PowerShell.** The toast is built and shown by a hidden
+  Windows PowerShell, with the text passed in environment variables (never
+  pasted into the script).
+- **Clickable when installed.** A normal Windows program can't be called
+  back when its notification is clicked (only packaged Store-style apps and
+  COM servers can). Instead, `install.ps1` registers two things for your
+  user: Flockbar's notification identity (`DCodeAus.Flockbar`, its
+  AppUserModelID, with the display name "Flockbar") and a `flockbar:` link
+  type ([`src/session_link.rs`](../src/session_link.rs)). Each toast is
+  shown under that identity and carries a link such as
+  `flockbar:session/1234`. Clicking it makes Windows open the link, which
+  starts `flockbar-menu.exe --open-session "flockbar:session/1234"`. That
+  copy checks the link is exactly that shape, looks up the sessions running
+  now, brings session 1234's window forward if it's one of them, and exits
+  without showing a second icon. It does the jump itself (rather than
+  asking the running tray app) because Windows is strict about which
+  programs may bring another window to the front, and one that a click has
+  just started is the most likely to be allowed.
+- **Fallback.** If those registry entries aren't there (a copy unzipped by
+  hand, or installed by an older `install.ps1`), toasts are shown under
+  Windows PowerShell's identity instead: they still appear, but clicking
+  them does nothing.
 
 **On Linux** the same program is a tray app. What's different there:
 
@@ -601,7 +628,7 @@ macOS to run it), and it's put in a `.dmg` with an Applications shortcut.
 |---|---|---|
 | **Install** | `install.sh` downloads the build for your processor from GitHub Releases, checks its SHA-256 checksum, and copies it to `~/.local/bin`; on a Linux desktop it also installs the tray app (below) | `install.ps1` does the same into `%LOCALAPPDATA%\Programs\flockbar`, adds that to your user PATH, and adds an entry to Settings › Apps |
 | **Uninstall** | `flockbar uninstall` deletes the program (and on Linux the tray app files below, if they belong to that install) | `flockbar uninstall` (or the Uninstall button in Settings › Apps) removes the program, its folder, its PATH entry and its Settings entry |
-| **Menu bar / tray app** | macOS: drag `Flockbar.app` to Applications (or `brew install --cask dcodeaus/tap/flockbar`); to remove, quit it and drag it to the Bin. Linux: `install.sh` (on a desktop, or with `--with-tray`) puts `flockbar-menu` beside the command, a launcher in `~/.local/share/applications` and an icon in `~/.local/share/icons`; `flockbar uninstall` removes them and the autostart file (only ones pointing at that copy) | `install.ps1` installs `flockbar-menu.exe` beside the command, adds a Start menu shortcut and starts it; `flockbar uninstall` removes it too, with its shortcut and startup entry (only ones pointing at that copy) |
+| **Menu bar / tray app** | macOS: drag `Flockbar.app` to Applications (or `brew install --cask dcodeaus/tap/flockbar`); to remove, quit it and drag it to the Bin. Linux: `install.sh` (on a desktop, or with `--with-tray`) puts `flockbar-menu` beside the command, a launcher in `~/.local/share/applications` and an icon in `~/.local/share/icons`; `flockbar uninstall` removes them and the autostart file (only ones pointing at that copy) | `install.ps1` installs `flockbar-menu.exe` beside the command, adds a Start menu shortcut, registers the `flockbar:` link type for clickable notifications, and starts it; `flockbar uninstall` removes it too, with its shortcut, startup entry and link type (only ones pointing at that copy) |
 
 A **checksum** is a fingerprint of a file: if even one byte of the download
 is different, the fingerprint won't match the published one and the
@@ -717,6 +744,7 @@ a vulnerability.
 | [`src/main.rs`](../src/main.rs) | The command line: options, `--watch`, `focus`, `doctor`, `uninstall` |
 | [`src/doctor.rs`](../src/doctor.rs) | `flockbar doctor`: the health report for bug reports |
 | [`src/uninstall.rs`](../src/uninstall.rs) | Removing the program again |
+| [`src/session_link.rs`](../src/session_link.rs) | `flockbar:session/<pid>` links, which make Windows notifications clickable |
 | [`src/desktop_entry.rs`](../src/desktop_entry.rs) | Linux launcher and autostart files: their `Exec=` quoting, and checking which program they start |
 | [`src/bin/menu/`](../src/bin/menu/) | Step 8: the menu bar app (macOS) and tray app (Windows, Linux): `main.rs` (event loop), `view.rs` (the menu), `icon.rs`, `login.rs`, `settings.rs`, `notify.rs` |
 | [`install.sh`](../install.sh) / [`install.ps1`](../install.ps1) | Installers (twins: keep them in step) |

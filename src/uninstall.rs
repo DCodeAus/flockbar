@@ -11,8 +11,9 @@
 //!
 //! Windows: a running program can't delete itself, so we start a small
 //! hidden PowerShell helper that waits for us to exit, then deletes the
-//! program (and the tray app, its Start menu shortcut and its startup entry,
-//! if installed) and its folder, takes that folder off your PATH, and
+//! program (and the tray app, its Start menu shortcut, its startup entry and
+//! the `flockbar:` link type for its notifications, if installed) and its
+//! folder, takes that folder off your PATH, and
 //! removes the entry from Settings > Apps > Installed apps.
 //!
 //! It never touches Claude Code or its ~/.claude folder.
@@ -183,6 +184,17 @@ if (Test-Path -LiteralPath $lnk) {
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $run = (Get-ItemProperty -Path $runKey -Name 'Flockbar').Flockbar
 if ($run -and $run.Trim([char]34) -eq $tray) { Remove-ItemProperty -Path $runKey -Name 'Flockbar' }
+# The flockbar: link type and notification identity that make its
+# notifications clickable, again only if the link opens this copy.
+$scheme = 'HKCU:\Software\Classes\flockbar'
+$openKey = "$scheme\shell\open\command"
+if (Test-Path -LiteralPath $openKey) {
+    $open = (Get-Item -LiteralPath $openKey).GetValue('')
+    if ($open -and $open.StartsWith('"' + $tray + '"', [StringComparison]::OrdinalIgnoreCase)) {
+        Remove-Item -LiteralPath $scheme -Recurse -Force
+        Remove-Item -LiteralPath 'HKCU:\Software\Classes\AppUserModelId\DCodeAus.Flockbar' -Recurse -Force
+    }
+}
 Remove-Item -LiteralPath $exe -Force
 # The folder, and its PATH entry, only once nothing else is left in it.
 if (-not (Get-ChildItem -LiteralPath $dir -Force)) {

@@ -15,6 +15,7 @@
 //!   project.rs   which project (git repository) each session is working in
 //!   helpers.rs   helper agents: sessions started by another session
 //!   waiting.rs   noticing when an agent finishes and is waiting for you
+//!   session_link.rs  flockbar:session/<pid> links (clickable Windows notifications)
 //!   menu_layout.rs  what the menu bar app's menu says (simple or detailed)
 //!   table.rs     drawing the table for the command-line tool
 //!   text.rs      cleaning control characters out of text before it's shown
@@ -32,6 +33,7 @@ pub mod menu_layout;
 pub mod models;
 pub mod procs;
 pub mod project;
+pub mod session_link;
 pub mod sessions;
 pub mod table;
 pub mod text;

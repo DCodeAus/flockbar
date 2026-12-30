@@ -25,8 +25,9 @@ const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "Flockbar";
 
 /// Run Windows' own `reg.exe` (by full path, without a console window).
+/// Also used by notify.rs. True if it succeeded.
 #[cfg(windows)]
-fn reg(args: &[&str]) -> bool {
+pub fn reg(args: &[&str]) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let exe = std::env::var("SystemRoot")

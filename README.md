@@ -200,8 +200,10 @@ Turn it off with **Notify when an agent is waiting** under **Settings**.
 On Windows the icon sits in the system tray by the clock, with the same menu
 (minus the menu bar setting: hover over the icon for the busy count and CPU).
 If you can't see it, it may be hidden under the **^** arrow; drag it onto the
-taskbar. Clicking a notification doesn't jump to the session on Windows yet,
-and battery, GPU and heat aren't shown there yet.
+taskbar. Clicking a notification jumps to the session's window when the tray
+app was installed with `install.ps1` (it registers a `flockbar:` link for
+that; see [SECURITY.md](SECURITY.md)). Battery, GPU and heat aren't shown
+on Windows yet.
 
 ### Linux tray app
 

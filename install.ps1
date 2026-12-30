@@ -31,7 +31,9 @@
 #   The folder is added to your user PATH so the command works in new
 #   terminals, a "Flockbar" shortcut is added to the Start menu, the tray
 #   app is started, and Flockbar is listed under Settings > Apps > Installed
-#   apps.
+#   apps. So that clicking a "waiting for you" notification jumps to that
+#   session, it also registers, for your user only, Flockbar's notification
+#   identity and a "flockbar:" link type that starts the tray app.
 #
 # WHAT NEXT
 #   Look for the Flockbar icon by the clock (it may be in the ^ overflow
@@ -39,8 +41,8 @@
 #   terminal window and type: flockbar
 #   To uninstall: run `flockbar uninstall`, or click Uninstall next to it in
 #   Settings > Apps > Installed apps. Either removes both programs, the
-#   shortcut, the folder, its PATH entry, its startup entry and its
-#   Installed apps entry.
+#   shortcut, the folder, its PATH entry, its startup entry, the
+#   notification entries and its Installed apps entry.
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # the progress bar makes downloads very slow
@@ -145,6 +147,24 @@ if ($HasTray) {
     $Shortcut.Description = 'Flockbar: your AI coding sessions, in the system tray'
     $Shortcut.Save()
     Write-Host "Added Flockbar to the Start menu."
+
+    # 6b. Make "waiting for you" notifications clickable. Two entries in
+    #     your own part of the registry (HKCU, no admin rights needed):
+    #     - Flockbar's notification identity (its AppUserModelID), so
+    #       notifications show as "Flockbar" rather than "Windows PowerShell";
+    #     - a "flockbar:" link type. Each notification carries a link like
+    #       flockbar:session/1234; clicking it starts the tray app with that
+    #       link, which brings session 1234's window to the front and exits.
+    #       That is all such a link can do (see SECURITY.md).
+    #     Without these, notifications still appear, just not clickable.
+    $AppIdKey = 'HKCU:\Software\Classes\AppUserModelId\DCodeAus.Flockbar'
+    New-Item -Path $AppIdKey -Force | Out-Null
+    Set-ItemProperty -Path $AppIdKey -Name DisplayName -Value 'Flockbar'
+    $Scheme = 'HKCU:\Software\Classes\flockbar'
+    New-Item -Path "$Scheme\shell\open\command" -Force | Out-Null
+    Set-Item -Path $Scheme -Value 'URL:Flockbar session link'
+    Set-ItemProperty -Path $Scheme -Name 'URL Protocol' -Value ''
+    Set-Item -Path "$Scheme\shell\open\command" -Value "`"$TrayExe`" --open-session `"%1`""
 }
 
 # 7. Make sure terminals can find it: add the folder to your user PATH (the
