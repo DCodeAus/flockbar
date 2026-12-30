@@ -62,6 +62,8 @@ pub fn set(on: bool) -> Result<(), String> {
     {
         // SAFETY: registering or unregistering this app's own login item.
         let service = unsafe { SMAppService::mainAppService() };
+        // SAFETY: plain calls on that service object, which report any
+        // failure as an NSError rather than through undefined behaviour.
         let result = unsafe {
             if on {
                 service.registerAndReturnError()

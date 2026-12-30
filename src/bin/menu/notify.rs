@@ -57,10 +57,19 @@ mod mac {
         #[name = "FlockbarNotificationDelegate"]
         struct Delegate;
 
+        // SAFETY: NSObjectProtocol adds no requirements of its own; the
+        // class inherits NSObject's implementation of every method in it.
         unsafe impl NSObjectProtocol for Delegate {}
 
+        // SAFETY: every method of this protocol is optional, and the two
+        // below are declared with exactly the argument and return types
+        // Apple's UNUserNotificationCenterDelegate gives them, so macOS
+        // calls them correctly.
         unsafe impl UNUserNotificationCenterDelegate for Delegate {
             /// A notification was clicked: report which session.
+            // SAFETY: the selector and signature match Apple's
+            // userNotificationCenter:didReceiveNotificationResponse:
+            // withCompletionHandler: (the handler takes no arguments).
             #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
             fn did_receive(
                 &self,
@@ -82,6 +91,9 @@ mod mac {
 
             /// Show notifications as banners even while Flockbar is the
             /// active app.
+            // SAFETY: the selector and signature match Apple's
+            // userNotificationCenter:willPresentNotification:
+            // withCompletionHandler: (the handler takes the options).
             #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
             fn will_present(
                 &self,
