@@ -1,10 +1,14 @@
 # Builds ready-to-run binaries for macOS, Linux and Windows and publishes
-# them as a GitHub Release, automatically, after every update.
+# them as a GitHub Release, automatically, once a week.
 #
 # WHEN IT RUNS
-#   Each time the "ci" checks finish successfully on main (so after every
-#   merged pull request), unless the change only touched documentation.
-#   You can also start it by hand: Actions > release > Run workflow.
+#   Every Monday morning (Canberra time). It releases only if something
+#   people download has changed since the last release (documentation-only
+#   changes are skipped) and the "ci" checks passed on the newest commit on
+#   main. A quiet week means no release. Merged changes collect in the
+#   meantime, so users get one tidy update a week instead of one per merge.
+#   For an urgent fix you can start it by hand: Actions > release > Run
+#   workflow (a manual run always releases, if the checks passed).
 #
 # HOW THE VERSION IS CHOSEN (scripts/next-version.sh)
 #   The newest release plus one in the last number (v0.1.6 -> v0.1.7). To
@@ -24,13 +28,16 @@
 #   .dmg. If a Homebrew tap is set up (a public DCodeAus/homebrew-tap repo
 #   and a HOMEBREW_TAP_TOKEN secret; see README "Homebrew"), the cask is
 #   published there too, so `brew upgrade` picks up each release.
+#
+# PROVENANCE
+#   Each download gets a signed build record (GitHub artifact attestation)
+#   saying which commit and workflow built it. Anyone can check one with:
+#     gh attestation verify <file> --repo DCodeAus/flockbar
 name: release
 
 on:
-  workflow_run:
-    workflows: [ci]
-    types: [completed]
-    branches: [main]
+  schedule:
+    - cron: "0 22 * * 0" # Sunday 22:00 UTC = Monday 9am AEDT (8am AEST)
   workflow_dispatch:
 
 permissions:
@@ -44,11 +51,10 @@ concurrency:
 jobs:
   # Decide whether to release, and what to call it.
   plan:
-    # Only after the checks PASSED on a push to main (not a pull request).
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # to check the "ci" result for the commit
     outputs:
       release: ${{ steps.decide.outputs.release }}
       version: ${{ steps.decide.outputs.version }}
@@ -57,13 +63,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: main
           fetch-depth: 0 # all history and tags, to find the newest release
 
       - name: Decide
         id: decide
         env:
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           sha=$(git rev-parse HEAD)
           latest=$(git tag --list 'v*' --sort=-v:refname | head -1)
@@ -77,9 +85,20 @@ jobs:
             release=false
           fi
 
+          # Never release a commit whose checks didn't pass: look up the
+          # "ci" run for this exact commit on main.
+          if [ "$release" = true ]; then
+            ci=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&head_sha=$sha&per_page=20" \
+              --jq '[.workflow_runs[] | select(.event == "push") | .conclusion] | if index("success") then "success" else (.[0] // "none") end')
+            if [ "$ci" != success ]; then
+              echo "The checks haven't passed on $sha (result: $ci), so no release this time."
+              release=false
+            fi
+          fi
+
           # Only documentation (or the website in site/) changed since the
           # last release: nothing new to download, so skip. (A manual run always releases.)
-          if [ "$release" = true ] && [ -n "$latest" ] && [ "$EVENT" = workflow_run ]; then
+          if [ "$release" = true ] && [ -n "$latest" ] && [ "$EVENT" = schedule ]; then
             code=$(git diff --name-only "$latest" HEAD | grep -vE '(\.md$|^docs/|^site/|^LICENSE$|^\.github/dependabot\.yml$|^\.github/ISSUE_TEMPLATE/|^\.github/workflows/pages\.yml$)' || true)
             if [ -z "$code" ]; then
               echo "Only documentation changed since $latest."
@@ -252,11 +271,24 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write # to sign the build records (provenance)
+      attestations: write # to store them with the repository
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true
+
+      # A signed record for every download saying which commit and workflow
+      # built it, so people can check a file really came from this repo:
+      #   gh attestation verify <file> --repo DCodeAus/flockbar
+      - name: Record provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.dmg
 
       # Creates the tag (vX.Y.Z on the exact commit that passed the checks)
       # and the release, with notes listing the merged pull requests.
