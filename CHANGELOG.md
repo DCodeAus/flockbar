@@ -26,6 +26,8 @@ and each release on GitHub also lists the pull requests it includes.
   menu bar; helper agents are shown separately as "(N helpers)".
 - The menu bar / tray app now reads a settings file saved by Windows
   Notepad (with a byte order mark), instead of quietly using the defaults.
+- Release numbering copes with short versions such as `0.2` and test
+  versions such as `1.0.0-rc.1` in `Cargo.toml`.
 
 ## [0.1.0] - 2026-12-30
 
