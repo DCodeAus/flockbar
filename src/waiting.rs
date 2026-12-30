@@ -85,7 +85,8 @@ impl Watcher {
                 crate::menu_layout::WAITING => {
                     // Its turn isn't over (it carries on once you answer),
                     // so its "busy since" time is kept.
-                    if self.told_waiting.insert(key) {
+                    let first_look = self.told_waiting.insert(key);
+                    if first_look {
                         finished.push(s.clone());
                     }
                 }
