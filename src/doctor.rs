@@ -907,7 +907,7 @@ fn other_programs(models: &[ModelServer]) -> Section {
 }
 
 /// Where the menu bar app keeps its settings. Must match `settings::path`
-/// in src/bin/menu.rs.
+/// in src/bin/menu/settings.rs.
 fn settings_path() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     let dir = std::env::var_os("HOME")
@@ -1026,7 +1026,7 @@ fn app(procs: &[Proc], os: &str, r: &Redactor) -> Section {
     }
     if os == "windows" {
         // The "start at sign-in" entry the tray app adds (see `login` in
-        // src/bin/menu.rs). `reg query` prints the entry only if it exists.
+        // src/bin/menu/login.rs). `reg query` prints the entry only if it exists.
         let out = procs::run(
             "reg.exe",
             &[

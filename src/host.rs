@@ -167,19 +167,20 @@ fn describe(app: Option<String>, via: Vec<String>) -> String {
     }
 }
 
-/// "/Applications/iTerm.app/Contents/MacOS/iTerm2" -> "iTerm".
+/// "/Applications/iTerm.app/Contents/MacOS/iTerm2" -> "/Applications/iTerm.app".
 ///
 /// We take the first ".app" folder so helper programs nested inside an app
 /// ("Code Helper.app" inside "Visual Studio Code.app") count as the outer
 /// app.
-/// "/Applications/iTerm.app/Contents/MacOS/iTerm2" -> "/Applications/iTerm.app".
 pub fn app_bundle_path(exe: &str) -> Option<String> {
     let idx = exe.find(".app/")?;
     Some(exe[..idx + 4].to_string())
 }
 
 /// "/Applications/iTerm.app/Contents/MacOS/iTerm2" -> "iTerm": the app's
-/// name as Finder shows it.
+/// name as Finder shows it. Like `app_bundle_path`, it uses the first
+/// ".app" folder, so a helper program nested inside an app is named after
+/// the outer app.
 pub fn app_bundle_name(exe: &str) -> Option<String> {
     let idx = exe.find(".app/")?;
     let name = exe[..idx].rsplit('/').next()?;
