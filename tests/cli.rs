@@ -66,6 +66,15 @@ fn unknown_tool_name_is_explained() {
 }
 
 #[test]
+fn missing_folder_is_explained() {
+    // A typo in --folder gets a message, not an empty table.
+    let missing = TempDir::new("no-folder").path().join("not-here");
+    let r = run(&["--folder", &missing.to_string_lossy()], &[]);
+    assert_eq!(r.code(), Some(2), "{r:?}");
+    assert!(r.stderr.contains("can't use folder"), "{}", r.stderr);
+}
+
+#[test]
 fn options_that_cant_go_together_are_refused() {
     // --json with --watch (or --by-project) makes no sense; clap refuses
     // it with exit code 2 rather than, say, watching forever.
@@ -317,8 +326,10 @@ fn agent_filter_picks_one_tool() {
 
 #[test]
 fn by_project_groups_sessions_under_their_repository() {
-    // Crush is used only by this test, so the counts below are exact.
+    // Only this scene's folder is listed (--folder), so the counts below
+    // are exact even with other test runs going at the same time.
     let mut scene = Scene::new("projects");
+    let root = scene.root();
     let repo = scene.repo("flockbar-it-repo-a");
     let deeper = scene.folder("flockbar-it-repo-a/src/parts");
     let plain = scene.folder("flockbar-it-plain-b");
@@ -334,7 +345,7 @@ fn by_project_groups_sessions_under_their_repository() {
 
     // Each stand-in's folder is read from the system (no status file), so
     // wait until flockbar sees all three in their folders.
-    let sessions = scene.json_until(&["--agent", "crush"], |s| {
+    let sessions = scene.json_until(&["--agent", "crush", "--folder", &root], |s| {
         [a1, a2, b]
             .iter()
             .all(|p| by_pid(s, *p).is_some_and(|x| !x["cwd"].as_str().unwrap_or("").is_empty()))
@@ -355,10 +366,14 @@ fn by_project_groups_sessions_under_their_repository() {
 
     // Poll again: reading a fresh process's folder can miss once in a while,
     // which would put it under "unknown folder" for that one run.
-    let out = scene.table_until(&["--by-project", "--agent", "crush"], |o| {
-        o.lines()
-            .any(|l| l.starts_with("flockbar-it-repo-a · ") && l.ends_with("· 2 sessions · 0 busy"))
-    });
+    let out = scene.table_until(
+        &["--by-project", "--agent", "crush", "--folder", &root],
+        |o| {
+            o.lines().any(|l| {
+                l.starts_with("flockbar-it-repo-a · ") && l.ends_with("· 2 sessions · 0 busy")
+            })
+        },
+    );
     let lines: Vec<&str> = out.lines().collect();
     let heading = |name: &str| {
         lines
@@ -396,18 +411,37 @@ fn by_project_groups_sessions_under_their_repository() {
 
 #[test]
 fn footer_counts_are_exact_for_a_known_set() {
-    // The plain table's exact numbers, using a tool only this test starts
-    // (opencode). Tests run at the same time, so reusing Crush here would
-    // let the test above add its stand-ins to this count.
+    // The plain table's exact numbers for a known set of stand-ins.
+    // --folder limits it to this scene's "work" folder, so a third
+    // stand-in next door, other tests and other test runs on the same
+    // computer (which start opencode too) can't add to the count.
     let mut scene = Scene::new("counts");
     let here = scene.folder("work");
+    let next_door = scene.folder("workshop");
     let Some((one, _)) = scene.start("opencode", &here, &[]) else {
         return;
     };
     let Some((two, _)) = scene.start("opencode", &here, &[]) else {
         return;
     };
-    let out = scene.table_until(&["--agent", "opencode"], |o| {
+    let Some((other, _)) = scene.start("opencode", &next_door, &[]) else {
+        return;
+    };
+    let work = here.to_string_lossy().into_owned();
+    // Wait until all three are seen in their folders, so leaving out the
+    // one next door below is the filter at work, not a slow read.
+    let root = scene.root();
+    scene.json_until(&["--agent", "opencode", "--folder", &root], |s| {
+        [one, two, other]
+            .iter()
+            .all(|p| by_pid(s, *p).is_some_and(|x| !x["cwd"].as_str().unwrap_or("").is_empty()))
+    });
+    let sessions = scene.json_until(&["--agent", "opencode", "--folder", &work], |s| {
+        by_pid(s, one).is_some() && by_pid(s, two).is_some()
+    });
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    assert!(by_pid(&sessions, other).is_none(), "{sessions:?}");
+    let out = scene.table_until(&["--agent", "opencode", "--folder", &work], |o| {
         o.contains(&format!("\n{one} ")) && o.contains(&format!("\n{two} "))
     });
     let t = parse_table(&out);

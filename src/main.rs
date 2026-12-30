@@ -25,6 +25,7 @@
 //!   flockbar --watch       keep it on screen, refreshing (Ctrl+C stops)
 //!   flockbar --json        the same data as JSON, for other tools
 //!   flockbar --agent codex only one tool's sessions
+//!   flockbar --folder .    only sessions working in this folder (or inside it)
 //!   flockbar --by-project  group the table by project (git repository)
 //!   flockbar focus <PID>   bring that session's window to the front
 //!   flockbar doctor        a health report to paste into a bug report
@@ -50,7 +51,7 @@ mod uninstall;
 
 use clap::{Parser, Subcommand};
 use flockbar::text::safe_text;
-use flockbar::{agents, collect, doctor, focus, snapshot, table, usage};
+use flockbar::{agents, collect, doctor, focus, project, snapshot, table, usage};
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -108,6 +109,11 @@ struct Cli {
     /// cursor, opencode, aider, vibe, qwen, amp, crush
     #[arg(short, long, value_name = "TOOL", value_parser = parse_agent)]
     agent: Option<String>,
+
+    /// Only show sessions working in this folder or a folder inside it,
+    /// e.g. `--folder .` for the repository you're in
+    #[arg(short, long, value_name = "DIR")]
+    folder: Option<std::path::PathBuf>,
 
     /// Group sessions by project: the git repository each one is working in
     /// (or its folder, outside a repository), with a heading per project
@@ -176,9 +182,20 @@ fn main() {
         None => {}
     }
     let only = cli.agent.as_deref();
+    let within = match cli.folder.as_deref().map(project::Within::new) {
+        Some(Err(e)) => {
+            eprintln!("flockbar: {e}");
+            std::process::exit(2);
+        }
+        Some(Ok(w)) => Some(w),
+        None => None,
+    };
+    let within = within.as_ref();
 
     if cli.json {
-        let out = serde_json::to_string_pretty(&collect(only)).expect("sessions serialise");
+        let mut sessions = collect(only);
+        keep_within(&mut sessions, within);
+        let out = serde_json::to_string_pretty(&sessions).expect("sessions serialise");
         println!("{out}");
         return;
     }
@@ -191,7 +208,8 @@ fn main() {
 
     if !cli.watch {
         let mut sampler = usage::Sampler::new();
-        let snap = snapshot(only, &mut sampler);
+        let mut snap = snapshot(only, &mut sampler);
+        keep_within(&mut snap.sessions, within);
         let mut lines = draw(&snap, colour, cli.by_project);
         lines.extend(table::model_lines(&snap.models, colour));
         for l in lines {
@@ -200,7 +218,15 @@ fn main() {
         return;
     }
 
-    watch(cli.interval.max(0.5), colour, only, cli.by_project);
+    watch(cli.interval.max(0.5), colour, only, within, cli.by_project);
+}
+
+/// The --folder option: drop sessions working outside the folder, before
+/// the table is drawn, so the footer's counts are for what's shown.
+fn keep_within(sessions: &mut Vec<flockbar::Session>, within: Option<&project::Within>) {
+    if let Some(w) = within {
+        sessions.retain(|s| w.contains(&s.cwd));
+    }
 }
 
 /// The table for one snapshot: plain, or grouped by project.
@@ -216,7 +242,13 @@ fn draw(snap: &flockbar::Snapshot, colour: bool, by_project: bool) -> Vec<String
 /// Watch mode: draw on a separate screen (like `top` does) so your scrollback
 /// is untouched, redraw in place to avoid flicker, and put the terminal back
 /// exactly as it was when you press Ctrl+C.
-fn watch(interval: f64, colour: bool, only: Option<&str>, by_project: bool) {
+fn watch(
+    interval: f64,
+    colour: bool,
+    only: Option<&str>,
+    within: Option<&project::Within>,
+    by_project: bool,
+) {
     // Windows consoles need switching into a mode that understands the
     // redraw codes below, even when colour is off.
     let _ = ansi_ok();
@@ -237,7 +269,8 @@ fn watch(interval: f64, colour: bool, only: Option<&str>, by_project: bool) {
 
     while !stop.load(Ordering::SeqCst) {
         let mut frame = String::from("\x1b[H"); // cursor to top-left
-        let snap = snapshot(only, &mut sampler);
+        let mut snap = snapshot(only, &mut sampler);
+        keep_within(&mut snap.sessions, within);
         let mut lines = draw(&snap, colour, by_project);
         lines.extend(table::model_lines(&snap.models, colour));
         for l in lines {
