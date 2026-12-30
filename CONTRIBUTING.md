@@ -12,6 +12,12 @@ file does. You don't need to know much Rust to fix a bug or improve the docs:
 every file starts with a plain-English header, and the comments explain why
 the code does what it does.
 
+The big choices (why Rust, why Flockbar never reads conversations, why it
+only talks to this computer) are written up as
+**[decision records](docs/decisions/README.md)**. Read those before
+proposing a change that goes against one, and add a new record when you make
+a choice like that yourself.
+
 ## Setting up
 
 1. **Install Rust.** The easiest way on any system is [rustup.rs](https://rustup.rs).
