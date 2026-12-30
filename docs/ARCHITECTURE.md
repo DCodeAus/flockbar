@@ -6,10 +6,10 @@ read Rust comfortably. For the plain-English tour (with "try it yourself"
 commands), read [How it works](HOW-IT-WORKS.md) first; this guide doesn't
 repeat it.
 
-References are written as `path:line` or `path:first-last`, relative to the
-repository root, against `main` at the time of writing. Code that is likely
-to change soon is cited by function name only. If a reference has drifted,
-search for the function name next to it.
+Code is cited by file and item name (`src/lib.rs`, `snapshot`;
+`helpers::find_parents`), relative to the repository root, never by line
+number, which drifts with every change. Search for the name, or use your
+editor's "go to symbol".
 
 - [1. Overview](#1-overview)
 - [2. Module map](#2-module-map)
@@ -32,12 +32,17 @@ Flockbar is one library crate (`src/lib.rs`) and two binaries: the CLI
 (`src/main.rs`) and the menu bar / tray app (`src/bin/menu/main.rs`, built
 only with `--features menubar`). Everything that finds and describes sessions
 lives in the library, and both binaries call the same entry point,
-`flockbar::snapshot` (`src/lib.rs:110-217`). A snapshot is a pure pull: read
+`flockbar::snapshot` (`src/lib.rs`). A snapshot is a pure pull: read
 the process table once, identify AI tools, attach Claude Code status files
 that provably belong to the process, work out the hosting app, project and
 helper relationships, add CPU and memory from a long-lived `Sampler`, then
 append Docker sessions and local model servers. Nothing is cached between
 snapshots except the `Sampler` (CPU deltas) and the Docker back-off timer.
+The CLI's `--folder` filter (`keep_within` in `src/main.rs`, using
+`project::Within`) runs on the finished snapshot, so helper links and
+footers are worked out the same way with or without it. The one thing
+Flockbar records over time is the optional timeline (`src/timeline.rs`,
+section 6), written by the menu bar app from successive snapshots.
 Rendering is a separate, pure layer: `table.rs` for the CLI, `menu_layout.rs`
 for the menu, with `src/bin/menu/view.rs` as a thin adaptor onto `tray-icon`.
 
@@ -53,22 +58,22 @@ flowchart TD
     O --> SNAP["Snapshot { sessions, models, machine }"]
     PS --> M["models::find<br/>HTTP GET 127.0.0.1"] --> SNAP
     U["usage::Sampler::machine<br/>sysinfo, ioreg, pmset, sysctl, /sys"] --> SNAP
-    SNAP --> CLI["src/main.rs<br/>table::render / --json / --watch"]
-    SNAP --> MENU["src/bin/menu<br/>waiting::Watcher, menu_layout::layout, view::update"]
+    SNAP --> CLI["src/main.rs<br/>--folder filter, table::render / --json / --watch"]
+    SNAP --> MENU["src/bin/menu<br/>waiting::Watcher, timeline::Timeline,<br/>menu_layout::layout, view::update"]
 ```
 
 The same flow as text, with the code that does each step:
 
 ```
-procs::read_process_table          src/procs.rs:39 (unix), :62 (Windows)
-  -> agents::identify               src/agents.rs:123
-  -> sessions::read_all/belongs_to  src/sessions.rs:35, :99
-  -> helpers::find_parents          src/helpers.rs:45
+procs::read_process_table          src/procs.rs (macos::read, linux::read, read_with_ps; sysinfo on Windows)
+  -> agents::identify               src/agents.rs
+  -> sessions::read_all/belongs_to  src/sessions.rs
+  -> helpers::find_parents          src/helpers.rs
   -> host::find_host, cwd_of, project::root
-  -> usage::Sampler::tree_without   src/usage.rs:144
-  -> containers::sessions           src/containers.rs:60
-  -> helpers::order                 src/helpers.rs:88
-  -> models::find, Sampler::machine src/models.rs:107, src/usage.rs:160
+  -> usage::Sampler::tree_without   src/usage.rs
+  -> containers::sessions           src/containers.rs
+  -> helpers::order                 src/helpers.rs
+  -> models::find, Sampler::machine src/models.rs, src/usage.rs
   -> table::render | menu_layout::layout
   -> src/main.rs | src/bin/menu/main.rs
 ```
@@ -81,36 +86,40 @@ procs::read_process_table          src/procs.rs:39 (unix), :62 (Windows)
 
 | Module | Responsibility | Key items | Called by |
 |---|---|---|---|
-| `lib.rs` | `Session`, `Snapshot`, the pipeline | `Session` (`:46-84`), `collect` (`:92`), `collect_with` (`:97`), `snapshot` (`:110`) | both binaries, `doctor` |
-| `procs.rs` | Process table; running external tools | `Proc` (`:13-32`), `read_process_table`, `cwd_of` (`:153`), `parse_etime` (`:186`), `system_tool`, `run`, `encode_powershell`, `fake` (test only) | everything that runs a tool |
-| `agents.rs` | Which AI tools exist and how to spot them | `AGENTS` (`:33-115`), `identify` (`:123`), `by_id` (`:118`) | `lib.rs`, `containers.rs`, `doctor.rs`, `main.rs` (`--agent` parser) |
-| `sessions.rs` | Claude Code status files | `SessionFile` (`:14-24`), `MAX_FILE_BYTES` (`:29`), `read_all`, `sessions_dir` (`:77`), `home_dir` (`:86`), `belongs_to` (`:99`) | `lib.rs`, `doctor.rs`, `table::tilde` |
-| `host.rs` | Hosting app, tmux pane | `Host` (`:72-88`), `find_host` (`:97`), `tmux_panes` (`:52`), `app_bundle_path`/`_name` (`:172`, `:179`), `is_app` (`:188`) | `lib.rs`, `helpers.rs`, `focus.rs`, `doctor.rs` |
-| `project.rs` | Git repository per session; grouping | `root` (`:24`), `name` (`:68`), `group` (`:96`) | `lib.rs`, `table.rs`, `menu_layout.rs` |
-| `helpers.rs` | Sessions started by sessions | `find_parents` (`:45`), `order` (`:88`), `depths` (`:123`), `top_level` (`:151`), `session_words` (`:171`) | `lib.rs`, renderers, `waiting.rs`, `main.rs` (`focus`) |
-| `usage.rs` | CPU, memory, GPU, battery, thermal | `Usage`, `Machine`, `Battery` (`:44-75`), `Sampler` (`:78`), `status_line` (`:244`) | `lib.rs`, `models.rs`, renderers |
-| `models.rs` | Local model servers over loopback HTTP | `ModelServer` (`:36`), `find` (`:107`), `get` (`:206`), `describe` (`:346`) | `lib.rs`, renderers, `doctor.rs` |
-| `containers.rs` | Sessions inside Docker | `sessions` (`:60`), `probe` (`:321`), `run_checked` (`:355`) | `lib.rs`, `doctor.rs` |
-| `focus.rs` | Bring a session's window forward | `focus` (`:36`), `likely` (`:71`), per-OS `platform_focus` | `main.rs`, menu `main.rs`, `doctor.rs` (`likely`) |
-| `waiting.rs` | Busy-to-idle detection for notifications | `Watcher` (`:27`), `message` (`:96`) | menu `main.rs`, `notify.rs` |
-| `menu_layout.rs` | Pure menu model | `Options`, `Line`, `Layout` (`:28-72`), `layout` (`:112`), `title` (`:169`), `shape` (`:86`) | menu `view.rs`, `main.rs` |
-| `table.rs` | CLI table | `render` (`:114`), `render_by_project` (`:125`), `model_lines` (`:312`), `tilde` (`:392`), `human_age` (`:414`) | `main.rs`, `waiting.rs`, `menu_layout.rs`, `doctor.rs` |
-| `text.rs` | Control-character sanitising | `safe_text` (`:38`) | every renderer |
-| `doctor.rs` | `flockbar doctor` report | `gather` (`:440`), `render` (`:122`), `Redactor` (`:194`), `classify` (`:379`), `install_method` (`:295`) | `main.rs` |
-| `desktop_entry.rs` | Freedesktop `.desktop` files | `exec_value` (`:43`), `exec_program` (`:66`), `autostart_entry` (`:127`), `config_home` (`:161`) | menu `login.rs`, `settings.rs`, `main.rs`; `uninstall.rs`; `doctor.rs` |
+| `lib.rs` | `Session`, `Snapshot`, the pipeline | `Session`, `collect`, `collect_with`, `snapshot` | both binaries, `doctor` |
+| `procs.rs` | Process table (the `ps` fallback, Windows); running external tools with a time limit | `Proc`, `read_process_table`, `read_with_ps`, `from_parts`, `could_be_parent`, `cwd_of`, `parse_etime`, `find_tool`, `system_tool`, `run`, `run_for`, `encode_powershell`, `fake` (test only) | everything that runs a tool |
+| `procs/macos.rs` | Process table on macOS without `ps` | `read`, `parse_records` (module `kinfo` for offsets), `parse_procargs`, `wipe` | `procs::read_process_table` |
+| `procs/linux.rs` | Process table on Linux from `/proc` | `read`, `parse_stat`, `Stat::has_exited`, `tty_name`, `join_cmdline` | `procs::read_process_table` |
+| `agents.rs` | Which AI tools exist and how to spot them | `AGENTS`, `identify`, `by_id` | `lib.rs`, `containers.rs`, `doctor.rs`, `main.rs` (`--agent` parser) |
+| `sessions.rs` | Claude Code status files | `SessionFile`, `MAX_FILE_BYTES`, `read_all`, `sessions_dir`, `home_dir`, `belongs_to` | `lib.rs`, `doctor.rs`, `table::tilde` |
+| `host.rs` | Hosting app, tmux pane | `Host`, `find_host`, `tmux_panes`, `app_bundle_path`/`_name`, `is_app` | `lib.rs`, `helpers.rs`, `focus.rs`, `doctor.rs` |
+| `project.rs` | Git repository per session; grouping; the `--folder` test | `root`, `name`, `group`, `Within` | `lib.rs`, `table.rs`, `menu_layout.rs`, `main.rs` |
+| `helpers.rs` | Sessions started by sessions | `find_parents`, `order`, `depths`, `Tree`, `top_level`, `count`, `session_words` | `lib.rs`, renderers, `waiting.rs`, `timeline.rs`, `main.rs` (`focus`) |
+| `usage.rs` | CPU, memory, GPU, battery, thermal | `Usage`, `Machine`, `Battery`, `Sampler`, `status_line` | `lib.rs`, `models.rs`, renderers |
+| `models.rs` | Local model servers over loopback HTTP | `ModelServer`, `find`, `get`, `describe` | `lib.rs`, renderers, `doctor.rs` |
+| `containers.rs` | Sessions inside Docker | `sessions`, `probe`, `run_checked` | `lib.rs`, `doctor.rs` |
+| `focus.rs` | Bring a session's window forward | `focus`, `likely`, per-OS `platform_focus` | `main.rs`, menu `main.rs`, `doctor.rs` (`likely`) |
+| `waiting.rs` | Busy-to-idle detection for notifications | `Watcher`, `message` | menu `main.rs`, `notify.rs` |
+| `menu_layout.rs` | Pure menu model | `Options`, `Line`, `Layout`, `layout`, `today_lines`, `title`, `busy_count`, `shape` | menu `view.rs`, `main.rs` |
+| `timeline.rs` | The optional timeline: events, day files, summaries | `Event`, `Kind`, `Recorder`, `Timeline`, `parse_counting`, `summarise`, `prune`, `clear`, `dir` | menu `main.rs`, `main.rs` (`today`), `doctor.rs`, `uninstall.rs` |
+| `table.rs` | CLI table | `render`, `render_by_project`, `model_lines`, `tilde`, `human_age` | `main.rs`, `waiting.rs`, `menu_layout.rs`, `doctor.rs` |
+| `text.rs` | Control-character sanitising | `safe_text`, `strip_bom` | every renderer |
+| `fuzzing.rs` | The "never crash" checks the fuzz targets and property tests share | one `pub fn` per target | `fuzz/fuzz_targets/*.rs`, its own `mod props` |
+| `doctor.rs` | `flockbar doctor` report | `gather`, `render`, `Redactor`, `classify`, `install_method` | `main.rs` |
+| `desktop_entry.rs` | Freedesktop `.desktop` files | `exec_value`, `exec_program`, `autostart_entry`, `config_home` | menu `login.rs`, `settings.rs`, `main.rs`; `uninstall.rs`; `doctor.rs` |
 
 ### CLI-only
 
 | File | Responsibility |
 |---|---|
-| `src/main.rs` | clap definitions (`:88-140`), `--json` (`:169-173`), one-shot table (`:181-190`), `--watch` loop (`:208-253`), `focus` (`:256-288`), ANSI and width helpers |
-| `src/uninstall.rs` | `flockbar uninstall`; a module of the binary, not the library (`src/main.rs:47`) |
+| `src/main.rs` | clap definitions, `--folder` (`keep_within`), `--json`, one-shot table, `--watch` loop, `focus`, `today`, ANSI and width helpers |
+| `src/uninstall.rs` | `flockbar uninstall`; a module of the binary, not the library (`src/main.rs`) |
 
 ### Menu bar / tray app (`src/bin/menu/`)
 
 | File | Responsibility |
 |---|---|
-| `main.rs` | Single-instance lock, `tao` event loop, background snapshot thread, menu event dispatch |
+| `main.rs` | Single-instance lock, `tao` event loop, background snapshot thread (with a "Refresh now" channel), menu event dispatch, jump problems, the timeline recorder |
 | `view.rs` | Turns a `menu_layout::Layout` into `tray_icon::menu` items; in-place text updates |
 | `settings.rs` | `settings.json` load/save |
 | `login.rs` | "Open at login" (SMAppService, `HKCU\...\Run`, XDG autostart) |
@@ -123,23 +132,23 @@ procs::read_process_table          src/procs.rs:39 (unix), :62 (Windows)
 
 ### `Session`
 
-`Session` (`src/lib.rs:46-84`) is the one type every consumer uses. Fields
+`Session` (`src/lib.rs`) is the one type every consumer uses. Fields
 are plain owned values; "unknown" is an empty string or `"?"`, never an
 `Option`, except `tty` and `parent_pid`. Notable details:
 
-- `usage: usage::Usage` is `#[serde(flatten)]` (`src/lib.rs:79-80`), so
+- `usage: usage::Usage` is `#[serde(flatten)]`, so
   `cpu_percent` and `memory_bytes` appear at the top level of each JSON
   object.
-- `host: host::Host` is `#[serde(skip)]` (`src/lib.rs:82-83`). It carries
+- `host: host::Host` is `#[serde(skip)]`. It carries
   focus-only details (app pid and exe, tmux target, container name and id;
-  `src/host.rs:72-88`) and is deliberately not part of the contract.
-- `status` is copied from the status file, or `"?"` (`src/lib.rs:182`).
+  `src/host.rs`) and is deliberately not part of the contract.
+- `status` is copied from the status file, or `"?"`.
   Only Claude Code writes status files, so every other tool is `"?"`.
 - `cwd` prefers the status file and falls back to the OS
-  (`src/lib.rs:173`); `project_dir` and `project` derive from it via
-  `project::root` and `project::name` (`src/lib.rs:174`, `:185`).
+  (`procs::cwd_of`); `project_dir` and `project` derive from it via
+  `project::root` and `project::name`, all in `snapshot`.
 - Docker sessions are built separately in `containers::to_session`
-  (`src/containers.rs:141-170`): `project` is the container name and
+  (`src/containers.rs`): `project` is the container name and
   `project_dir` is `docker:<name>`, `usage` is zero, `status` is `"?"`.
 
 `Session` has no `Default`; every construction site is a full struct
@@ -149,34 +158,33 @@ Related types:
 
 | Type | Where | Notes |
 |---|---|---|
-| `procs::Proc` | `src/procs.rs:13-32` | One process: pid, ppid, tty, elapsed seconds, short name, full exe, full args |
-| `sessions::SessionFile` | `src/sessions.rs:12-24` | All fields `Option`, camelCase, unknown fields ignored |
-| `host::Host` | `src/host.rs:71-88` | Label plus focus details |
-| `usage::Usage` / `Machine` / `Battery` | `src/usage.rs:43-75` | Serialisable, though `Machine` isn't in `--json` today |
-| `models::ModelServer` / `LoadedModel` | `src/models.rs:35-56` | Serialisable, not in `--json` today |
-| `Snapshot` | `src/lib.rs:103-107` | `sessions`, `models`, `machine` |
+| `procs::Proc` | `src/procs.rs` | One process: pid, ppid, tty, elapsed seconds, short name, full exe, full args |
+| `sessions::SessionFile` | `src/sessions.rs` | All fields `Option`, camelCase, unknown fields ignored; each read on its own (`text`, `whole_number`), so a field of the wrong type is `None` rather than failing the file |
+| `host::Host` | `src/host.rs` | Label plus focus details |
+| `usage::Usage` / `Machine` / `Battery` | `src/usage.rs` | Serialisable, though `Machine` isn't in `--json` today |
+| `models::ModelServer` / `LoadedModel` | `src/models.rs` | Serialisable, not in `--json` today |
+| `Snapshot` | `src/lib.rs` | `sessions`, `models`, `machine` |
 
 ### What `--json` prints
 
 `flockbar --json` serialises `collect(only)`, which is
-`snapshot(...).sessions` (`src/main.rs:170`, `src/lib.rs:97-99`). It is a
+`snapshot(...).sessions`, then applies `--folder` (`keep_within`). It is a
 JSON array of sessions only; model servers and machine readings are not
 included. Because `collect` builds a fresh `Sampler`, CPU figures in
 `--json` cover the roughly 200 ms between the two samples in
-`Sampler::sample` (`src/usage.rs:102-108`).
+`Sampler::sample` (`src/usage.rs`).
 
 Text in `--json` is not passed through `safe_text`; serde_json escapes
-control characters itself (`src/text.rs:13-14`). Consumers that print
+control characters itself (see the header of `src/text.rs`). Consumers that print
 fields to a terminal must sanitise them.
 
 ### The contract test and its rule
 
 `tests/json_contract.rs` pins the exact key set and allowed JSON types
-(`FIELDS`, `tests/json_contract.rs:27-47`) and checks that `pid`,
-`uptime_secs` and `memory_bytes` are non-negative integers (`:80-86`). It
-runs twice: against a hand-built `Session` with no processes
-(`:92-138`), and against the real binary's output with a stand-in Claude
-session (`:142-160`), which also checks every real session on the machine.
+(`FIELDS`) and checks that `pid`,
+`uptime_secs` and `memory_bytes` are non-negative integers. It
+runs twice: against a hand-built `Session` with no processes, and against the real binary's output with a stand-in Claude
+session, which also checks every real session on the machine.
 
 The compatibility rule: **only add fields**. Renaming, removing or changing
 a field's type breaks scripts built on `--json`. Adding one still fails the
@@ -206,7 +214,10 @@ be deliberate and recorded in `CHANGELOG.md`.
   for those `comm` and `args` are the `proc_pidpath` path, or the 16-letter
   `p_comm` if even that is refused. `proc_pidinfo` isn't used for the list
   because it refuses other users' processes outright, which would drop
-  `login` from every terminal's chain.
+  `login` from every terminal's chain. The `KERN_PROCARGS2` buffer is
+  reused across processes and wiped (`wipe`) after each one, since it also
+  holds the process's environment. `macos::tests::matches_ps` (ignored)
+  compares the result with `ps` field by field.
 - **Linux** (`src/procs/linux.rs`): no `ps`. `/proc/<pid>/stat` gives comm
   (between the first `(` and the last `)`), ppid, `tty_nr` (decoded to
   `pts/N`, `ttyN`, `ttySN`; other kinds are `None`) and start time in clock
@@ -224,93 +235,105 @@ be deliberate and recorded in `CHANGELOG.md`.
   and `parse_etime` uses checked arithmetic so absurd values return `None`.
   Both paths build their `Proc` through `procs::from_parts`, so names and
   paths come out the same way.
-- **Windows:** `sysinfo` with exe and cmd only (`src/procs.rs:62-103`);
-  `.exe` is stripped from names (`strip_exe`, `:107-114`) so tables are
+- **Windows:** `sysinfo` with exe and cmd only (`read_process_table` in
+  `src/procs.rs`);
+  `.exe` is stripped from names (`strip_exe`) so tables are
   shared across platforms. `tty` is always `None`.
-- **cwd** is fetched lazily per session only when the status file doesn't
-  supply it (`src/lib.rs:173`): `/proc/<pid>/cwd` on Linux,
-  `lsof -a -p <pid> -d cwd -Fn` on macOS, a single-process `sysinfo`
-  refresh on Windows (`src/procs.rs:153-182`).
+- **cwd** is fetched lazily per session (`procs::cwd_of`, called from
+  `snapshot`) only when the status file doesn't supply it:
+  `/proc/<pid>/cwd` on Linux, `lsof -a -p <pid> -d cwd -Fn` on macOS, a
+  single-process `sysinfo` refresh on Windows.
+- **Parent checks:** `procs::could_be_parent` is the one rule for "this
+  process can be that one's parent": the parent must have started no later
+  than the child, with one second of slack (`START_SLACK_SECS`) for
+  whole-second rounding. `host::find_host` and `helpers::find_parents`
+  both use it at every step.
 
 ### 4.2 Recognising AI tools (`agents.rs`)
 
-Each `Agent` row (`src/agents.rs:33-115`) has three match lists, tried in
-this order by `identify` (`src/agents.rs:123-147`):
+Each `Agent` row in `AGENTS` has three match lists, tried in this order by
+`identify`:
 
-1. `programs`: exact, case-sensitive match on `Proc::name`
-   (`:126-131`). Case sensitivity is what keeps the desktop app `Claude`
-   from matching CLI `claude`.
+1. `programs`: exact, case-sensitive match on `Proc::name`. Case
+   sensitivity is what keeps the desktop app `Claude` from matching CLI
+   `claude`.
 2. Only if the process is an interpreter (`node*`, `bun`, `deno`,
-   `python*`; `is_interpreter`, `:151-154`): `packages` as a substring of
-   the command line, after normalising `\` to `/` (`:138-144`).
-3. Then `scripts`: the first non-option argument's basename without
-   `.js/.mjs/.cjs/.ts/.py/.exe` (`script_name`, `:159-170`).
+   `python*`; `is_interpreter`), the script it runs decides.
+   `script_path` finds the first non-option argument after the interpreter
+   (splitting with `words`, which follows Windows' quoting rules, so
+   `C:\Program Files\nodejs\node.exe` and quoted script paths work). A
+   `packages` entry inside that path wins; then `scripts`, matched against
+   the script's basename without `.js/.mjs/.cjs/.ts/.py/.exe` (`stem`).
+3. Only if neither matched, `packages` anywhere in the command line (for
+   `node --require x .../cli.js` style starts). Paths are compared after
+   normalising `\` to `/`. So a node process running Codex with a Claude
+   Code folder elsewhere in its command line is Codex.
 
 Ambiguous names (`amp`, `vibe`) are only matched by package or by
-script-under-interpreter, never as a bare program (`src/agents.rs:84-93`,
-`:101-107`, tests at `:265-273`).
+script-under-interpreter, never as a bare program (their `AGENTS` rows
+and the tests below them).
 
 ### 4.3 npm launcher de-duplication
 
 An npm-installed tool usually appears twice: a launcher and the real
 program as its child, both identifying as the same agent. The first pass in
 `snapshot` drops any process whose direct parent identifies as the same
-agent, **unless it has its own status file** (`src/lib.rs:148-154`). The
+agent, **unless it has its own status file**. The
 exception is what lets a `claude -p` helper started directly by a Claude
 session survive: it writes a status file, so it's a real session and is
 later linked as a helper. `containers::agents_in` applies the same rule
-inside containers (`src/containers.rs:176-192`), without the status-file
+inside containers, without the status-file
 exception because container status files aren't visible.
 
 ### 4.4 Status files and pid reuse
 
-`sessions::read_all` (`src/sessions.rs:35-73`) lists
-`$CLAUDE_CONFIG_DIR/sessions` or `~/.claude/sessions`
-(`sessions_dir`, `:77-82`). It opens only `*.json` whose stem parses as a
-`u32`, skips anything over `MAX_FILE_BYTES` (1 MiB, `:29`, checked from
-metadata before reading at `:56-62`), strips a UTF-8 BOM (`:66`), and
-silently drops anything that doesn't parse. `.key` files are never opened.
+`sessions::read_all` lists `$CLAUDE_CONFIG_DIR/sessions` or
+`~/.claude/sessions` (`sessions_dir`). It opens only `<pid>.json` files
+whose stem is all ASCII digits without a leading zero (so not `0042.json`
+or `+42.json`; `doctor` uses the same rule), skips anything over
+`MAX_FILE_BYTES` (1 MiB, checked from metadata before reading), strips a
+UTF-8 BOM, and drops anything that isn't a JSON object. Each field is
+read on its own, so one of the wrong type is `None` and the rest still
+count. `.key` files are never opened.
 
-A file is attached only if the process is identified as `claude`
-(`src/lib.rs:136-142`) **and** `belongs_to` agrees
-(`src/sessions.rs:99-109`): `startedAt / 1000` must be within 120 s of
+A file is attached only if the process is identified as `claude` (in
+`snapshot`) **and** `belongs_to` agrees: `startedAt / 1000` must be within 120 s of
 `now - elapsed`. This defeats a stale file from a crashed session being
 pinned on a new process that inherited its pid. A file with no `startedAt`
 is trusted (older Claude Code versions). `doctor` replays the same rules
-through `doctor::classify` (`src/doctor.rs:379-399`) to explain each
+through `doctor::classify` to explain each
 ignored file.
 
 ### 4.5 Host app and tmux
 
-`host::find_host` (`src/host.rs:97-157`) first checks whether the session
-itself is a tmux pane's process (`tmux new -s work claude`, no shell in
-between), then walks parents from the session's ppid, up to 64 hops,
-stopping at pid 1. At each step:
+`host::find_host` first checks whether the session itself is a tmux
+pane's process (`tmux new -s work claude`, no shell in between), then
+walks parents from the session's ppid, up to 64 hops, stopping at pid 1.
+At each step:
 
-- a parent that started after the session (`q.elapsed < p.elapsed`)
-  means the real parent exited and the pid was reused, so the walk
-  stops;
+- a parent that started after the process below it
+  (`procs::could_be_parent` fails) means the real parent exited and the
+  pid was reused, so the walk stops;
 - tmux panes (from one `tmux list-panes -a` call per snapshot,
-  `src/host.rs:52-68`), `tmux*`, `screen` and `sshd*` are noted as "via"
-  labels (`:118-129`);
+  `tmux_panes`), `tmux*`, `screen` and `sshd*` are noted as "via"
+  labels;
 - the first process with a `.app/` in its exe path (outermost bundle,
-  `app_bundle_name`, `:179-183`) or a name in `KNOWN` (`:15-48`) is the
-  app; its pid and exe are kept for focusing (`:131-139`).
+  `app_bundle_name`) or a name in `KNOWN` is the
+  app; its pid and exe are kept for focusing.
 
-The label joins app and via parts with `" / "` (`describe`, `:151-164`).
+The label joins app and via parts with `" / "` (`describe`).
 Renderers and `focus` split on `" / "` to get the app name, so that
 separator is load-bearing.
 
 ### 4.6 Helper agents and the accounting rule
 
-`helpers::find_parents` (`src/helpers.rs:45-83`) runs over **every** found
-session before the `--agent` filter (`src/lib.rs:159-162`), so a Codex
+`helpers::find_parents` runs over **every** found session before the
+`--agent` filter (in `snapshot`), so a Codex
 helper of a Claude session is still a helper when only Codex is shown. For
 each session it walks up the parent chain and records the nearest other
 session, stopping at pid 1, at a loop, at 64 hops, at any step
-where the parent started after the process below it (checked at
-every step, unlike `find_host` which compares only against the session),
-or at a terminal/editor app (`host::is_app`), because an agent
+where the parent started after the process below it
+(`procs::could_be_parent`, as in `find_host`), or at a terminal/editor app (`host::is_app`), because an agent
 launched in a new window is its own session. Background on what can't be
 seen (in-process sub-agents, separate tmux panes) is in
 [How it works: Helper agents](HOW-IT-WORKS.md#helper-agents).
@@ -319,70 +342,84 @@ seen (in-process sub-agents, separate tmux panes) is in
 subtrees of helpers that are themselves shown:
 
 ```rust
-// src/lib.rs:167, :192
+// snapshot, src/lib.rs
 let shown: HashSet<u32> = found.iter().map(|(p, _, _)| p.pid).collect();
 usage: sampler.tree_without(p.pid, &children, &shown),
 ```
 
-`tree_pids` (`src/usage.rs:180-199`) always includes the root pid even if
+`tree_pids` (`src/usage.rs`) always includes the root pid even if
 it's in `skip`, and guards against pid loops with a `seen` set. The result:
 summing every row counts each process once, and a helper hidden by
 `--agent` stays inside its parent's figure rather than vanishing.
 
-After containers are appended, `helpers::order` (`src/helpers.rs:88-117`)
-re-orders depth-first so every helper follows its parent; anything left
+After containers are appended, `helpers::order` re-orders depth-first so every helper follows its parent; anything left
 over (a parent loop from pathological pid reuse) is appended rather than
-lost. `depths` (`:123-147`) and `top_level` (`:151-162`) treat a helper
-whose parent isn't in the list as top-level.
+lost. `depths`, `top_level` and `Tree` (a parent lookup built once, so
+callers that ask for many sessions stay linear) treat a helper whose
+parent isn't in the list as top-level. `count` and `session_words` give
+the "5 sessions (2 helpers)" wording that the table footer, project
+headings and menu all share.
 
 ### 4.7 Docker containers
 
 On macOS and Windows container processes live in Docker's VM, invisible to
-`ps`. `containers::sessions` (`src/containers.rs:60-82`):
+`ps`. `containers::sessions`:
 
-- finds `docker` only at absolute paths: `system_tool("docker")`,
+- finds `docker` only at absolute paths: `procs::find_tool("docker")`,
   `~/.docker/bin/docker`, Docker.app's bundled CLI, or
   `%ProgramFiles%\Docker\Docker\resources\bin\docker.exe`
-  (`docker_path`, `:280-301`); otherwise returns nothing;
+  (`docker_path`); otherwise returns nothing;
 - runs `docker ps --no-trunc --format '{{json .}}'`, then per container
   `docker top <id> -eo pid,ppid,etime,args` with a fallback to plain
-  `docker top` (`:88-107`), then one `docker inspect` for the working
-  directories of containers with sessions (`:120-137`);
-- shares one 1.5 s deadline (`BUDGET`, `:39`) across all calls. Each call
-  goes through `run_checked` (`:355-400`), which drains stdout on a thread
-  (capped at 4 MiB, `:377`) and kills the child at the deadline. A timeout
-  sets `STUCK_UNTIL` for 60 s (`BACK_OFF`, `:42`, `:75-80`) so a hung
+  `docker top`, then one `docker inspect` for the working
+  directories of containers with sessions;
+- shares one 1.5 s deadline (`BUDGET`) across all calls. Each call
+  goes through `run_checked`, which drains stdout on a thread
+  (capped at 4 MiB) and kills the child at the deadline. A timeout
+  sets `STUCK_UNTIL` for 60 s (`BACK_OFF`) so a hung
   Docker can't slow every refresh;
 - on Linux, container processes are also host processes, so
   `snapshot` drops a container session whose pid already identifies as the
-  same agent on the host (`src/lib.rs:204-208`).
+  same agent on the host.
 
-`parse_top` (`src/containers.rs:221-262`) locates columns from the header
+`parse_top` locates columns from the header
 and requires the command column to be last, since commands contain spaces.
 
 ### 4.8 Local model servers
 
-`models::find` (`src/models.rs:107-136`) classifies processes
-(`classify`, `:84-104`): the main `LM Studio` / `lm-studio` process,
+`models::find` classifies processes (`classify`): the main `LM Studio` /
+`lm-studio` process or `llmster` (LM Studio's background server),
 `ollama serve` (not `ollama run` or `ollama runner`), and `llama-server`.
 A `llama-server` under Ollama or LM Studio is skipped
-(`has_server_ancestor`, `:138-152`). Usage is the full subtree
+(`has_server_ancestor`). Usage is the full subtree
 (`Sampler::tree`, not `tree_without`).
 
-`ask` (`src/models.rs:155-187`) queries fixed ports for Ollama (11434,
-`/api/ps`) and LM Studio (1234, `/api/v1/models`, then `/api/v0/models`),
-and for llama.cpp the `--port`/`--port=` value from its command line or
-9931 then 8080. The hand-rolled client `get` (`src/models.rs:206-254`):
+`ask` queries fixed ports for Ollama (11434, `/api/ps`) and LM Studio
+(1234, `/api/v1/models`, then `/api/v0/models`), and for llama.cpp the
+`--port`/`--port=` value from its command line (`flag_value`) or 9931
+then 8080.
 
-- connects only to `SocketAddr::from(([127, 0, 0, 1], port))` (`:207`),
-  with a 300 ms connect timeout and 500 ms write timeout (`:209-210`);
+Before any request, `Ports::check` asks who is listening on the port
+(`lsof -nP -iTCP:<port> -sTCP:LISTEN -t` on macOS, parsed by
+`parse_lsof`; `/proc/net/tcp` and `/proc/<pid>/fd` socket inodes on Linux,
+`parse_proc_net_tcp` and `decide_linux`; `netstat -ano` on Windows,
+`parse_netstat`). `decide` allows the request only if every listener is in
+the server's process tree; otherwise the note is "port held by another
+program" (`HELD`), or "couldn't check who owns the port" (`UNCHECKED`) if
+the owner can't be read. On Linux, a listener whose sockets can't be read
+counts as the server's when it runs as the same other user as the server
+(the Ollama-as-its-own-user case). For LM Studio, a port held by either
+the app or `llmster` counts. The hand-rolled client `get`:
+
+- connects only to `SocketAddr::from(([127, 0, 0, 1], port))`,
+  with a 300 ms connect timeout and 500 ms write timeout;
 - sends one `HTTP/1.0` request in a single write (no chunked replies to
   parse; a single write avoids a Windows reset when a small server closes
-  early, `:211-217`);
+  early);
 - reads until EOF with an 8 MiB cap and a 2 s overall deadline,
   recomputing the read timeout each iteration so a dripping server can't
-  extend it (`:222-242`);
-- accepts only a `200` status line (`:245-248`).
+  extend it;
+- accepts only a `200` status line.
 
 Parse failures become a `note` ("not answering", "server off", "needs an
 API token", "unexpected reply"); the server is still listed.
@@ -396,58 +433,67 @@ API token", "unexpected reply"); the server is still listed.
 | Concern | Mechanism | Code |
 |---|---|---|
 | Processes | `sysctl` `KERN_PROC_ALL` and `KERN_PROCARGS2` (`/bin/ps` as a fallback) | `src/procs/macos.rs` |
-| cwd fallback | `lsof -Fn` | `src/procs.rs:175-181` |
-| GPU | `ioreg -r -d 1 -c IOAccelerator`, busiest `"Device Utilization %"` | `src/usage.rs:285-310` |
-| Battery / thermal | `pmset -g batt`, `pmset -g therm` | `src/usage.rs:316-341`, `:385-412` |
-| Memory pressure | `sysctl -n kern.memorystatus_vm_pressure_level` | `src/usage.rs:414-427` |
-| Focus | `osascript -e <fixed script> <argv>` for iTerm and Terminal (by tty) and Ghostty (by title, only if exactly one matches); else `open -a <bundle>` | `src/focus.rs:113-230` |
-| Notifications | UserNotifications with a delegate for clicks | `src/bin/menu/notify.rs:40-172` |
-| Open at login | `SMAppService::mainAppService()` | `src/bin/menu/login.rs:8-17`, `:60-73` |
-| No Dock icon | `ActivationPolicy::Accessory` at runtime, `LSUIElement` in the plist | `src/bin/menu/main.rs:116-120`, `scripts/build-macos-app.sh:105` |
+| cwd fallback | `lsof -Fn` | `src/procs.rs` |
+| GPU | `ioreg -r -d 1 -c IOAccelerator`, busiest `"Device Utilization %"` | `src/usage.rs` |
+| Battery / thermal | `pmset -g batt`, `pmset -g therm` | `src/usage.rs` |
+| Memory pressure | `sysctl -n kern.memorystatus_vm_pressure_level` | `src/usage.rs` |
+| Focus | `osascript -e <fixed script> <argv>` for iTerm and Terminal (by tty) and Ghostty (by title, only if exactly one matches); else `open -a <bundle>` | `src/focus.rs` |
+| Notifications | UserNotifications with a delegate for clicks | `src/bin/menu/notify.rs` |
+| Open at login | `SMAppService::mainAppService()` | `src/bin/menu/login.rs` |
+| No Dock icon | `ActivationPolicy::Accessory` at runtime, `LSUIElement` in the plist | `src/bin/menu/main.rs`, `scripts/build-macos-app.sh` |
 
 AppleScript inputs (tty path, session name) are passed as `argv` items and
-read with `item 1 of argv`, never interpolated (`src/focus.rs:117-124`,
-`:150-156`). If `osascript` fails (usually Automation permission denied),
-`osascript()` returns an empty string and focus falls back to `open -a`
-(`:157-163`). Notifications require a bundle identifier, so `Notifier::start`
-returns `None` outside `Flockbar.app` (`notify.rs:120`) and the menu says
-"not available in this build" (`view.rs:97-103`).
+read with `item 1 of argv`, never interpolated (the `ITERM`, `TERMINAL`
+and `GHOSTTY_*` scripts in `src/focus.rs`). If `osascript` exits with an
+error (usually Automation permission denied), `osascript()` returns an
+empty string and focus falls back to `open -a`; if it takes longer than
+`OSASCRIPT_LIMIT` (30 s, to leave time for the permission prompt) it's
+killed and the jump reports a timeout. Every other program focus runs
+gets `TOOL_LIMIT` (5 s) through `run_limited`. Notifications require a
+bundle identifier, so `Notifier::start` returns `None` outside
+`Flockbar.app` and the menu says "not available in this build"
+(`view::build_menu`).
 
 #### Every `unsafe` in the codebase
 
-The library crate has no `unsafe` at all. All of it is in the menu binary,
-behind `cfg(target_os = "macos")`:
+Every `unsafe` block has a `// SAFETY:` comment directly above it. In the
+library, it is confined to reading the process list; everything else in
+`src/` is safe Rust. The rest is in the menu binary, behind
+`cfg(target_os = "macos")`.
 
-| Location | Kind | Safety argument |
+| Location | Kind | Safety argument (the `SAFETY:` comment) |
 |---|---|---|
-| `src/bin/menu/notify.rs:56` | `#[unsafe(super(NSObject))]` in `define_class!` | Comment at `:54-55`: NSObject has no subclassing requirements; the class has no ivars and no `Drop`. |
-| `src/bin/menu/notify.rs:60` | `unsafe impl NSObjectProtocol` | No comment. Sound because the class is a plain NSObject subclass; this is the standard objc2 pattern. |
-| `src/bin/menu/notify.rs:62` | `unsafe impl UNUserNotificationCenterDelegate` | No comment. Soundness rests on the two `#[unsafe(method(...))]` selectors and signatures (`:64`, `:85`) matching Apple's protocol exactly, including the completion block types. |
-| `src/bin/menu/notify.rs:64`, `:85` | `#[unsafe(method(...))]` | As above: selector strings must match the Objective-C protocol; argument types are the objc2-generated ones. |
-| `src/bin/menu/notify.rs:103` | `unsafe { msg_send![super(this), init] }` | Comment at `:102`: NSObject's `init` on a class with no fields. |
-| `src/bin/menu/notify.rs:129` | `unsafe { error.as_ref() }` in the authorisation callback | Comment at `:128`: macOS passes null or a valid `NSError`. |
-| `src/bin/menu/notify.rs:161` | `unsafe { error.as_ref() }` in the add-request callback | Comment at `:160`: same. |
-| `src/bin/menu/login.rs:16` | `SMAppService::mainAppService().status()` | Comment at `:14-15`: plain framework call about the app's own login item. |
-| `src/bin/menu/login.rs:64` | `SMAppService::mainAppService()` | Comment at `:63`. |
-| `src/bin/menu/login.rs:65-71` | `registerAndReturnError` / `unregisterAndReturnError` | Covered by the comment at `:63`. |
+| `src/procs/macos.rs`, `all_records` | two `libc::sysctl` calls (`KERN_PROC_ALL`: size, then fill) | `mib` holds the names passed; the buffer is live and `len` is its length; no new value is set |
+| `src/procs/macos.rs`, `command_line` and `arg_max` | `libc::sysctl` (`KERN_PROCARGS2`, `KERN_ARGMAX`) | the same |
+| `src/procs/macos.rs`, `tty_name` | `devname_r` (declared in the file; libc doesn't) | `name` is a live buffer of the length passed; the result is NUL-terminated or null |
+| `src/procs/macos.rs`, `program_path` | `libc::proc_pidpath` | `path` is a live, writable buffer of the length passed |
+| `src/procs/macos.rs`, `wipe` | `std::ptr::write_volatile` | each `b` is a valid, exclusive reference to one byte; volatile so the wipe isn't optimised away |
+| `src/procs/macos.rs`, tests | `std::mem::zeroed` and `proc_pidinfo` (offset check only) | plain-data struct; exact size passed |
+| `src/procs/linux.rs`, `read` | `libc::sysconf(_SC_CLK_TCK)` | reads a system setting; no pointers |
+| `src/bin/menu/notify.rs` | `#[unsafe(super(NSObject))]` in `define_class!` | NSObject has no subclassing requirements; the class has no ivars and no `Drop` |
+| `src/bin/menu/notify.rs` | `unsafe impl NSObjectProtocol`, `unsafe impl UNUserNotificationCenterDelegate` | the protocol adds no requirements of its own; every delegate method is optional and the two implemented match Apple's signatures |
+| `src/bin/menu/notify.rs` | `#[unsafe(method(...))]` (two) | selector strings and argument types match the Objective-C protocol |
+| `src/bin/menu/notify.rs` | `unsafe { msg_send![super(this), init] }` | NSObject's `init` on a class with no fields |
+| `src/bin/menu/notify.rs` | `unsafe { error.as_ref() }` (two callbacks) | macOS passes null or a valid `NSError` |
+| `src/bin/menu/login.rs` | `SMAppService::mainAppService()` and its `status` / `register` / `unregister` calls | plain framework calls about the app's own login item, reporting failure as an `NSError` |
 
-The objc2 delegate is retained in `Notifier` because macOS holds it weakly
-(`notify.rs:107-112`). Notification ids are `session:<pid>:<counter>`;
+The objc2 delegate is retained in `Notifier` because macOS holds it weakly.
+Notification ids are `session:<pid>:<counter>`;
 the counter avoids macOS silently replacing a still-present notification
-with the same id (`:150-156`).
+with the same id.
 
 ### Windows
 
 | Concern | Mechanism | Code |
 |---|---|---|
-| Processes | `sysinfo` (exe, cmd) | `src/procs.rs:62-103` |
-| cwd fallback | single-pid `sysinfo` refresh with cwd | `src/procs.rs:154-168` |
-| Focus | `powershell.exe -NoProfile -NonInteractive -Command "<fixed script>"`, `AppActivate([int]$env:CS_PID)` | `src/focus.rs:233-262` |
-| Toasts | `powershell.exe -EncodedCommand <fixed script>`, text in `FB_TITLE` / `FB_BODY` | `src/bin/menu/notify.rs:176-217` |
-| Open at login | `reg.exe add/delete/query HKCU\...\CurrentVersion\Run /v Flockbar` | `src/bin/menu/login.rs:19-41`, `:74-91` |
+| Processes | `sysinfo` (exe, cmd) | `src/procs.rs` |
+| cwd fallback | single-pid `sysinfo` refresh with cwd | `src/procs.rs` |
+| Focus | `powershell.exe -NoProfile -NonInteractive -Command "<fixed script>"`, `AppActivate([int]$env:CS_PID)` | `src/focus.rs` |
+| Toasts | `powershell.exe -EncodedCommand <fixed script>`, text in `FB_TITLE` / `FB_BODY` | `src/bin/menu/notify.rs` |
+| Open at login | `reg.exe add/delete/query HKCU\...\CurrentVersion\Run /v Flockbar`, `reg.exe` found only through `procs::find_tool` (shown as unavailable without it) | `src/bin/menu/login.rs` |
 | Uninstall | detached `powershell.exe -EncodedCommand`, paths in `CS_PID` / `CS_EXE` / `CS_DIR` | Windows `remove` in `src/uninstall.rs` |
-| No console | `windows_subsystem = "windows"` for the tray app; `CREATE_NO_WINDOW` (`0x0800_0000`) on spawned tools | `src/bin/menu/main.rs:3`, `src/containers.rs:361-366` |
-| ANSI | `enable_ansi_support` before colour or redraw codes | `src/main.rs:303-312` |
+| No console | `windows_subsystem = "windows"` for the tray app; `CREATE_NO_WINDOW` (`0x0800_0000`) on spawned tools | `src/bin/menu/main.rs`, `src/containers.rs` |
+| ANSI | `enable_ansi_support` before colour or redraw codes | `src/main.rs` |
 
 Two PowerShell styles exist. Focus uses `-Command` with a fixed one-line
 script and the pid in an environment variable. Toasts and uninstall use
@@ -460,32 +506,44 @@ untrusted values travel through environment variables, never script text.
 PowerShell cmdlets reject them, so `uninstall::plain_path` strips the prefix
 for drive paths only, leaving `\\?\UNC\` alone, and the helper script
 strips it again defensively.
-`doctor::plain` does the same for display (`src/doctor.rs:507-510`).
+`doctor::plain` does the same for display.
 
 ### Linux
 
 | Concern | Mechanism | Code |
 |---|---|---|
 | Processes | `/proc/<pid>/stat`, `cmdline` and `exe` (`ps` as a fallback) | `src/procs/linux.rs`, `full_exe` in `src/procs.rs` |
-| cwd fallback | `/proc/<pid>/cwd` | `src/procs.rs:169-174` |
-| Battery | first `type=Battery` in `/sys/class/power_supply` without `scope=Device` | `src/usage.rs:343-374` |
+| cwd fallback | `/proc/<pid>/cwd` | `src/procs.rs` |
+| Battery | first `type=Battery` in `/sys/class/power_supply` without `scope=Device` | `src/usage.rs` |
 | Tray | `tray-icon` (GTK 3 + libayatana-appindicator, loaded at runtime); panic caught into a readable message | `build_tray` in `src/bin/menu/main.rs` |
 | Notifications | `notify-send --app-name=Flockbar --icon=flockbar -- <title> <body>` from an absolute path only, waited on a thread to avoid zombies | `mod other` in `src/bin/menu/notify.rs` |
-| Open at login | `$XDG_CONFIG_HOME/autostart/flockbar.desktop`, written atomically | `src/bin/menu/login.rs:104-136`, `src/desktop_entry.rs:127-139` |
-| Focus | not supported | `src/focus.rs:264-267` |
+| Open at login | `$XDG_CONFIG_HOME/autostart/flockbar.desktop`, written atomically | `src/bin/menu/login.rs`, `src/desktop_entry.rs` |
+| Focus | X11 (`DISPLAY` set, not Wayland): `wmctrl -lp` to find a window owned by the terminal's pid (skipping sticky windows), then `wmctrl -ia`; else `xdotool search --pid` and `windowactivate`. Wayland (`XDG_SESSION_TYPE=wayland` or `WAYLAND_DISPLAY`): only the tmux step, with a note saying why | `src/focus.rs` |
+
+On every OS, a session inside tmux first gets the tmux step in
+`src/focus.rs`: `TmuxTarget::parse` checks the target (plain name, window
+and pane numbers; passed as `=name:w.p` so tmux matches exactly),
+`parse_tmux_clients` reads `tmux list-clients`, and if no attached client
+shows that tmux session, the most recently active one is switched over
+(`switch-client -c <tty>`). The client's terminal then stands in for the
+session when finding the app to bring forward. The result says whether
+the pane was selected and why the window wasn't raised; `flockbar focus`
+exits 0 when the pane was selected, and the menu app turns any problem
+into a `FocusProblem` event (section 6).
 
 `desktop_entry.rs` implements both escaping layers of the Desktop Entry
-`Exec=` key (`src/desktop_entry.rs:30-60`) and its inverse
-(`:66-104`), and refuses paths with control characters. `install.sh`
+`Exec=` key (`exec_value`) and its inverse (`exec_program`), and refuses
+paths with control characters. `install.sh`
 writes the launcher with a simpler quoting rule and skips it for folder
 names that would need escaping.
-`without_deleted_suffix` (`src/desktop_entry.rs:110-115`) handles
+`without_deleted_suffix` handles
 `current_exe()` returning `... (deleted)` after an in-place upgrade.
 
 ### What has no automated coverage
 
 CI compiles and unit-tests the menu binary on macOS, Windows and Linux
-x86_64 (`.github/workflows/ci.yml:143-149`, `:157-161`, `:178-183`), but
+x86_64 (the "Menu bar app" and "tray app" steps in
+`.github/workflows/ci.yml`), but
 nothing drives a real menu bar, tray, notification centre, login-item
 service or AppleScript target. Specifically untested by automation:
 `focus::platform_focus` on every OS, `notify.rs` on every OS, `login.rs` on
@@ -506,58 +564,92 @@ uninstall helper is exercised by `scripts/smoke-test.ps1` in CI.
   start. The lock lives in `~/Library/Application Support/Flockbar`,
   `%LOCALAPPDATA%\Flockbar` or `$XDG_CONFIG_HOME/flockbar`. On Windows that
   is a different folder from `settings.json` (`%APPDATA%`).
-- **Event loop.** `tao::EventLoop<AppEvent>` (`main.rs:113`), with
-  `AppEvent::{Menu, Update, NotificationClicked}` (`:93-101`). Menu clicks
-  arrive on another thread and are forwarded through a proxy (`:124-126`);
+- **Event loop.** `tao::EventLoop<AppEvent>`, with
+  `AppEvent::{Menu, Update, NotificationClicked, FocusProblem}`. Menu
+  clicks arrive on another thread and are forwarded through a proxy;
   notification clicks go through a `OnceLock<Mutex<EventLoopProxy>>`
-  (`notify.rs:23-36`).
+  (`notify::set_proxy`).
 - **Refresh thread.** One background thread owns a `Sampler` for the app's
-  lifetime, calls `snapshot(None, ...)`, posts `Update`, then sleeps
-  `REFRESH` (3 s). The effective cadence is 3 s
-  plus snapshot time (which includes any model-server HTTP and Docker
-  calls). The thread exits when `send_event` fails after the loop ends.
+  lifetime, calls `snapshot(None, ...)`, posts `Update`, then waits
+  `REFRESH` (3 s) in `pause`, which returns early when "Refresh now" sends
+  on the `refresh_now` channel. The effective cadence is 3 s plus snapshot
+  time (which includes any model-server HTTP and Docker calls). The thread
+  exits when `send_event` fails after the loop ends.
 - **Tray creation** waits for `StartCause::Init`:
   macOS uses a template (monochrome) icon, others a coloured one.
 - **Focus** runs on a short-lived thread so AppleScript/PowerShell can't
-  block the loop.
+  block the loop. If the jump fails or only partly works, the thread posts
+  `FocusProblem(title, why)`: a notification when notifications are on
+  (not repeated within `SAME_NOTE_GAP`), otherwise a disabled note at the
+  top of the menu for `NOTE_SHOWN` (60 s, `live_note`).
 
 ### Pure layout vs view
 
 `menu_layout.rs` is the testable half: given sessions, servers, an optional
-`Machine` and `Options`, `layout` (`src/menu_layout.rs:112-163`) returns
-groups of `Line { key, text, jump }`. All outside text is sanitised in one
-pass at the end (`:157-161`). Helpers are indented and their `jump` is the
-top-level session's pid; container sessions have no `jump`
-(`:269-305`).
+`Machine` and `Options`, `layout` returns groups of
+`Line { key, text, jump }`. All outside text is sanitised in one pass at
+the end. Helpers are indented and their `jump` is the top-level session's
+pid; container sessions have no `jump`. `today_lines` turns the timeline's
+summaries into the Today submenu's lines (at most `TODAY_MAX`).
 
-`Layout::shape` (`src/menu_layout.rs:86-108`) is a string of the options,
-the line keys and jump targets, but not the text. `view::update`
-(`src/bin/menu/view.rs:186-210`) compares shapes: if equal, it calls
+`Layout::shape` is an unambiguous encoding of the options, the line keys
+and jump targets, but not the text (each part is length-prefixed, so a
+folder name containing `,`, `|`, `#` or `>` can't make two different menus
+look the same). `view::update` compares shapes: if equal, it calls
 `set_text` on each kept `MenuItem` in `Layout::lines()` order; otherwise it
 rebuilds the whole menu and calls `set_menu`. Rebuilding while the menu is
 open would close it, so this is what keeps the menu usable during
-refreshes. `Shown` (`view.rs:30-46`) holds the item handles.
+refreshes. `Shown` holds the item handles.
 
-Item ids: session lines get `session:<pid>` (`view.rs:170`); greyed lines
-have auto ids and are disabled. Settings items use fixed ids `notify`,
-`login`, `cpu_gpu`, `details`; plus `refresh` and `quit`
-(`view.rs:104-141`). The `AppEvent::Menu` match in `main.rs` dispatches
-on them.
+Item ids (`view::build_menu`): session lines get `session:<pid>`; greyed
+lines have auto ids and are disabled. Settings items use fixed ids
+`notify`, `login`, `cpu_gpu`, `details`, `timeline` and `timeline_clear`;
+plus `refresh` and `quit`. The `AppEvent::Menu` match in `main.rs`
+dispatches on them.
 
 ### Settings
 
-`Settings` (`src/bin/menu/settings.rs:13-34`) is `#[serde(default)]` with
-three booleans; defaults are notifications on, CPU/GPU in title on,
-details off. `load` falls back to defaults on any error; `save`
-writes `settings.json.tmp` then renames. `menu_options`
-(`:38-43`) maps it to `menu_layout::Options`. The CPU/GPU item is omitted on
-Windows, where nothing can be shown beside a tray icon (`view.rs:114-123`).
+`Settings` (`src/bin/menu/settings.rs`) has four booleans; defaults are
+notifications on, CPU/GPU in title on, details off, timeline off. `parse`
+reads each key on its own: a missing key or one that isn't `true`/`false`
+gets its default and the others are kept; text that isn't a JSON object
+gives the defaults; a UTF-8 BOM is skipped (`text::strip_bom`, as
+`doctor` does). `save` writes `settings.json.tmp`, flushes it
+(`write_synced`), renames it over the old file and flushes the folder
+(`sync_folder`, Unix). `menu_options` maps it to `menu_layout::Options`.
+The CPU/GPU item is omitted on Windows, where nothing can be shown beside
+a tray icon.
+
+### The optional timeline
+
+Off unless `Settings::timeline` is ticked (ADR 0004). The event loop owns
+a `timeline::Timeline` (started by `start_timeline`), which wraps a
+`Recorder`: on each `Update`, `Recorder::observe` compares the sessions
+with the last ones and returns `Event`s only for changes (`Kind`: started,
+busy, idle, ended, plus app start and stop). Each event is one JSON line
+appended to that local day's file (`YYYY-MM-DD.jsonl`, `Day::file_name`)
+in a single write, so a crash leaves at most one broken last line. Text
+fields are cut to `MAX_FIELD` characters, lines to `MAX_LINE` bytes, and a
+day's file stops growing at `DAY_CAP` (2 MiB). Helpers aren't recorded.
+
+Reading is `parse_counting`, which skips broken lines and kinds it
+doesn't know (a newer version's) and counts them (`Skipped`, shown by
+`doctor`). `summarise` folds a day's events into a `Summary` per session
+(busy time, waiting time, turns, first and last seen); open sessions count
+up to now if the app is running (`app_running` checks its lock), or to
+their last event if not; a clock that jumps back adds nothing. The day is
+the computer's local day, through `jiff` (`local_day`). `tidy_timeline`
+in the menu's `main.rs` calls `prune` once a day to delete files older
+than `KEEP_DAYS` (14); `clear` deletes only files whose names parse as a
+day, then the folder if empty. The folder is created 0700 and files
+0600 on Unix (`dir_for`, `dir`). `flockbar today` in `src/main.rs` only
+reads.
 
 ### The waiting-notification state machine
 
-`waiting::Watcher` (`src/waiting.rs:27-82`) keeps
+`waiting::Watcher` (`src/waiting.rs`) keeps
 `busy_since: HashMap<String, u64>` keyed by Claude's `session_id`, or
-`pid:<n>` if absent (`key`, `:85-91`), so a reused pid with a new session
+`pid:<n>` if absent (`key`), so a reused pid with a new session
 id is a new session. Time is `Instant`-based seconds since app start
 (`started` in `src/bin/menu/main.rs`), so wall-clock jumps don't matter.
 
@@ -565,16 +657,16 @@ Per `update(sessions, now)`:
 
 | Observed | Action |
 |---|---|
-| depth > 0 (a shown helper) | remove any `busy_since` entry and skip (`:54-60`) |
-| `"busy"` | insert `now` if absent (`:62-64`) |
-| `"idle"` | remove entry; notify if `now - since >= min_busy_secs` (`:65-71`) |
-| anything else (`"?"`, mid-write) | keep state (`:74`) |
-| session gone | entry dropped by `retain` (`:78-79`) |
+| depth > 0 (a shown helper) | remove any `busy_since` entry and skip |
+| `"busy"` | insert `now` if absent |
+| `"idle"` | remove entry; notify if `now - since >= min_busy_secs` |
+| anything else (`"?"`, mid-write) | keep state |
+| session gone | entry dropped by `retain` |
 
-The threshold is `WAITING_MIN_BUSY_SECS = 20` (`main.rs:90`). Notifications
-only fire if the setting is on and a `Notifier` started.
-The property test in `src/waiting.rs:312-349` checks the watcher against a
-reference model over random histories.
+The threshold is `WAITING_MIN_BUSY_SECS = 20` (menu `main.rs`).
+Notifications only fire if the setting is on and a `Notifier` started.
+A property test in `waiting::props` checks the watcher against a reference
+model over random histories.
 
 ---
 
@@ -589,79 +681,90 @@ The policy is stated in [SECURITY.md](../SECURITY.md) and ADRs
 | Input | Controlled by | Where it's parsed | Guards |
 |---|---|---|---|
 | Process list (`sysctl` buffers, `/proc` files, `ps` / `sysinfo` output), process names, args | any local process | `procs.rs`, `procs/macos.rs`, `procs/linux.rs` | never panics (property tests); args never printed |
-| Status files | Claude Code, or anything that can write to `~/.claude/sessions` | `sessions.rs:35-73` | 1 MiB cap before read, numeric stem, serde with all-optional fields, start-time check |
-| `.git` files | project contents | `project.rs:54-63` | read only if `.git` is a file; no git invoked |
-| HTTP replies | any process listening on the port | `models.rs:206-342` | loopback only, timeouts, 8 MiB cap, 200 only |
-| `docker` output | container contents | `containers.rs:196-273` | 1.5 s budget, 4 MiB cap, header-driven parsing |
-| `ioreg`, `pmset`, `sysctl`, `tmux` output | system / user | `usage.rs`, `host.rs` | tolerant parsers with property tests |
-| `.desktop` files (uninstall, doctor) | user | `desktop_entry.rs:66-104` | only the `Exec` key of `[Desktop Entry]` is used |
+| Status files | Claude Code, or anything that can write to `~/.claude/sessions` | `sessions.rs` | 1 MiB cap before read, canonical numeric stem (`pid_from_stem`), all-optional fields each read leniently, start-time check |
+| Timeline files | Flockbar itself, or anything that can write to its folder | `timeline.rs` | 0700 folder, 0600 files, `MAX_LINE` per line, unknown kinds and broken lines skipped and counted |
+| `settings.json` | the user (or anything running as them) | menu `settings.rs`, `doctor.rs` | each key read on its own; only booleans used |
+| `.git` files | project contents | `project.rs` | read only if `.git` is a file; no git invoked |
+| HTTP replies | the process listening on the port | `models.rs` | asked only if the listener is the server (`Ports::check`); loopback only, timeouts, 8 MiB cap, 200 only |
+| `lsof`, `netstat`, `/proc/net/tcp` output | system | `models.rs` | tolerant parsers with property tests; anything unreadable means "couldn't check", never "allowed" |
+| `docker` output | container contents | `containers.rs` | 1.5 s budget, 4 MiB cap, header-driven parsing |
+| `ioreg`, `pmset`, `sysctl`, `tmux` output | system / user | `usage.rs`, `host.rs`, `focus.rs` | tolerant parsers with property tests; tmux targets and client ttys validated (`TmuxTarget::parse`, `parse_tmux_clients`) before being passed back to tmux |
+| `wmctrl` / `xdotool` output | the desktop | `focus.rs` | only numeric window ids and pids are used; the id is written out again from the number read |
+| `.desktop` files (uninstall, doctor) | user | `desktop_entry.rs` | only the `Exec` key of `[Desktop Entry]` is used |
 
 ### Control-character sanitising
 
-`text::safe_text` (`src/text.rs:38-47`) replaces C0 (including tab and
-newline), DEL, C1 (U+0080 to U+009F, which covers the single-byte CSI
-U+009B), and bidi embeddings/overrides/isolates (U+202A to U+202E, U+2066 to
-U+2069) with `?` (`src/text.rs:20-33`). It returns `Cow::Borrowed` when
+`text::safe_text` replaces C0 (including tab and newline), DEL, C1
+(U+0080 to U+009F, which covers the single-byte CSI U+009B), and bidi
+embeddings/overrides/isolates (U+202A to U+202E, U+2066 to U+2069) with
+`?` (`is_unsafe`). It returns `Cow::Borrowed` when
 nothing changes. It is applied at output boundaries, before Flockbar's own
 colour codes are added:
 
 | Output | Where |
 |---|---|
-| CLI table cells, footer, project headings, machine line | `src/table.rs:65-79`, `:99`, `:149`, `:272`, `:302-306` |
-| Model server lines (CLI and menu) | `src/models.rs:349-368` |
-| Every menu line | `src/menu_layout.rs:157-161` |
+| CLI table cells, footer, project headings, machine line | `src/table.rs` |
+| Model server lines (CLI and menu) | `src/models.rs` |
+| Every menu line, including Today lines | `src/menu_layout.rs` |
+| "Couldn't jump" notes and notifications | `focus::problem_note` |
+| `flockbar today` table | `src/main.rs` (`today`) |
 | Tray tooltip | the `AppEvent::Update` handler in `src/bin/menu/main.rs` |
-| Notification title and body | `src/waiting.rs:105-118` |
-| `focus` messages | `src/main.rs:271-285` |
-| `doctor` report (every title, line, extra and hint) | `src/doctor.rs:139-157` |
-| `uninstall` messages | `src/uninstall.rs:25-27` |
+| Notification title and body | `src/waiting.rs` |
+| `focus` messages | `src/main.rs` |
+| `doctor` report (every title, line, extra and hint) | `src/doctor.rs` |
+| `uninstall` messages | `src/uninstall.rs` |
 
-`--json` is the exception by design (`src/text.rs:13-14`).
+`--json` (and `flockbar today --json`) are the exception by design.
 
 ### Running external programs
 
 The rule (CONTRIBUTING, House rules) is: go through `procs::system_tool` /
-`procs::run`, pass argv, never a shell. `system_tool`
-looks in `/bin`, `/usr/bin`, `/usr/sbin`, `/sbin`,
-then Homebrew and Linuxbrew prefixes, and on Windows builds
-`%SystemRoot%\System32\...` paths for `powershell.exe` and `reg.exe`.
+`procs::run`, pass argv, never a shell. `find_tool` looks only in
+`TOOL_DIRS` (`/bin`, `/usr/bin`, `/usr/sbin`, `/sbin`, then the Homebrew,
+Linuxbrew and Snap folders) and refuses names containing `/`; on Windows
+it builds `%SystemRoot%\System32\...` paths for `powershell.exe`,
+`reg.exe` and `netstat.exe` and knows nothing else. PATH is never
+searched. If a tool isn't found, `system_tool` returns `""`, so
+`Command::new("")` fails like any missing program and the caller carries
+on without it.
 
-Be precise about the fallback: if no candidate exists, `system_tool`
-returns the **bare name**, and `Command::new` then does
-a PATH lookup. That happens on every refresh for `tmux` on machines without
-tmux in one of those folders (`host::tmux_panes`). Call sites that must not
-fall back check for an absolute path themselves: `notify-send`
-(the Linux `Notifier::start`), `docker` (`containers::docker_path`), and
-doctor's "installed" checks for tmux and `notify-send`.
-`login.rs` builds its own `reg.exe` path instead of calling `system_tool`
-(`src/bin/menu/login.rs:29-34`).
+`run` gives each tool `RUN_LIMIT` (5 s) through `run_for`, which reads
+stdout on a helper thread, kills the child at the deadline and stops
+waiting for output `DRAIN_LIMIT` after it exits (in case something it
+left running holds the pipe). The `ps` fallback uses `PS_LIMIT`.
 
-Other spawn sites that bypass `procs::run` but still use full paths and
-argv: `focus.rs` (`osascript`, `open`, PowerShell), `containers.rs`
-(`docker`), `notify.rs`, `uninstall.rs`.
+Spawn sites that don't go through `run` still use full paths, argv and a
+time limit: `focus.rs` (`osascript`, `open`, tmux, wmctrl, xdotool,
+PowerShell, through `run_limited`), `containers.rs` (`docker`, through
+`run_checked` with the shared budget), `notify.rs` (`notify-send`,
+PowerShell) and `uninstall.rs`.
 
 ### Network
 
-The only sockets are in `models::get`, hard-wired to `127.0.0.1`
-(`src/models.rs:207`), and only for processes already classified as model
-servers. There's no telemetry or update check
+The only sockets are in `models::get`, hard-wired to `127.0.0.1`, and
+only for processes already classified as model servers whose port passed
+`Ports::check`. There's no telemetry or update check
 ([ADR 0003](decisions/0003-local-only.md)).
 
 ### Never reading transcripts or keys
 
-`sessions::read_all` filters on the `.json` extension before opening
-anything (`src/sessions.rs:45`), and `doctor::scan` does the same
-(`src/doctor.rs:573`). Nothing else reads under `~/.claude`.
+`sessions::read_all` filters on the `.json` extension and
+`pid_from_stem` before opening anything, and `doctor::scan` does the
+same. Nothing else reads under `~/.claude`.
 [ADR 0002](decisions/0002-no-conversation-content.md) makes any change to
 that a design decision, not a code review detail.
 
 ### Uninstall safety
 
-- Refuses without a TTY unless `--yes` (`confirm`, `src/uninstall.rs`).
-- Refuses Homebrew, cargo and build-tree copies, with the right command
-  (`managed_elsewhere`). See
-  [section 12](#12-known-limitations-and-refactor-candidates) for a gap
-  here.
+- Refuses without a TTY unless `--yes` (`confirm`).
+- Refuses a copy inside an app bundle (`.app/Contents/`, or a Caskroom
+  path), and Homebrew, cargo and build-tree copies, with the right command
+  (`managed_elsewhere`). It checks the canonical path, so the cask's
+  `/opt/homebrew/bin/flockbar` link resolves into `Flockbar.app` and is
+  refused too.
+- The timeline's files go only when the tray app that records them goes
+  too (`tidy_timeline`, Linux and Windows); otherwise it says where they
+  are.
 - Linux: removes the tray binary beside it, and the autostart file and
   launcher only if their `Exec` resolves (canonicalised) to that same
   `flockbar-menu`; the icon only if the launcher was ours
@@ -678,82 +781,95 @@ that a design decision, not a code review detail.
 ## 8. Testing strategy
 
 `cargo test --locked` runs unit, property and integration tests on every
-OS. There are no ignored tests; anything that can't run on a machine skips
-itself with a `skipping:` message and passes.
+OS. Anything that can't run on a machine skips itself with a `skipping:`
+message and passes. The only `#[ignore]` tests are the two `matches_ps`
+comparisons in `src/procs/macos.rs` and `src/procs/linux.rs`, which
+compare the direct process listing with real `ps` output and time both
+(run them with `cargo test --release --lib matches_ps -- --ignored
+--nocapture`; see [PERFORMANCE.md](PERFORMANCE.md)).
 
 ### Unit tests
 
 `#[cfg(test)] mod tests` at the bottom of each module, using literal tool
 output (real `ps` lines, `docker top` tables, server replies) and
 `procs::fake` to build process tables. Session
-literals for tests live in several modules; `helpers::tests::session`
-(`src/helpers.rs:199-220`) is `pub(crate)` and reused by `doctor.rs`.
+literals for tests live in several modules; `helpers::tests::session` is
+`pub(crate)` and reused by `doctor.rs`.
 
 ### Property tests (proptest)
 
-`mod props` exists in: `agents`, `containers`, `helpers`, `host`, `models`,
-`procs`, `project`, `sessions`, `table`, `usage`, `waiting`. The recurring
+`mod props` exists in: `agents`, `containers`, `focus`, `fuzzing`,
+`helpers`, `host`, `models`, `procs`, `procs::macos`, `procs::linux`,
+`project`, `sessions`, `table`, `timeline`, `usage`, `waiting`. The recurring
 properties are "never panics on any input", round-trips for well-formed
 input (`ps` lines, `docker top`, `pmset`, status files, PowerShell
 encoding), structural invariants (`helpers::order` neither adds nor loses
 sessions, `find_host` terminates on cyclic tables, table rows fit the width
-when the minimum layout fits) and model-checking (`waiting`). Tests that
-write files reduce their case counts (`src/project.rs:245`,
-`src/usage.rs:764`).
+when the minimum layout fits, the linear `helpers::Tree` agrees with the
+old per-session lookups) and model-checking (`waiting`). Tests that write
+files reduce their case counts (`ProptestConfig::with_cases`).
+
+### Fuzz tests (`fuzz/`)
+
+`fuzz/` is a separate Cargo project (kept out of the main workspace and
+build) with one target per kind of outside input in `fuzz/fuzz_targets/`:
+`ps_output`, `status_file`, `model_replies`, `docker_output`, `git_file`,
+`system_tools` and `text_sanitiser`. Each is a one-line call into
+`src/fuzzing.rs`, which the main crate exposes only with the `fuzzing`
+feature. The checks assert the same invariants as the property tests (no
+panic, no control characters left by `safe_text`, percentages in 0 to 100),
+and `fuzzing::props` runs them on random input in `cargo test`.
+`.github/workflows/fuzz.yml` runs every target for 60 s each Monday on
+nightly Rust and keeps any crash as a run artefact; seeds are
+`fuzz/corpus/<target>/seed-*`. See CONTRIBUTING, "Fuzz testing".
 
 ### Integration tests (`tests/`)
 
 | File | What it covers |
 |---|---|
-| `tests/cli.rs` | `--help`, `--version`, bad `--agent` and `--folder`, flag conflicts, `focus` errors, status-file trust rules, `--agent`, `--folder`, `--by-project`, footer counts, llama.cpp end to end, colour only in a pty, control-code defusing, uninstall, helper detection with a real process tree |
+| `tests/cli.rs` | `--help`, `--version`, bad `--agent` and `--folder`, flag conflicts, `focus` errors, status-file trust rules, `--agent`, `--folder`, `--by-project`, footer counts, `today` with and without a timeline file, llama.cpp end to end, colour only in a pty, control-code defusing, uninstall, helper detection with a real process tree |
 | `tests/json_contract.rs` | The `--json` field contract (section 3) |
 | `tests/models.rs` | `models::find` through the library against a fake HTTP server |
 
 How the harness works (`tests/common/mod.rs`):
 
 - **Isolation.** Every run sets `CLAUDE_CONFIG_DIR` to a scene folder or an
-  empty one under `CARGO_TARGET_TMPDIR`, and removes `NO_COLOR`
-  (`tests/common/mod.rs:502-527`), so a developer's real `~/.claude` and
+  empty one under `CARGO_TARGET_TMPDIR`, and removes `NO_COLOR`, so a developer's real `~/.claude` and
   environment never leak in.
 - **Stand-ins.** Detection is by program name, so a script won't do (it
   would appear as `sh`). On unix the harness compiles
   `int main(void){sleep(120);}` with `cc` once per test binary and copies
   it under each tool's name; without `cc` it falls back to `/bin/sleep`
   (which macOS refuses to run when copied, so those tests skip there). On
-  Windows it copies `PING.EXE -n 120 127.0.0.1`
-  (`tests/common/mod.rs:133-196`). Every stand-in is a `Drop` guard that
+  Windows it copies `PING.EXE -n 120 127.0.0.1`. Every stand-in is a `Drop` guard that
   kills and reaps it, and it exits by itself after two minutes anyway.
 - **Helper tree.** `start_pair` compiles a second program that forks and
-  `execv`s a child stand-in and exits when its parent goes
-  (`tests/common/mod.rs:248-333`); unix only.
+  `execv`s a child stand-in and exits when its parent goes; unix only.
 - **Polling, not sleeping.** `json_until` and `table_until` re-run the
-  binary until a predicate passes or `PATIENCE` (30 s) elapses
-  (`tests/common/mod.rs:424-459`). `finish` kills a run after 60 s so a hang
-  fails rather than freezes (`:531-567`).
-- **Coexisting with real sessions.** Assertions find stand-ins by pid;
-  tests needing exact counts use tools nobody runs (Crush, opencode), one
-  tool per test so parallel tests don't pollute each other
-  (`tests/cli.rs:312-314`, `:392-395`).
-- **Platform skips.** The llama.cpp CLI test needs a stand-in that ignores
-  `--port`, so it skips with `sleep`/`ping` (`tests/cli.rs:442-445`); the
-  colour test needs `script(1)` (`tests/cli.rs:476-524`); the helper test
-  is `cfg(unix)` (`tests/cli.rs:640`).
+  binary until a predicate passes or `PATIENCE` (30 s) elapses. `finish` kills a run after 60 s so a hang
+  fails rather than freezes.
+- **Coexisting with real sessions.** Assertions find stand-ins by pid,
+  and counts include only the test's own stand-ins, so the tests pass with
+  real sessions open (even when run from inside one).
+- **Platform skips** (all in `tests/cli.rs`). The llama.cpp CLI test needs
+  a stand-in that ignores `--port`, so it skips with `sleep`/`ping`; the
+  colour test needs `script(1)`; the helper test is `cfg(unix)`.
 
 ### Known flaky areas and mitigations
 
 | Symptom | Cause | Mitigation |
 |---|---|---|
-| `ETXTBSY` ("Text file busy") on Linux when starting a just-copied stand-in | another test's `fork` briefly holds the new file's write fd | retry up to 50 times, 20 ms apart (`tests/common/mod.rs:215-236`, `:307-325`); the C launcher retries `execv` the same way (`:266`) |
-| A stand-in exits immediately | OS refuses renamed system binaries | 100 ms liveness check, then skip (`tests/common/mod.rs:238-244`) |
-| A fresh process's cwd occasionally unreadable | race with process start | poll until cwd is non-empty (`tests/cli.rs:331-335`, `:350-355`) |
-| Temp folders not deleted on Windows | file locks linger after kill | `TempDir::drop` retries 20 times (`tests/common/mod.rs:87-98`) |
-| HTTP reply lost on Windows | server closed with unread request bytes, causing RST | fake servers read the whole request first (`tests/common/mod.rs:707-714`); client sends in one write (`src/models.rs:211-217`) |
+| `ETXTBSY` ("Text file busy") on Linux when starting a just-copied stand-in | another test's `fork` briefly holds the new file's write fd | retry up to 50 times, 20 ms apart (`tests/common/mod.rs`); the C launcher retries `execv` the same way |
+| A stand-in exits immediately | OS refuses renamed system binaries | 100 ms liveness check, then skip (`tests/common/mod.rs`) |
+| A fresh process's cwd occasionally unreadable | race with process start | poll until cwd is non-empty (`tests/cli.rs`) |
+| Temp folders not deleted on Windows | file locks linger after kill | `TempDir::drop` retries 20 times (`tests/common/mod.rs`) |
+| HTTP reply lost on Windows | server closed with unread request bytes, causing RST | fake servers read the whole request first (`tests/common/mod.rs`); client sends in one write (`models::get`) |
 
 ### Smoke tests
 
 `scripts/smoke-test.sh` (macOS, Linux) and `scripts/smoke-test.ps1`
-(Windows) run against a release build in CI
-(`.github/workflows/ci.yml:93-100`): stand-in `claude` and `codex`, status
+(Windows) run against a release build in CI (the "Smoke test" steps in
+`.github/workflows/ci.yml`): stand-in `claude` and `codex`, status
 files including a stale one, `--json`, table, `--agent`, `doctor` and
 `doctor --redact`, and uninstall on a copy. The PowerShell twin also checks
 the tray app, folder and Start menu shortcut handling.
@@ -761,8 +877,8 @@ the tray app, folder and Start menu shortcut handling.
 ### Coverage
 
 A separate `coverage` job runs `cargo llvm-cov` on Linux and writes a
-summary to the run page. It has `continue-on-error: true` and no threshold
-(`.github/workflows/ci.yml:200-228`).
+summary to the run page. It has `continue-on-error: true` (on the job and
+each step, so "CI passed" never counts it as failed) and no threshold.
 
 ### Running each layer
 
@@ -771,8 +887,9 @@ cargo test --locked                         # everything
 cargo test --lib --bins tests::             # unit tests only
 cargo test --lib props::                    # property tests only
 cargo test --test cli                       # one integration file
-cargo test --locked --features menubar      # adds the menu binary's tests (settings)
+cargo test --locked --features menubar      # adds the menu binary's tests (settings, notes)
 sh scripts/smoke-test.sh target/release/flockbar
+cargo +nightly fuzz run ps_output           # one fuzz target (needs nightly and cargo-fuzz)
 cargo llvm-cov --summary-only               # coverage (needs llvm-tools-preview)
 ```
 
@@ -782,49 +899,73 @@ cargo llvm-cov --summary-only               # coverage (needs llvm-tools-preview
 
 ### Crate layout and features
 
-- `[lib]` plus two `[[bin]]` targets; `default-run = "flockbar"`
-  (`Cargo.toml:7`, `:15-31`).
+All in `Cargo.toml` unless noted:
+
+- `[lib]` plus two `[[bin]]` targets; `default-run = "flockbar"`.
 - `flockbar-menu` has `required-features = ["menubar"]`. The `menubar`
-  feature enables `tray-icon`, `tao` and the macOS-only objc2 crates
-  (`Cargo.toml:60-70`). Non-feature builds never pull GUI dependencies.
-- Target-specific dependencies: `enable-ansi-support` on Windows; the objc2
-  family on macOS, all optional (`Cargo.toml:48-58`).
-- `sysinfo` with `default-features = false, features = ["system"]`
-  (`Cargo.toml:38`); proptest with only `std` (`Cargo.toml:74`).
-- Release profile: `strip`, `lto`, `codegen-units = 1` (`Cargo.toml:43-46`).
-- MSRV is `rust-version = "1.95"` (`Cargo.toml:5`).
+  feature enables `tray-icon`, `tao` and the macOS-only objc2 crates.
+  Non-feature builds never pull GUI dependencies.
+- The `fuzzing` feature only makes `src/fuzzing.rs` reachable from `fuzz/`;
+  it adds nothing to the programs.
+- Target-specific dependencies: `enable-ansi-support` on Windows; `libc` on
+  Unix (for `src/procs/`); the objc2 family on macOS, all optional.
+- `sysinfo` with `default-features = false, features = ["system"]`;
+  `jiff` for the timeline's local day (with a bundled time zone database
+  only on Windows); dev-dependencies `proptest` (only `std`) and `criterion`
+  (only `cargo_bench_support`, for `benches/refresh.rs`).
+- Release profile: `strip`, `lto`, `codegen-units = 1`.
+- MSRV is `rust-version = "1.95"`.
 - The CLI's version is `option_env!("FLOCKBAR_VERSION")` at compile time,
-  else `CARGO_PKG_VERSION` (`src/main.rs:60-63`). Release jobs set it.
+  else `CARGO_PKG_VERSION` (`VERSION` in `src/main.rs`). Release jobs set
+  it.
 
 ### CI (`.github/workflows/ci.yml`)
 
-Matrix: `ubuntu-latest`, `ubuntu-24.04-arm`, `macos-latest`,
-`windows-latest`, `fail-fast: false` (`:55-59`).
+Three jobs feed one result:
 
-| Step | Runs on | PR? | Lines |
-|---|---|---|---|
-| `cargo fmt --check`, `clippy --all-targets -D warnings`, `cargo test --locked`, release build | all | yes | `:81-91` |
-| Smoke test (`.sh` / `.ps1`) | all | yes | `:93-100` |
-| ShellCheck, `cargo audit`, actionlint | ubuntu-latest | yes | `:102-116` |
-| PSScriptAnalyzer | Windows | yes | `:118-126` |
-| Static musl build | Linux | main only | `:131-137` |
-| Linux tray: clippy, test, build with `menubar` | ubuntu-latest | yes | `:143-149` |
-| Intel Mac build | macOS | main only | `:151-155` |
-| Menu bar clippy and tests | macOS | yes | `:157-161` |
-| Universal `.app` and `.dmg`, uploaded as an artefact | macOS | main only | `:163-176` |
-| Windows tray clippy, test, build | Windows | yes | `:178-183` |
-| ARM Windows CLI and tray | Windows | main only | `:185-190` |
-| Coverage (non-blocking) | ubuntu-latest | yes | `:200-228` |
+- **`changes`** decides whether code changed. On a pull request it runs
+  `git diff --name-only BASE...HEAD` minus the documentation paths
+  (`**/*.md`, `docs/**`, `site/**`, `LICENSE`, the issue templates and the
+  pull request template) and outputs `code=true|false`; pushes to main are
+  always `true`.
+- **`test`** (matrix `ubuntu-latest`, `ubuntu-24.04-arm`, `macos-15`,
+  `windows-latest`, `fail-fast: false`) and **`coverage`** run only when
+  `code == 'true'`.
+- **`ci-ok`**, named **CI passed**, runs `if: always()` with
+  `needs: [changes, test, coverage]` and fails only if a needed job failed
+  or was cancelled (skipped counts as passed). It is the single check
+  branch protection requires, so jobs can change without touching the
+  branch rules. A new job must be added to its `needs`.
 
-PRs that touch only Markdown, `docs/`, `site/`, `LICENSE` or GitHub
-templates skip CI entirely (`:34-42`); newer pushes cancel older runs
-(`:49-51`). `Swatinem/rust-cache` is keyed per OS and only saved from main,
-so PRs read main's cache but can't poison it (`:75-79`). All actions are
-pinned by commit SHA.
+`test` job steps, by name:
+
+| Step | Runs on | PR? |
+|---|---|---|
+| Formatting, Lint (`clippy --all-targets -D warnings`) | all | yes |
+| Benchmarks build (`cargo bench --no-run`) | ubuntu-latest | yes |
+| Tests, Build (release), Smoke test (`.sh` / `.ps1`) | all | yes |
+| Docs check (`scripts/check-docs.sh`) | ubuntu-latest | yes |
+| ShellCheck, Release version rules (`scripts/test-next-version.sh`), cargo audit, actionlint | ubuntu-latest | yes |
+| PSScriptAnalyzer | Windows | yes |
+| Static Linux build (musl) | Linux | main only |
+| Linux tray app: clippy, test, build with `menubar` | ubuntu-latest | yes |
+| Intel Mac build | macOS | main only |
+| Menu bar app: clippy and tests | macOS | yes |
+| Universal `.app` and `.dmg`, kept as an artefact | macOS | main only |
+| Windows tray app: clippy, test, build | Windows | yes |
+| ARM Windows CLI and tray | Windows | main only |
+
+`coverage` is non-blocking (`continue-on-error` on the job and each step).
+Newer pushes to the same ref cancel older runs (`concurrency`).
+`Swatinem/rust-cache` is keyed per OS and only saved from main, so PRs read
+main's cache but can't poison it. All actions are pinned by commit SHA.
+
+Other workflows: `fuzz.yml` (weekly, section 8), `pages.yml` (publishes
+`site/` to GitHub Pages when it changes on main) and `scorecard.yml`
+(OpenSSF Scorecard weekly and on pushes to main, results under Security ›
+Code scanning).
 
 ### Release pipeline (`.github/workflows/release.yml`)
-
-Job names are cited rather than line numbers.
 
 - **Triggers.** A weekly schedule on Monday at 9am Queensland time
   (`0 23 * * 0` UTC; Queensland is UTC+10 all year, so it never shifts
@@ -875,36 +1016,43 @@ Job names are cited rather than line numbers.
 
 ### Versioning
 
-`scripts/next-version.sh` (`:26-47`): no tags, or Cargo.toml newer than the
-latest tag, gives the Cargo.toml version; otherwise latest tag plus one
-patch. Bump `version` in `Cargo.toml` to start a minor or major series. It
-assumes plain `X.Y.Z` (see section 12).
+`scripts/next-version.sh`: no tags, or Cargo.toml newer than the latest
+tag, gives the Cargo.toml version; otherwise latest tag plus one in the
+last number. Bump `version` in `Cargo.toml` to start a minor or major
+series (0.2.0 was started this way). Short versions are padded (`0.2` is
+`0.2.0`), a pre-release (`1.0.0-rc.1`) sorts before its release and counts
+up its last number (`1.0.0-rc.2`), and anything unreadable stops the
+script rather than guessing. `scripts/test-next-version.sh` holds the
+examples, and CI runs it.
 
 ### Artefacts and packaging
 
 - `scripts/build-macos-app.sh` builds `flockbar-menu` and `flockbar`
-  (per-arch then `lipo` for `--universal`, `:57-72`), assembles
+  (per-arch then `lipo` for `--universal`), assembles
   `Flockbar.app` with both binaries in `Contents/MacOS`, writes `Info.plist`
   (bundle id `io.github.dcodeaus.flockbar`, `LSUIElement`,
-  `LSMinimumSystemVersion` 13.0, `NSAppleEventsUsageDescription`;
-  `:91-111`), signs ad hoc and verifies (`:115-116`), and makes a UDZO
-  `.dmg` with an `/Applications` symlink (`:120-126`).
+  `LSMinimumSystemVersion` 13.0, `NSAppleEventsUsageDescription`), signs
+  ad hoc and verifies, and makes a UDZO
+  `.dmg` with an `/Applications` symlink.
 - `scripts/make-cask.sh` writes a cask with the `.dmg` URL and SHA-256,
   `app "Flockbar.app"`, and
-  `binary "#{appdir}/Flockbar.app/Contents/MacOS/flockbar"` (`:45`), so the
+  `binary "#{appdir}/Flockbar.app/Contents/MacOS/flockbar"`, so the
   Homebrew CLI is a symlink into the app bundle.
 
 ### Install scripts
 
-- `install.sh` picks a target from `uname` (`:71-81`), downloads the tarball
+- `install.sh` picks a target from `uname`, downloads the tarball
   and `.sha256` from the latest or a pinned release, verifies with
-  `sha256sum` or `shasum` (`:100-109`), installs to `~/.local/bin` (or
-  `FLOCKBAR_DIR`). On a Linux desktop (or `--with-tray`) it also installs
-  the tray app via copy-then-rename to survive a running copy, the
-  launcher and the icon.
-- `install.ps1` picks x64 or ARM64 from `OSArchitecture` (`:59-66`),
-  verifies the hash (`:85-89`), stops only this folder's running tray app,
-  installs both binaries to `%LOCALAPPDATA%\Programs\flockbar`,
+  `sha256sum` or `shasum`, and installs to `~/.local/bin` (or
+  `FLOCKBAR_DIR`) by copying to a temporary name in the same folder and
+  renaming it into place, so a running `flockbar --watch` keeps its old
+  file and the update doesn't fail with "Text file busy". On a Linux
+  desktop (or `--with-tray`) it installs the tray app the same way, plus
+  the launcher and the icon.
+- `install.ps1` picks x64 or ARM64 from `OSArchitecture`,
+  verifies the hash, stops only this folder's running tray app,
+  installs both binaries to `%LOCALAPPDATA%\Programs\flockbar` (and says
+  to close a running `flockbar.exe` first if Windows won't replace it),
   registers an HKCU Uninstall entry whose `UninstallString` is
   `flockbar.exe uninstall --yes`, adds a Start menu shortcut,
   updates user PATH, and starts the tray app.
@@ -916,91 +1064,98 @@ assumes plain `X.Y.Z` (see section 12).
 
 ### Add a new AI tool
 
-1. Add an `Agent` row to `AGENTS` (`src/agents.rs:33-115`). Take names from
+1. Add an `Agent` row to `AGENTS` in `src/agents.rs`. Take names from
    the published package (`npm view <pkg> bin`, or the PyPI entry points).
    Prefer `packages`; use `programs` only for distinctive native binary
    names; use `scripts` only for names that are safe when run by an
    interpreter.
-2. Add positive and look-alike cases to `src/agents.rs` tests. The property
-   tests (`:297-349`) automatically cover the new row's programs and
-   packages.
-3. Update the `--agent` help text (`src/main.rs:105-106`), the README tool
-   list and the module header in `src/main.rs:4-6`.
+2. Add positive and look-alike cases to the `src/agents.rs` tests. The
+   property tests in `agents::props` automatically cover the new row's
+   programs and packages.
+3. Update the `--agent` help text (the `agent` field of `Cli` in
+   `src/main.rs`), the README tool list and the module header of
+   `src/main.rs`.
 4. If the tool writes its own status files, that's a new data source:
    extend `sessions.rs` (or a sibling module) with the same size cap and
-   ownership check, keep `src/lib.rs:136-142` the only place a file is
-   attached, and update SECURITY.md and ADR 0002 if it reads anything new.
+   ownership check, keep `snapshot` the only place a file is attached, and
+   update SECURITY.md and ADR 0002 if it reads anything new.
 
 ### Add a field to `--json`
 
-1. Add the field to `Session` (`src/lib.rs:46-84`) with a doc comment.
-2. Populate it in `snapshot` (`src/lib.rs:175-194`) and in
-   `containers::to_session` (`src/containers.rs:143-169`).
+1. Add the field to `Session` in `src/lib.rs` with a doc comment.
+2. Populate it in `snapshot` and in `containers::to_session`.
 3. Fix every test literal. `Session` has no `Default`, so the compiler will
    list them (`helpers.rs`, `focus.rs`, `waiting.rs`, `menu_layout.rs`,
-   `table.rs`, `doctor.rs`, `tests/json_contract.rs`).
-4. Add it to `FIELDS` in `tests/json_contract.rs:27-47` with its JSON
-   types.
+   `table.rs`, `timeline.rs`, `project.rs`, `doctor.rs`,
+   `tests/json_contract.rs`).
+4. Add it to `FIELDS` in `tests/json_contract.rs` with its JSON types.
 5. Never rename or remove; add a `CHANGELOG.md` line. If it must not be
    exported, mark it `#[serde(skip)]` and put it in `Host` instead.
 
 ### Add a menu item or setting
 
-1. Add a `bool` to `Settings` and its default
-   (`src/bin/menu/settings.rs:13-34`). `#[serde(default)]` keeps older files
-   loading; extend the `older_files_still_load` test.
-2. If it changes what the menu shows, add it to `menu_layout::Options`
-   (`src/menu_layout.rs:28-33`) and `Settings::menu_options`. Because
-   `shape()` includes `{:?}` of the options (`:103-107`), toggling it forces
-   a rebuild automatically. Test the layout in `menu_layout.rs`.
+1. Add a `bool` to `Settings` and its `Default` in
+   `src/bin/menu/settings.rs`, and read it in `parse` with
+   `flag("<key>", d.<field>)` so older files (without the key) load with
+   the default; extend the `older_files_still_load` test.
+2. If it changes what the menu shows, add it to `menu_layout::Options` and
+   `Settings::menu_options`. Because `shape()` starts with `{:?}` of the
+   options, toggling it forces a rebuild automatically. Test the layout in
+   `menu_layout.rs`.
 3. Add a `CheckMenuItem::with_id("<id>", ...)` to the Settings submenu in
-   `view::build_menu` (`src/bin/menu/view.rs:93-132`), store it in `Shown` if you need to
-   update its tick later.
+   `view::build_menu`, and store it in `Shown` if you need to update its
+   tick later.
 4. Handle `"<id>"` in the `AppEvent::Menu` match in `src/bin/menu/main.rs`: flip,
    `settings::save`, update the item, and set `shown = None` (or call
    `view::update` directly) if the layout changed.
 5. `doctor` prints every boolean in `settings.json` automatically
-   (`src/doctor.rs:404-416`). Update SECURITY.md's list of settings.
+   (`doctor::settings_switches`). Update SECURITY.md's list of settings.
 
 ### Add a platform-specific feature safely
 
 - Keep decision logic pure and OS-parameterised so every OS's behaviour is
-  testable on any runner. Patterns to copy: `focus::likely(s, os)`
-  (`src/focus.rs:71`), `desktop_entry.rs` (built everywhere, no I/O in the
+  testable on any runner. Patterns to copy: `focus::likely(s, os)`,
+  `desktop_entry.rs` (built everywhere, no I/O in the
   logic), `uninstall::tray_leftovers`, and the
   `other` notifier compiled on all OSes with `allow(dead_code)`
   (`mod other` in `src/bin/menu/notify.rs`).
-- Run tools through `procs::system_tool`/`run`; if a PATH fallback would be
-  unsafe, require an absolute path as the Linux `Notifier::start` in
-  `notify.rs` does. Pass argv,
-  never a shell. For PowerShell, put values in environment variables and
+- Run tools through `procs::system_tool`/`run` (or `run_for` for a
+  different time limit), which never search PATH; to check whether a tool
+  is installed, use `procs::find_tool`. Pass argv, never a shell. For PowerShell, put values in environment variables and
   prefer `-EncodedCommand` for anything multi-line. Add `CREATE_NO_WINDOW`
   for anything the tray app spawns.
 - Anything blocking goes off the event loop (see how `main.rs` runs
-  `focus::focus` on a thread) and
-  needs a timeout if it talks to another process (see `containers.rs`).
-- Write files atomically (temp then rename), as `settings::save` and
-  `login::autostart_set` do.
-- If it's `unsafe`, keep it in `src/bin/menu/`, add a `// SAFETY:` comment,
-  and add it to the table in section 5.
+  `focus::focus` on a thread) and needs a time limit if it talks to
+  another process (`procs::run_for`, `focus::run_limited`,
+  `containers::run_checked`).
+- Write files atomically (temp, flush, then rename), as `settings::save`
+  and `login::autostart_set` do.
+- If it's `unsafe`, keep it as small as possible and inside the module
+  that needs it (`src/procs/` or `src/bin/menu/`), add a `// SAFETY:`
+  comment, and add it to the table in section 5.
 - Teach `doctor` to report it, and update SECURITY.md if it reads, runs or
   writes something new.
 
 ### Debug detection
 
 - `flockbar doctor` (add `--redact` for sharing) explains each status file's
-  fate (`FileState`, `src/doctor.rs:333-365`), each session's host label and
-  predicted focus result, machine readings, tmux, Docker and model servers,
-  and the tray app's install, autostart, settings and lock.
+  fate (`doctor::FileState`), each session's host label and
+  predicted focus result (and, on Linux, X11 or Wayland and whether
+  wmctrl and xdotool are installed), machine readings, tmux, Docker and
+  model servers, the tray app's install, autostart, settings and lock, and
+  the timeline's state (on or off, days held, lines skipped).
 - `flockbar --json` shows exactly what the library produced, including
   `parent_pid`, `project_dir` and unsanitised names.
 - `flockbar --agent <id>` narrows the table; helper linking is computed
-  before the filter, so `parent_pid` is unchanged.
+  before the filter, so `parent_pid` is unchanged. `--folder <dir>`
+  narrows it to one folder tree after the snapshot.
 - Environment variables that change behaviour at run time:
-  `CLAUDE_CONFIG_DIR` (status-file location, `src/sessions.rs:78`),
-  `NO_COLOR` (`src/main.rs:160`, `:177`), `HOME`/`USERPROFILE`
-  (`src/sessions.rs:86-91`), and on Linux `XDG_CONFIG_HOME`/`XDG_DATA_HOME`
-  (`src/desktop_entry.rs:161-177`). There is no runtime `FLOCKBAR_*`
+  `CLAUDE_CONFIG_DIR` (status-file location, `sessions::sessions_dir`),
+  `NO_COLOR` (`src/main.rs`), `HOME`/`USERPROFILE`
+  (`sessions::home_dir`), on Linux `XDG_CONFIG_HOME`
+  (`desktop_entry::config_home`) and `XDG_DATA_HOME` (`timeline::dir`),
+  and for jumping on Linux `XDG_SESSION_TYPE`, `WAYLAND_DISPLAY` and
+  `DISPLAY` (`src/focus.rs`). There is no runtime `FLOCKBAR_*`
   variable. `FLOCKBAR_VERSION` is read at compile time only, and
   `FLOCKBAR_DIR`/`FLOCKBAR_VERSION` are inputs to the install scripts.
 - To reproduce by hand, do what the tests do: copy any long-running binary
@@ -1024,8 +1179,10 @@ The wording is a paraphrase, not the book's.
 
 Flockbar is a local, single-machine, read-only monitor. Its "database" is
 the operating system's process table plus a folder of status files written
-by another program. It never writes to either. It keeps no records of its
-own apart from `settings.json` (three booleans) and a lock file.
+by another program. It never writes to either. Its own records are
+`settings.json` (four booleans), a lock file and, only if you turn it on,
+the timeline: an append-only log of session events, one file per day
+(section 6, ADR 0004).
 
 That rules out much of the book:
 
@@ -1034,10 +1191,10 @@ That rules out much of the book:
 | Replication, partitioning | No | One machine, one copy of the data, owned by the OS |
 | Transactions, isolation | No | Flockbar never writes the data it reads, so there are no conflicting writes to order |
 | Consensus, leader election | No | No second node to agree with; the single-instance lock is the nearest thing |
-| Storage engines, indexes | Barely | Two `HashMap`s built per refresh (`children`, `by_pid` in `snapshot`) are the only indexes |
+| Storage engines, indexes | Barely | The optional timeline is the simplest storage engine in the book, an append-only log read by a full scan; two `HashMap`s built per refresh (`children`, `by_pid` in `snapshot`) are the only indexes |
 | Reliability, scalability, maintainability | Yes | Sections 11.2 to 11.4 |
-| Encoding and schema evolution | Yes | `--json` output, status-file input, `settings.json` |
-| Derived data | Yes | Every snapshot is a view derived from OS state |
+| Encoding and schema evolution | Yes | `--json` output, status-file input, `settings.json`, timeline lines |
+| Derived data | Yes | Every snapshot is a view derived from OS state; the Today totals are derived from the timeline's events |
 | Unreliable clocks and networks | Yes, in miniature | Wall-clock comparisons, loopback HTTP, Docker calls |
 
 ### 11.2 Reliability
@@ -1057,9 +1214,20 @@ and recomputed. Nothing is cached between snapshots except the `Sampler`
 (CPU deltas, `src/usage.rs`) and the Docker back-off timer
 (`STUCK_UNTIL` in `src/containers.rs`). So there is no state to corrupt: a
 bad refresh is replaced by the next one 3 s later (`REFRESH` in
-`src/bin/menu/main.rs`). The one file Flockbar writes, `settings.json`, is
-written to a temporary file and renamed (`settings::save`), so a crash
-mid-write leaves the old file intact.
+`src/bin/menu/main.rs`). The files Flockbar writes are built to survive a
+crash. `settings.json` is written to a temporary file, flushed to disk and
+renamed (`settings::save`), so a crash or power cut mid-write leaves the
+old file or the new one, never half of one. The timeline only ever appends
+whole lines, each in one write (`Timeline::observe`), so a crash leaves at
+most one broken last line, which `timeline::parse_counting` skips and
+counts.
+
+**Events as the system of record.** The timeline stores what happened
+(`Event`: a session started, went busy, went idle, ended), never totals.
+`timeline::summarise` derives busy time, waiting time and turns when the
+Today menu or `flockbar today` asks, so the totals can't drift from the
+events, and changing how they're worked out needs no migration. That is
+the book's event-sourcing idea at the size of a few hundred lines a day.
 
 **Treating outside input as faulty.** `sessions::read_all` caps each
 status file at `MAX_FILE_BYTES` (1 MiB) before reading, opens only files
@@ -1077,11 +1245,10 @@ in a distributed system. Flockbar defends in three places:
 - `sessions::belongs_to` accepts a status file only if its recorded start
   time is within 120 s of the start time implied by the process's age.
 - `host::find_host` and `helpers::find_parents` stop walking up the parent
-  chain when a "parent" started after the process below it
-  (`q.elapsed < ...`). Elapsed time is whole seconds, so a parent and child
-  started in the same second compare equal and pass. `find_parents` checks
-  every step; `find_host` compares only against the session, a gap listed
-  in [section 12](#12-known-limitations-and-refactor-candidates).
+  chain, at every step, when a "parent" started after the process below
+  it (`procs::could_be_parent`). Elapsed time is whole seconds, so the
+  rule allows one second of slack for a parent and child started in the
+  same second.
 - `waiting::Watcher` keys sessions by Claude's `session_id` where known
   (`key` in `src/waiting.rs`), so a reused pid is a new session.
 
@@ -1101,6 +1268,10 @@ local peers:
   timeout skips Docker for 60 s (`BACK_OFF`). That is timeout plus
   back-off, so a hung Docker daemon degrades one feature instead of
   slowing every refresh.
+- Every other program Flockbar starts is a peer too: `procs::run` gives
+  each one `RUN_LIMIT` (5 s) and treats a timeout as empty output, and
+  `focus` does the same for jumps (`TOOL_LIMIT`, `OSASCRIPT_LIMIT`), so a
+  tmux waiting on a dead server can't freeze a refresh or a jump.
 
 **Unreliable clocks.** The book distinguishes time-of-day clocks (which
 can jump) from monotonic clocks (which only move forward). Flockbar uses
@@ -1113,9 +1284,12 @@ both, on purpose:
 - `sessions::belongs_to` has no choice but to compare wall clocks:
   `startedAt` was written by another process, and Flockbar computes
   `SystemTime::now()` minus the process's age. The 120 s window absorbs
-  ordinary skew and `ps` rounding. A large clock jump between Claude Code
+  ordinary skew and rounding. A large clock jump between Claude Code
   starting and Flockbar reading could still defeat it; the cost is one
   status file wrongly trusted or ignored, not a crash.
+- The timeline has to use wall-clock time, because it's a record of your
+  day. `summarise` treats a step backwards (a clock correction) as adding
+  nothing, rather than as negative time.
 
 **Other fault guards.** `flockbar uninstall` checks that each file,
 autostart entry and shortcut points at this copy before removing it
@@ -1137,20 +1311,27 @@ talking about scale. For Flockbar they are:
 Cost per refresh:
 
 - one process listing (`sysctl` on macOS, `/proc` on Linux, `sysinfo` on
-  Windows) and
-  one `Sampler::sample`, both linear in N;
+  Windows) and one `Sampler::sample`, both linear in N;
 - building `children` and `by_pid` in `snapshot`, linear in N;
 - per session, an ancestor walk capped at 64 hops (`find_host`,
   `find_parents`) and a subtree sum (`tree_pids` in `src/usage.rs`), so
   roughly S times a small constant plus each session's own subtree;
-- per model server, up to two loopback HTTP requests, run one after
-  another.
+- grouping by project and laying out the menu, linear in S (the parent
+  lookups are built once per call, `helpers::Tree`);
+- per model server, a port-owner check and up to two loopback HTTP
+  requests, run one after another.
+
+[PERFORMANCE.md](PERFORMANCE.md) measures these against N and S (the
+benchmarks in `benches/refresh.rs` go up to N = 5,000 and S = 200).
 
 Nothing grows with history: memory is the current process table and the
-current sessions, dropped at the end of each snapshot. Linear work over a
+current sessions, dropped at the end of each snapshot. (The timeline keeps
+only today's events in memory, and its files are capped at 2 MiB a day and
+14 days.) Linear work over a
 few thousand short records is small next to the 3 s interval, which is why
-N isn't the limit. In practice the refresh time is dominated by waiting
-on I/O (Docker and model servers) rather than by N; serial model-server
+N isn't the limit. In practice the refresh time is dominated by the
+outside programs and I/O (Docker, `ioreg`, `pmset`, model servers) rather
+than by N; serial model-server
 queries and Windows' two process scans are both listed in
 [section 12](#12-known-limitations-and-refactor-candidates).
 
@@ -1204,11 +1385,16 @@ one format in each direction:
   change without notice. `sessions::SessionFile` makes every field
   optional and ignores unknown ones, so Flockbar keeps working with both
   older files (missing fields) and newer ones (extra fields).
-- **Own file, `settings.json`.** `Settings` (`src/bin/menu/settings.rs`)
-  is `#[serde(default)]`: a file from an older version, missing a newer
-  setting, loads with that setting's default. An older Flockbar reading a
-  newer file ignores the extra keys. The `older_files_still_load` test
-  covers the first case.
+- **Own file, `settings.json`.** `settings::parse` reads each key on its
+  own: a file from an older version, missing a newer setting, loads with
+  that setting's default; an older Flockbar reading a newer file ignores
+  the extra keys; and one bad value (edited by hand) costs only that
+  setting. The `older_files_still_load` test covers the first case.
+- **Own log, the timeline.** Each line is a self-describing JSON object
+  with a `ev` kind. A reader skips kinds it doesn't know and counts them,
+  so a file written by a newer version still reads in an older one
+  (forward compatibility), and new kinds or fields can be added without
+  rewriting old files.
 
 ### 11.5 Security as part of reliability
 
@@ -1225,8 +1411,9 @@ another program; section 7 lists each one. In this section's terms:
   environment variables.
 - **Smallest network surface.** The only socket is `models::get`, fixed to
   `127.0.0.1`, with no telemetry or update check.
-- **Being added:** Flockbar checks that the process listening on a model
-  server's port is the server it found before trusting its answer.
+- **Authenticate the peer, cheaply.** Before trusting a model server's
+  answer, `Ports::check` confirms that the process listening on the port
+  is the server it found in the process list (section 4.8).
 
 ### 11.6 Further reading
 
@@ -1235,12 +1422,14 @@ guide if your copy differs.
 
 - Ch. 1, *Reliable, Scalable, and Maintainable Applications*: sections
   11.2 to 11.4.
-- Ch. 3, *Storage and Retrieval*: why Flockbar needs no storage engine.
+- Ch. 3, *Storage and Retrieval*: the append-only log behind the
+  timeline, and why Flockbar needs nothing more.
 - Ch. 4, *Encoding and Evolution*: `--json`, status files, `settings.json`.
 - Ch. 8, *The Trouble with Distributed Systems*: timeouts, back-off and
   clocks in 11.2.
 - Ch. 11, *Stream Processing*, and ch. 12, *The Future of Data Systems*:
-  systems of record versus derived views, as in `snapshot`.
+  systems of record versus derived views, as in `snapshot`, and event
+  logs with totals derived on read, as in the timeline.
 
 ---
 
@@ -1252,77 +1441,45 @@ engineering ones.
 
 ### Behaviour
 
-- **`flockbar uninstall` and the app-bundle copy.**
-  `uninstall::run` canonicalises `current_exe()`, so
-  a Homebrew cask symlink or a `.dmg` install resolves to
-  `/Applications/Flockbar.app/Contents/MacOS/flockbar`. `managed_elsewhere`
-  has no case for that path (doctor's `install_method` does), so
-  `uninstall --yes` deletes the CLI from inside the signed bundle and
-  leaves the cask installed.
 - **Model-server queries are serial and inside the snapshot.** Each server
   can cost up to about 2.8 s per endpoint (300 ms connect, 500 ms write,
-  2 s read),
-  LM Studio tries two endpoints and llama.cpp two ports
-  (`src/models.rs:155-187`). That delays the CLI and the menu's refresh. A
-  per-server cache or parallel queries would bound it.
-- **Fixed ports** for Ollama (11434) and LM Studio (1234)
-  (`src/models.rs:158`, `:162`, `:167`); `OLLAMA_HOST` and custom LM Studio
-  ports aren't honoured.
-- **"Refresh now" waits for the next refresh.** It only clears `shown` so
-  the next scheduled update rebuilds the menu; the background thread has no
-  wake-up channel.
-- **Busy counts differ between the CLI and the menu.** The table footer and
-  project headings count helpers (`table::render_with` and
-  `table::project_heading`); the menu title and summary count top-level sessions only
-  (`menu_layout::status_count`).
-- **`find_host` checks start order only against the session**, while
-  `find_parents` checks every step; a reused pid higher up the chain can
-  still name the wrong app.
-- **`system_tool` falls back to a PATH lookup**, which `run` then uses;
-  `tmux` hits this on machines without it in a known folder.
-- **Docker output over 4 MiB is cut off.** The reader thread stops at the
-  cap and drops the pipe (`src/containers.rs:373-380`), so that call yields
-  nothing (docker exits on the broken pipe) or a truncated list. There's no
-  timeout or back-off in that case, and no sign of it in `doctor`.
+  2 s read), plus its port-owner check (`lsof` or `netstat`, up to 2 s),
+  and LM Studio tries two endpoints and llama.cpp two ports (`models::ask`).
+  That delays the CLI and the menu's refresh. A per-server cache or
+  parallel queries would bound it.
+- **Fixed ports** for Ollama (11434) and LM Studio (1234) in `models::ask`;
+  `OLLAMA_HOST` and custom LM Studio ports aren't honoured.
+- **Docker output over 4 MiB is cut off.** The reader thread in
+  `containers::run_checked` stops at the cap and drops the pipe, so that
+  call yields nothing (docker exits on the broken pipe) or a truncated
+  list. There's no timeout or back-off in that case, and no sign of it in
+  `doctor`.
 - **Relative worktree pointers.** `project::worktree_main_repo` returns the
-  `gitdir:` prefix as written (`src/project.rs:59-62`); git's relative
-  worktree paths would give a relative project folder.
-- **`doctor` reads the process table twice** (`src/doctor.rs:443` and again
-  inside `snapshot` at `:447`), so status files are classified against a
-  slightly different table than the sessions shown.
-- **`next-version.sh` assumes `X.Y.Z`** (`scripts/next-version.sh:32-46`).
-  A two-part Cargo version such as `0.2` is printed as is (not `0.2.0`), and
-  a pre-release tag such as `v0.2.0-rc1` stops the script with "unbound
-  variable".
-- **`install.sh` copies the CLI in place**, which can fail with "Text file
-  busy" on Linux if `flockbar --watch` is running; the tray app already
-  uses copy-then-rename.
+  `gitdir:` prefix as written; git's relative worktree paths would give a
+  relative project folder.
+- **`doctor` reads the process table twice** (`doctor::gather` calls
+  `procs::read_process_table`, then `snapshot` reads it again), so status
+  files are classified against a slightly different table than the
+  sessions shown.
+- **The timeline only records while the app runs**, and looks every 3 s,
+  so its times are approximate (ADR 0004 lists the trade-offs).
 
 ### Code health
 
-- **Path logic is duplicated three times.** Settings and lock locations are
-  computed in `settings::path`, `single_instance` (menu `main.rs`)
-  and `doctor::settings_path`, with "must match" comments. Moving them into
-  a small library module would remove the drift risk.
-- **Stale references.** `src/doctor.rs:910` and `:1029` point at
-  `src/bin/menu.rs`, which is now `src/bin/menu/settings.rs` and
-  `src/bin/menu/login.rs`.
-- **Misplaced doc comment.** `src/host.rs:166-171` documents
-  `app_bundle_name` but sits on `app_bundle_path`.
-- **`login.rs` re-implements the `reg.exe` path** (`src/bin/menu/login.rs:29-34`)
-  instead of using `procs::system_tool("reg.exe")`.
-- **BOM handling differs.** `settings::load` doesn't strip a UTF-8 BOM;
-  `doctor::settings_switches` does, so doctor can report a file as valid
-  that the app ignores.
+- **Path logic is duplicated.** Settings and lock locations are computed in
+  `settings::path` (menu), `single_instance` (menu `main.rs`) and
+  `doctor::settings_path` / `doctor::lock_path`, with "must match"
+  comments; `timeline::dir` is a fourth location rule. Moving them into a
+  small library module would remove the drift risk.
 - **No size caps** on `settings.json`, `.git` pointer files or `.desktop`
   files (`settings::load`, `project::worktree_main_repo`,
-  `uninstall::tray_leftovers`), unlike status files.
-- **`Session` has no `Default` or builder.** About ten full struct literals
-  across tests must change for every new field.
-- **No `#![forbid(unsafe_code)]`** on the library, though it has no `unsafe`;
-  adding it would make that a guarantee.
-- **Two `unsafe impl`s lack `SAFETY` comments** (`src/bin/menu/notify.rs:60`,
-  `:62`), despite ADR 0001 saying each spot is commented.
+  `uninstall::tray_leftovers`), unlike status files and timeline lines.
+- **`Session` has no `Default` or builder.** About twenty full struct
+  literals across modules and tests must change for every new field.
+- **No crate-level lint on `unsafe`.** `unsafe` is confined to
+  `src/procs/macos.rs` and `src/procs/linux.rs` in the library;
+  `#![deny(unsafe_code)]` in `lib.rs` with an `allow` on those two modules
+  would make that a guarantee.
 - **Windows does two full process scans per snapshot**: `read_process_table`
   and `Sampler::refresh` each refresh all processes through separate
-  `sysinfo::System` instances (`src/procs.rs:70-79`, `src/usage.rs:110-120`).
+  `sysinfo::System` instances.
