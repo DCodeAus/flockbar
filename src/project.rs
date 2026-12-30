@@ -131,8 +131,110 @@ pub fn group(sessions: &[Session]) -> Vec<Group<'_>> {
     groups
 }
 
+/// The `--folder` option: keep only sessions working in one folder or a
+/// folder inside it ("what's running in this repository?").
+///
+/// The same folder can be written more than one way. On macOS the temp
+/// folder /var/... is really /private/var/..., and the system reports a
+/// program's folder in that real form; on Windows the real form starts
+/// with `\\?\`. So the folder is kept both as given (made absolute) and
+/// in its real form, and a session matches if its folder, as reported or
+/// in its real form, is inside either one.
+pub struct Within {
+    dirs: Vec<std::path::PathBuf>,
+}
+
+impl Within {
+    /// For the folder `dir`. An error if it isn't a folder that exists, so
+    /// a typo gets a message rather than an empty table.
+    pub fn new(dir: &Path) -> Result<Within, String> {
+        let real = std::fs::canonicalize(dir)
+            .map_err(|e| format!("can't use folder '{}': {e}", dir.display()))?;
+        if !real.is_dir() {
+            return Err(format!("'{}' isn't a folder", dir.display()));
+        }
+        let mut dirs = vec![plain_form(&real)];
+        if let Ok(abs) = std::path::absolute(dir) {
+            if !dirs.contains(&abs) {
+                dirs.push(abs);
+            }
+        }
+        Ok(Within { dirs })
+    }
+
+    /// Is a session working in `cwd` inside the folder? Whole folder names
+    /// are compared, so /code/app doesn't match /code/apple. A session
+    /// whose folder is unknown (empty) never matches.
+    pub fn contains(&self, cwd: &str) -> bool {
+        if cwd.is_empty() {
+            return false;
+        }
+        let given = Path::new(cwd);
+        if self.dirs.iter().any(|d| given.starts_with(d)) {
+            return true;
+        }
+        // Only look the folder up on disk when the quick check fails.
+        std::fs::canonicalize(given)
+            .map(|real| plain_form(&real))
+            .is_ok_and(|real| self.dirs.iter().any(|d| real.starts_with(d)))
+    }
+}
+
+/// A real (canonical) Windows path without its `\\?\` prefix, which the
+/// system's own folder reports never have: `\\?\C:\code` is `C:\code`,
+/// `\\?\UNC\server\share` is `\\server\share`. Other paths unchanged.
+fn plain_form(p: &Path) -> std::path::PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}").into();
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        return rest.into();
+    }
+    p.to_path_buf()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn within_matches_the_folder_and_inside_it_only() {
+        let base = std::env::temp_dir().join(format!("flockbar-within-{}", std::process::id()));
+        let work = base.join("work");
+        let deeper = work.join("src").join("parts");
+        let sibling = base.join("workshop");
+        std::fs::create_dir_all(&deeper).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        let w = Within::new(&work).unwrap();
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        assert!(w.contains(&s(&work)));
+        assert!(w.contains(&s(&deeper)));
+        // Its real form too (on macOS, /private/var/... for /var/...).
+        assert!(w.contains(&s(&std::fs::canonicalize(&deeper).unwrap())));
+        assert!(
+            !w.contains(&s(&sibling)),
+            "a folder whose name only starts the same"
+        );
+        assert!(!w.contains(&s(&base)));
+        assert!(!w.contains(""));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn within_refuses_a_missing_folder() {
+        let missing = std::env::temp_dir().join("flockbar-within-no-such-folder-x9");
+        assert!(Within::new(&missing).is_err());
+    }
+
+    #[test]
+    fn plain_form_drops_the_windows_long_path_prefix() {
+        assert_eq!(plain_form(Path::new(r"\\?\C:\code")), Path::new(r"C:\code"));
+        assert_eq!(
+            plain_form(Path::new(r"\\?\UNC\server\share")),
+            Path::new(r"\\server\share")
+        );
+        assert_eq!(plain_form(Path::new("/code/app")), Path::new("/code/app"));
+    }
+
     use super::*;
     use std::fs;
     use std::path::PathBuf;

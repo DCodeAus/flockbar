@@ -371,6 +371,14 @@ impl Scene {
         }
     }
 
+    /// The scene's own folder, as text for `--folder`. Every folder from
+    /// `folder` and `repo` is inside it, so `--folder <this>` lists this
+    /// scene's stand-ins and nothing else: not real sessions, and not the
+    /// stand-ins of another test run on the same computer at the same time.
+    pub fn root(&self) -> String {
+        self.dir.path().to_string_lossy().into_owned()
+    }
+
     /// The folder to pass as CLAUDE_CONFIG_DIR.
     pub fn config(&self) -> PathBuf {
         self.dir.path().join("config")

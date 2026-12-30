@@ -114,11 +114,19 @@ locally (each needs a tool installed), but CI will fail if they complain:
 - **actionlint** for the workflow files in `.github/workflows/`: `actionlint`
   (CI runs it in Docker)
 
+CI's last job, **CI passed**, always runs. It fails if any other job
+failed or was cancelled, and passes if they all passed or were skipped.
+It's the one check branch protection requires before a pull request can
+merge, so the list of jobs can change without touching the branch rules.
+(If you add a job to `ci.yml`, add it to the `needs` list of `ci-ok` too.)
+
 To keep runs short, CI on a pull request:
 
-- doesn't run at all if the pull request only changes documentation
-  (Markdown files, `docs/`, `site/`, `LICENSE`, or the issue and pull
-  request templates);
+- skips the build and tests if the pull request only changes
+  documentation (Markdown files, `docs/`, `site/`, `LICENSE`, or the issue
+  and pull request templates). The first job, `changes`, compares the
+  pull request with its base to decide; **CI passed** still reports a
+  result, so a documentation-only pull request isn't left waiting;
 - cancels its older run when you push again to the same pull request;
 - skips the release-only builds (the universal macOS `.dmg`, the Intel Mac,
   ARM Windows and static Linux builds). Those run on every push to `main`

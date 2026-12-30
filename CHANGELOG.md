@@ -23,6 +23,10 @@ release on GitHub also lists the pull requests it includes.
 
 ### Added
 
+- `flockbar --folder <DIR>` (or `-f`) shows only the sessions working in
+  that folder or a folder inside it, for example `flockbar --folder .` for
+  the repository you're in. It works with `--json`, `--watch`,
+  `--by-project` and `--agent`, and the footer counts only what's shown.
 - Every download carries a signed build record. Check one with
   `gh attestation verify <file> --repo DCodeAus/flockbar`.
 

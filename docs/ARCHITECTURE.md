@@ -700,7 +700,7 @@ write files reduce their case counts (`src/project.rs:245`,
 
 | File | What it covers |
 |---|---|
-| `tests/cli.rs` | `--help`, `--version`, bad `--agent`, flag conflicts, `focus` errors, status-file trust rules, `--agent`, `--by-project`, footer counts, llama.cpp end to end, colour only in a pty, control-code defusing, uninstall, helper detection with a real process tree |
+| `tests/cli.rs` | `--help`, `--version`, bad `--agent` and `--folder`, flag conflicts, `focus` errors, status-file trust rules, `--agent`, `--folder`, `--by-project`, footer counts, llama.cpp end to end, colour only in a pty, control-code defusing, uninstall, helper detection with a real process tree |
 | `tests/json_contract.rs` | The `--json` field contract (section 3) |
 | `tests/models.rs` | `models::find` through the library against a fake HTTP server |
 

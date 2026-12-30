@@ -137,6 +137,7 @@ flockbar                  # list every session once
 flockbar --watch          # live view, refreshes every 2 seconds (-n 5 for every 5)
 flockbar --by-project     # group sessions by git repository (also -p)
 flockbar --agent codex    # only one tool's sessions
+flockbar --folder .       # only sessions working in this folder or inside it (also -f)
 flockbar --json           # output for scripts
 flockbar focus 51234      # jump to that session's window and tab
 flockbar doctor           # health report for bug reports (--redact hides names)
