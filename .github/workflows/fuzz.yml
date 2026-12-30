@@ -22,8 +22,8 @@
 #   rules on every pull request with random input; fuzzing searches far
 #   longer and more cleverly, so it finds the odd input they'd miss.
 #
-# Changing this file cuts a new app release once CI passes, like any other
-# workflow change (see release.yml).
+# Changing this file counts as a code change, so it goes out with the next
+# weekly app release (see release.yml).
 name: fuzz
 
 on:

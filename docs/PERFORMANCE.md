@@ -13,7 +13,7 @@ Three numbers decide how much work a refresh is:
 |-----------|------------|---------|--------------|
 | **N** | processes on the machine | 400 to 1,000 on a Mac in daily use | 5,000 |
 | **S** | AI coding sessions among them (helpers included) | 1 to 10 | 200 |
-| **Refresh interval** | how often the work is repeated | `flockbar`: once; `--watch` and the menu bar / tray app: every 3 seconds (`REFRESH` in `src/bin/menu/main.rs`) | |
+| **Refresh interval** | how often the work is repeated | `flockbar`: once; `--watch`: every 2 seconds (`-n` changes it); the menu bar / tray app: every 3 seconds (`REFRESH` in `src/bin/menu/main.rs`) | |
 
 Other things add fixed costs: whether Docker is installed (Flockbar asks it
 for containers), and how many sessions have no Claude Code status file
@@ -26,8 +26,8 @@ From `snapshot` in `src/lib.rs`:
 1. **Read the process list** from the operating system (`src/procs.rs`).
    On macOS that's `sysctl` calls, the same ones `ps` makes
    (`src/procs/macos.rs`); on Linux, the files in `/proc`
-   (`src/procs/linux.rs`); on Windows, the `sysinfo` library. Until
-   recently macOS and Linux ran `ps` twice instead, which is still the
+   (`src/procs/linux.rs`); on Windows, the `sysinfo` library. Before
+   v0.2.0, macOS and Linux ran `ps` twice instead, which is still the
    fallback if the direct reading fails (see "Before and after" below).
 2. **Take CPU and memory readings** for every process (`src/usage.rs`, via
    `sysinfo`). A fresh reading needs two samples a moment apart, so a
@@ -36,8 +36,9 @@ From `snapshot` in `src/lib.rs`:
 3. **In memory:** spot the AI tools in the list (`agents::identify`), link
    helpers to their parents (`helpers::find_parents`), work out the app
    each session lives in (`host::find_host`), and put the list in order.
-4. **Per session:** read Claude Code's status files, and look up the folder
-   of any session without one (`lsof` on macOS).
+4. **Status files and folders:** read Claude Code's status files (one pass
+   over the folder), and look up the folder of any session without one
+   (`lsof` on macOS, one run per session).
 5. **Machine readings** (GPU, battery, heat, memory pressure: `ioreg`,
    `pmset`, `sysctl` on macOS), local model servers (a quick request to
    127.0.0.1) and Docker containers (`docker ps`, if Docker is installed).
@@ -83,6 +84,15 @@ so the numbers are what a busy laptop sees, not a quiet one.
 
 ## Results
 
+**At a glance (v0.2.0, this Mac):** a one-off `flockbar --json` takes about
+0.47 s and 0.11 s of CPU, most of it the 200 ms CPU-sampling wait and
+`docker ps`; the menu bar app and the commands it runs use about 3.5% of
+one core, in about 79 MB of memory; the in-memory work for a typical
+machine is about 0.1 ms. The details follow. The tables under
+"`flockbar --json` end to end" and "Menu bar app at rest" are the first
+measurements, from before v0.2.0, when the process list still came from
+`ps`; "Before and after" has the current numbers next to them.
+
 ### In-memory steps (benchmarks)
 
 Time per call. "Detect" includes building the by-process-id and children
@@ -111,7 +121,7 @@ the same day; see "Before and after"):
 
 The plain table didn't change (it doesn't group).
 
-### `flockbar --json` end to end
+### `flockbar --json` end to end (before v0.2.0)
 
 The first measurements, while the process list still came from `ps`. About
 750 to 790 processes, 3 sessions, 10 runs, done twice about half an hour
@@ -144,7 +154,7 @@ Where the time goes, from timing each outside command on its own:
 | Everything else: CPU and memory readings for every process, status files, folder lookups, model server checks, starting up | about 75 ms |
 | In-memory work for this list (benchmarks, N = 1,000, S = 5) | 0.1 ms |
 
-### Menu bar app at rest
+### Menu bar app at rest (before v0.2.0)
 
 The first measurements, with `ps`; the current ones are under "Before and
 after". Started as above and left alone for 2 minutes, sampled every 5 seconds
@@ -182,8 +192,9 @@ to about 5 ms):
 So a refresh costs about 170 ms of CPU in outside commands, plus 40 ms for
 each session without a status file. In this test all 3 sessions lacked
 one (the empty config folder), which explains most of the gap up to 10%.
-In normal use, with status files, the estimate is about 170 ms every 3
-seconds plus the app's own 1.2%: **about 7% of one core**.
+In normal use, with status files, the estimate was about 170 ms every 3
+seconds plus the app's own 1.2%: **about 7% of one core**. The side-by-side
+run below measured 6.3% for the same build.
 
 ### Before and after
 

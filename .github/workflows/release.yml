@@ -344,7 +344,7 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
-            echo "No HOMEBREW_TAP_TOKEN secret: skipping the Homebrew tap (see README \"Homebrew\")."
+            echo "No HOMEBREW_TAP_TOKEN secret: skipping the Homebrew tap (see CONTRIBUTING.md, \"Homebrew\")."
             exit 0
           fi
           path=Casks/flockbar.rb

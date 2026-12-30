@@ -19,8 +19,8 @@
 #   that isn't pinned to a commit hash) and shows users at a glance how the
 #   project is looked after.
 #
-# Changing this file cuts a new app release once CI passes, like any other
-# workflow change (see release.yml).
+# Changing this file counts as a code change, so it goes out with the next
+# weekly app release (see release.yml).
 name: scorecard
 
 on:

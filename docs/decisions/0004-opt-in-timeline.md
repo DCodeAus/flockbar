@@ -1,6 +1,6 @@
 # 0004: An opt-in, local-only timeline of agent activity
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-30
 
 ## Context
