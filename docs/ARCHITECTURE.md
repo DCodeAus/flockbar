@@ -21,7 +21,8 @@ search for the function name next to it.
 - [8. Testing strategy](#8-testing-strategy)
 - [9. Build, CI and release](#9-build-ci-and-release)
 - [10. How to...](#10-how-to)
-- [11. Known limitations and refactor candidates](#11-known-limitations-and-refactor-candidates)
+- [11. Flockbar in the terms of DDIA](#11-flockbar-in-the-terms-of-designing-data-intensive-applications)
+- [12. Known limitations and refactor candidates](#12-known-limitations-and-refactor-candidates)
 
 ---
 
@@ -633,7 +634,7 @@ that a design decision, not a code review detail.
 - Refuses without a TTY unless `--yes` (`confirm`, `src/uninstall.rs`).
 - Refuses Homebrew, cargo and build-tree copies, with the right command
   (`managed_elsewhere`). See
-  [section 11](#11-known-limitations-and-refactor-candidates) for a gap
+  [section 12](#12-known-limitations-and-refactor-candidates) for a gap
   here.
 - Linux: removes the tray binary beside it, and the autostart file and
   launcher only if their `Exec` resolves (canonicalised) to that same
@@ -851,7 +852,7 @@ Job names are cited rather than line numbers.
 `scripts/next-version.sh` (`:26-47`): no tags, or Cargo.toml newer than the
 latest tag, gives the Cargo.toml version; otherwise latest tag plus one
 patch. Bump `version` in `Cargo.toml` to start a minor or major series. It
-assumes plain `X.Y.Z` (see section 11).
+assumes plain `X.Y.Z` (see section 12).
 
 ### Artefacts and packaging
 
@@ -985,7 +986,238 @@ assumes plain `X.Y.Z` (see section 11).
 
 ---
 
-## 11. Known limitations and refactor candidates
+## 11. Flockbar in the terms of *Designing Data-Intensive Applications*
+
+Martin Kleppmann's book (DDIA) gives a vocabulary for judging any system
+that handles data. Flockbar is tiny by the book's standards, but most of its
+design choices map onto the book's ideas. This section names them and points
+at the code, so you can read a chapter and then see the idea in a codebase.
+The wording is a paraphrase, not the book's.
+
+### 11.1 What kind of system this is
+
+Flockbar is a local, single-machine, read-only monitor. Its "database" is
+the operating system's process table plus a folder of status files written
+by another program. It never writes to either. It keeps no records of its
+own apart from `settings.json` (three booleans) and a lock file.
+
+That rules out much of the book:
+
+| DDIA topic | Applies? | Why |
+|---|---|---|
+| Replication, partitioning | No | One machine, one copy of the data, owned by the OS |
+| Transactions, isolation | No | Flockbar never writes the data it reads, so there are no conflicting writes to order |
+| Consensus, leader election | No | No second node to agree with; the single-instance lock is the nearest thing |
+| Storage engines, indexes | Barely | Two `HashMap`s built per refresh (`children`, `by_pid` in `snapshot`) are the only indexes |
+| Reliability, scalability, maintainability | Yes | Sections 11.2 to 11.4 |
+| Encoding and schema evolution | Yes | `--json` output, status-file input, `settings.json` |
+| Derived data | Yes | Every snapshot is a view derived from OS state |
+| Unreliable clocks and networks | Yes, in miniature | Wall-clock comparisons, loopback HTTP, Docker calls |
+
+### 11.2 Reliability
+
+The book separates a **fault** (one part misbehaving) from a **failure**
+(the whole system stops giving the user what they need), and argues for
+designs that tolerate faults so they don't become failures. Flockbar's
+faults come almost entirely from outside input: other programs' files,
+process listings that change while being read, and local servers that may
+be slow or hostile.
+
+**A derived view, rebuilt from scratch.** `flockbar::snapshot`
+(`src/lib.rs`) reads the process table once and builds every `Session`
+afresh. In DDIA's terms the snapshot is derived data: the OS is the system
+of record, and Flockbar's output is a view that can always be thrown away
+and recomputed. Nothing is cached between snapshots except the `Sampler`
+(CPU deltas, `src/usage.rs`) and the Docker back-off timer
+(`STUCK_UNTIL` in `src/containers.rs`). So there is no state to corrupt: a
+bad refresh is replaced by the next one 3 s later (`REFRESH` in
+`src/bin/menu/main.rs`). The one file Flockbar writes, `settings.json`, is
+written to a temporary file and renamed (`settings::save`), so a crash
+mid-write leaves the old file intact.
+
+**Treating outside input as faulty.** `sessions::read_all` caps each
+status file at `MAX_FILE_BYTES` (1 MiB) before reading, opens only files
+named `<number>.json`, and drops anything that doesn't parse. A
+half-written file therefore disappears for one refresh rather than
+breaking it. That session then shows status `"?"`, and
+`waiting::Watcher::update` deliberately keeps its previous state for any
+status other than `"busy"` or `"idle"`, so one bad read can't lose a long
+turn or fire a false notification (section 6).
+
+**Identity is harder than it looks.** Process ids are reused, which is a
+small version of the book's warning that names and identifiers need care
+in a distributed system. Flockbar defends in three places:
+
+- `sessions::belongs_to` accepts a status file only if its recorded start
+  time is within 120 s of the start time implied by the process's age.
+- `host::find_host` and `helpers::find_parents` stop walking up the parent
+  chain when a "parent" started after the process below it
+  (`q.elapsed < ...`). Elapsed time is whole seconds, so a parent and child
+  started in the same second compare equal and pass. `find_parents` checks
+  every step; `find_host` compares only against the session, a gap listed
+  in [section 12](#12-known-limitations-and-refactor-candidates).
+- `waiting::Watcher` keys sessions by Claude's `session_id` where known
+  (`key` in `src/waiting.rs`), so a reused pid is a new session.
+
+**Timeouts as the "unreliable network" lesson.** The book's point is that
+you can't tell a slow peer from a dead one, so every remote call needs a
+deadline and a plan for when it passes. Flockbar applies this to two
+local peers:
+
+- `models::get` (`src/models.rs`) connects only to `127.0.0.1` with a
+  300 ms connect timeout and 500 ms write timeout, then reads against one
+  total deadline of 2 s, recomputing the remaining time on each read so a
+  server that drips one byte at a time can't stretch it. Replies over
+  8 MiB or without a `200` status are rejected, and the server is still
+  listed with a note.
+- `containers::sessions` shares one 1.5 s budget (`BUDGET`) across every
+  `docker` call, kills a call that overruns (`run_checked`), and after a
+  timeout skips Docker for 60 s (`BACK_OFF`). That is timeout plus
+  back-off, so a hung Docker daemon degrades one feature instead of
+  slowing every refresh.
+
+**Unreliable clocks.** The book distinguishes time-of-day clocks (which
+can jump) from monotonic clocks (which only move forward). Flockbar uses
+both, on purpose:
+
+- `waiting::Watcher` measures "busy for at least 20 s" with seconds from
+  an `Instant` taken at app start (`started` in `src/bin/menu/main.rs`),
+  so a clock change or NTP correction can't trigger or suppress a
+  notification.
+- `sessions::belongs_to` has no choice but to compare wall clocks:
+  `startedAt` was written by another process, and Flockbar computes
+  `SystemTime::now()` minus the process's age. The 120 s window absorbs
+  ordinary skew and `ps` rounding. A large clock jump between Claude Code
+  starting and Flockbar reading could still defeat it; the cost is one
+  status file wrongly trusted or ignored, not a crash.
+
+**Other fault guards.** `flockbar uninstall` checks that each file,
+autostart entry and shortcut points at this copy before removing it
+(section 7, "Uninstall safety"). The tray app takes an OS file lock
+(`single_instance` in `src/bin/menu/main.rs`) that the OS releases even on
+a crash, so a stale lock can't stop the next launch.
+
+### 11.3 Scalability
+
+The book asks you to describe load with **load parameters** before
+talking about scale. For Flockbar they are:
+
+- **N**, processes on the machine (hundreds to a few thousand);
+- **S**, AI sessions found (usually under 20);
+- **M**, local model servers (usually 0 to 2);
+- the refresh interval: 3 s plus the time a snapshot takes, in the menu;
+  once per run for the CLI.
+
+Cost per refresh:
+
+- one process listing (two `ps` calls on unix, `sysinfo` on Windows) and
+  one `Sampler::sample`, both linear in N;
+- building `children` and `by_pid` in `snapshot`, linear in N;
+- per session, an ancestor walk capped at 64 hops (`find_host`,
+  `find_parents`) and a subtree sum (`tree_pids` in `src/usage.rs`), so
+  roughly S times a small constant plus each session's own subtree;
+- per model server, up to two loopback HTTP requests, run one after
+  another.
+
+Nothing grows with history: memory is the current process table and the
+current sessions, dropped at the end of each snapshot. Linear work over a
+few thousand short records is small next to the 3 s interval, which is why
+N isn't the limit. In practice the refresh time is dominated by waiting
+on I/O (Docker and model servers) rather than by N; serial model-server
+queries and Windows' two process scans are both listed in
+[section 12](#12-known-limitations-and-refactor-candidates).
+
+The real limit is human. A menu of more than a few dozen sessions stops
+being readable long before the code slows down. The layout already
+handles that: `menu_layout::layout` groups sessions by project
+(`project::group`) and, by default, puts full lines, machine readings and
+model servers in a Details submenu, leaving one short line per session.
+
+If the load parameters ever changed by orders of magnitude, the book's
+trade-offs would apply. Incremental updates (diffing the process table
+instead of rebuilding) would cut CPU but bring back state that can drift
+from the truth. Event-driven process notifications from the OS would
+remove polling but tie Flockbar to a different API on each platform.
+Neither is planned; the full rebuild is what keeps 11.2 simple.
+
+### 11.4 Maintainability
+
+The book splits maintainability into operability, simplicity and
+evolvability.
+
+**Operability** (easy to keep running):
+
+- `flockbar doctor` (`doctor::gather`) explains why each status file was
+  used or ignored, what each session's host and focus result would be, and
+  the tray app's install and lock state; `--redact` makes it safe to share.
+- Releases are automatic and weekly, cut only from `main` and only when CI
+  passed for that exact commit, with a signed build-provenance attestation
+  on every artefact (section 9).
+
+**Simplicity** (keeping accidental complexity out):
+
+- One library, two thin binaries; one entry point (`snapshot`) for both.
+- Decisions are separate from side effects: `menu_layout.rs` is pure and
+  tested on any OS, and `src/bin/menu/view.rs` only adapts its output to
+  `tray-icon` (section 6). `focus::likely` and `desktop_entry.rs` follow
+  the same pattern.
+- Design decisions with lasting effect are written down in
+  [docs/decisions](decisions/README.md) (Rust, no conversation content,
+  local only).
+
+**Evolvability** (easy to change). Chapter 4 of the book is about
+changing data formats while old and new code keep working. Flockbar has
+one format in each direction:
+
+- **Output, `--json`.** Scripts read it, so it must stay backward
+  compatible: new Flockbar output must still work with old scripts. The
+  rule is "only add fields" (section 3), and `tests/json_contract.rs`
+  pins the exact field set and types so any change is deliberate.
+- **Input, status files.** Claude Code's format is someone else's and may
+  change without notice. `sessions::SessionFile` makes every field
+  optional and ignores unknown ones, so Flockbar keeps working with both
+  older files (missing fields) and newer ones (extra fields).
+- **Own file, `settings.json`.** `Settings` (`src/bin/menu/settings.rs`)
+  is `#[serde(default)]`: a file from an older version, missing a newer
+  setting, loads with that setting's default. An older Flockbar reading a
+  newer file ignores the extra keys. The `older_files_still_load` test
+  covers the first case.
+
+### 11.5 Security as part of reliability
+
+The book treats faults broadly, and a hostile input is just a fault with
+intent behind it. Flockbar's trust boundary is every byte that comes from
+another program; section 7 lists each one. In this section's terms:
+
+- **Validate at the boundary.** Size caps, parsers that never panic
+  (property tests), start-time checks.
+- **Sanitise on the way out.** `text::safe_text` strips control and bidi
+  characters before anything reaches a terminal, menu or notification.
+- **No shell.** External programs are run with argument lists through
+  `procs::system_tool` and `procs::run`; PowerShell values travel in
+  environment variables.
+- **Smallest network surface.** The only socket is `models::get`, fixed to
+  `127.0.0.1`, with no telemetry or update check.
+- **Being added:** Flockbar checks that the process listening on a model
+  server's port is the server it found before trusting its answer.
+
+### 11.6 Further reading
+
+Chapter numbers are from the first edition; the titles are the better
+guide if your copy differs.
+
+- Ch. 1, *Reliable, Scalable, and Maintainable Applications*: sections
+  11.2 to 11.4.
+- Ch. 3, *Storage and Retrieval*: why Flockbar needs no storage engine.
+- Ch. 4, *Encoding and Evolution*: `--json`, status files, `settings.json`.
+- Ch. 8, *The Trouble with Distributed Systems*: timeouts, back-off and
+  clocks in 11.2.
+- Ch. 11, *Stream Processing*, and ch. 12, *The Future of Data Systems*:
+  systems of record versus derived views, as in `snapshot`.
+
+---
+
+## 12. Known limitations and refactor candidates
 
 User-facing limits are listed in
 [How it works: Known limits](HOW-IT-WORKS.md#known-limits). These are the
