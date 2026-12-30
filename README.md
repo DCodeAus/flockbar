@@ -303,7 +303,7 @@ What the columns mean:
 | AGENT | Which tool. Only shown when more than one kind is running |
 | APP | Where it's running: Ghostty, iTerm, VS Code, tmux, ssh, Windows Terminal… |
 | TTY | The terminal tab. `-` means none (always `-` on Windows) |
-| STATUS | `busy` = working, `idle` = waiting for you, `?` = unknown |
+| STATUS | `busy` = working, `idle` = waiting for you, `?` = unknown. Any other state Claude Code reports (newer versions can write `waiting`) is shown as it is |
 | CPU, MEM | Use by the session and everything it started, like builds and tests, except helpers listed under it. 100% CPU is one full core |
 | UPTIME, VERSION, FOLDER, NAME | How long it's been open, its Claude Code version, its folder and its title |
 
@@ -339,7 +339,9 @@ problem privately.
 ## Uninstall
 
 Run `flockbar uninstall`. It asks first, then removes the program (on Windows
-also its folder, PATH entry and Installed apps entry; on Linux also the tray
+also the tray app, its Start menu shortcut, startup entry and notification
+entries, the folder, its PATH entry, the Installed apps entry and the
+optional timeline's files; on Linux also the tray
 app, its app-list entry, icon and autostart file, and the optional
 timeline's files when the tray app goes too). If you installed with
 Homebrew or cargo it tells you to use `brew uninstall flockbar` or

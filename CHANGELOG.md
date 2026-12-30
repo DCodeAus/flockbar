@@ -24,8 +24,9 @@ release on GitHub also lists the pull requests it includes.
   timeline of agent activity** in the menu bar / tray app. A **Today**
   submenu then shows how long each session was busy today, how long it
   waited for you and how many turns it took, and `flockbar today` (or
-  `flockbar today --json`) prints the same. Only names, project folder
-  names and times are kept, on this computer only, for 14 days.
+  `flockbar today --json`) prints the same. Only session ids, session
+  names, tool names, project folder names and times are kept, on this
+  computer only, for 14 days.
   **Clear timeline** deletes it, and `flockbar doctor` says whether it's on,
   how many days it holds and how many lines it couldn't read.
 - `flockbar --folder <DIR>` (or `-f`) shows only the sessions working in
@@ -46,8 +47,9 @@ release on GitHub also lists the pull requests it includes.
   of the menu for a minute. `flockbar focus` counts selecting the tmux pane
   as success (exit code 0) and prints why the window didn't come forward
   as a note.
-- For contributors: fuzz testing of every parser of text that other
-  programs control (run weekly in CI, and on random input in `cargo test`),
+- For contributors: fuzz testing of the parsers of status files, model
+  server replies, `ps` and `docker` output, `.git` files and macOS tools'
+  output (run weekly in CI, and on random input in `cargo test`),
   benchmarks of a refresh (`cargo bench`, see
   [docs/PERFORMANCE.md](docs/PERFORMANCE.md)),
   `scripts/linux-test-in-docker.sh` to run the Linux checks from a Mac,
@@ -82,7 +84,8 @@ release on GitHub also lists the pull requests it includes.
   It now says to remove the whole app instead.
 - A system tool that hangs (tmux, lsof, ps and others) can no longer freeze
   a refresh, `flockbar focus` or a jump from the menu: each is stopped after
-  a few seconds, and a jump says it timed out.
+  a few seconds (AppleScript after 30, to leave time to answer macOS's
+  permission question), and a jump says it timed out.
 - `install.sh` can now update flockbar while it's running (for example in
   `--watch` mode): it swaps the new file into place instead of copying over
   the old one. On Windows, `install.ps1` says to close it first instead of
