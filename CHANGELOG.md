@@ -17,6 +17,7 @@ release on GitHub also lists the pull requests it includes.
   85 ms off a one-off `flockbar`. Grouping sessions by project
   and laying out the menu no longer slow down sharply with many sessions
   (the menu is about 7 times faster with 200).
+
 - Releases now go out once a week (Mondays at 9am Queensland time, with
   retries that afternoon) when something has changed, instead of after
   every merge.
@@ -143,6 +144,10 @@ release on GitHub also lists the pull requests it includes.
 
 - A nonsense GPU reading from `ioreg` (a very long number) showed as
   "GPU inf%"; GPU use and battery level are now capped at 100%.
+
+- Install with Homebrew: `brew install --cask dcodeaus/tap/flockbar`.
+- Every download carries a signed build record. Check one with
+  `gh attestation verify <file> --repo DCodeAus/flockbar`.
 
 ## [0.1.0] - 2026-12-30
 
