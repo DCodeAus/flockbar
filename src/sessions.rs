@@ -60,16 +60,24 @@ pub fn read_all() -> HashMap<u32, SessionFile> {
         {
             continue;
         }
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            // Some Windows tools put an invisible "BOM" marker at the start
-            // of a file; JSON readers reject it, so skip past it.
-            let text = text.trim_start_matches('\u{feff}');
-            if let Ok(file) = serde_json::from_str::<SessionFile>(text) {
-                map.insert(pid, file);
-            }
+        if let Some(file) = std::fs::read_to_string(&path)
+            .ok()
+            .as_deref()
+            .and_then(parse)
+        {
+            map.insert(pid, file);
         }
     }
     map
+}
+
+/// Read one status file's text. None if it isn't a JSON object of the
+/// expected shape (a half-written file, say). `flockbar doctor` uses this
+/// too, so both agree on which files are readable.
+pub fn parse(text: &str) -> Option<SessionFile> {
+    // Some Windows tools put an invisible "BOM" marker at the start of a
+    // file; JSON readers reject it, so skip past it.
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
 }
 
 /// Where Claude Code keeps its config. Honours CLAUDE_CONFIG_DIR, which
@@ -162,7 +170,8 @@ mod props {
     proptest! {
         #[test]
         fn any_text_is_read_or_refused_without_panicking(text in any::<String>()) {
-            let _ = serde_json::from_str::<SessionFile>(&text);
+            let _ = parse(&text);
+            let _ = parse(&format!("\u{feff}{text}"));
         }
 
         /// Every field written comes back as written; unknown fields are

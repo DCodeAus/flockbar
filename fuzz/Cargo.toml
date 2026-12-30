@@ -1,0 +1,74 @@
+# The fuzz tests: each target feeds millions of generated inputs to one of
+# flockbar's parsers of outside text and checks it never crashes. Run them
+# with cargo-fuzz on nightly Rust (see CONTRIBUTING.md, "Fuzz testing").
+# The checks themselves live in src/fuzzing.rs; `cargo test` runs them on
+# random input too.
+[package]
+name = "flockbar-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+flockbar = { path = "..", features = ["fuzzing"] }
+
+# Its own workspace, so the main build (and `cargo test` in the folder
+# above) never includes it.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "status_file"
+path = "fuzz_targets/status_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "model_replies"
+path = "fuzz_targets/model_replies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "docker_output"
+path = "fuzz_targets/docker_output.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ps_output"
+path = "fuzz_targets/ps_output.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text_sanitiser"
+path = "fuzz_targets/text_sanitiser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_file"
+path = "fuzz_targets/git_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "system_tools"
+path = "fuzz_targets/system_tools.rs"
+test = false
+doc = false
+bench = false

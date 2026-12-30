@@ -7,6 +7,19 @@ and each release on GitHub also lists the pull requests it includes.
 
 ## [Unreleased]
 
+### Added
+
+- Fuzz testing for every parser of text that other programs control
+  (Claude Code's status files, local model servers' replies, `ps` and
+  `docker` output, `.git` files, macOS tools' output) and for the cleaner
+  that makes such text safe to show. It runs weekly in CI, and `cargo test`
+  runs the same checks on random input.
+
+### Fixed
+
+- A nonsense GPU reading from `ioreg` (a very long number) showed as
+  "GPU inf%"; GPU use and battery level are now capped at 100%.
+
 ## [0.1.0] - 2026-12-30
 
 The first public version.

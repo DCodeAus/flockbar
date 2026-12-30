@@ -108,6 +108,10 @@ the panel to read, and removes it on exit.
 - The checks include unit and end-to-end tests on macOS, Linux and Windows,
   linting, and `cargo audit` against the RustSec database of known
   vulnerabilities in the libraries used.
+- Every parser of text that other programs control (status files, model
+  servers' replies, `ps` and `docker` output) is fuzz tested weekly
+  ([.github/workflows/fuzz.yml](.github/workflows/fuzz.yml)), and property
+  tested on every change.
 - GitHub Actions are pinned to exact versions (commit hashes), and
   Dependabot proposes updates to them and to the Rust libraries.
 - The Linux command-line tool is a static build; the Linux tray app is

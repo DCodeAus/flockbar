@@ -1,0 +1,4 @@
+{"Command":"\"sleep infinity\"","ID":"3f1c9a7b2e4d5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4","Image":"agent-box:latest","Names":"agent-box","State":"running","Status":"Up 2 hours"}
+{"ID":"9a8b7c6d5e4f","Image":"postgres:16","Names":"db,db-alias","State":"running"}
+{"ID":"0123456789abcdef","Names":""}
+{"ID":"x","Names":"gone","State":"exited"}

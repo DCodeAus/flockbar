@@ -43,17 +43,22 @@ pub fn read_process_table() -> Vec<Proc> {
     let main = run("ps", &["-A", "-ww", "-o", "pid=,ppid=,tty=,etime=,comm="]);
     // Second call: full command lines, to recognise npm installs of Claude
     // that run as `node .../@anthropic-ai/claude-code/cli.js`.
-    let full = run("ps", &["-A", "-ww", "-o", "pid=,args="]);
-    let args: HashMap<u32, String> = full
-        .lines()
+    let args = parse_ps_args(&run("ps", &["-A", "-ww", "-o", "pid=,args="]));
+
+    main.lines()
+        .filter_map(|line| parse_ps_line(line, &args))
+        .collect()
+}
+
+/// Read `ps -o pid=,args=` output ("<pid> <whole command line>" per line)
+/// into a lookup from process id to command line.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn parse_ps_args(full: &str) -> HashMap<u32, String> {
+    full.lines()
         .filter_map(|l| {
             let (pid, rest) = l.trim_start().split_once(char::is_whitespace)?;
             Some((pid.parse().ok()?, rest.trim().to_string()))
         })
-        .collect();
-
-    main.lines()
-        .filter_map(|line| parse_ps_line(line, &args))
         .collect()
 }
 
@@ -114,7 +119,7 @@ pub fn strip_exe(name: &str) -> String {
 }
 
 #[cfg_attr(windows, allow(dead_code))]
-fn parse_ps_line(line: &str, args: &HashMap<u32, String>) -> Option<Proc> {
+pub(crate) fn parse_ps_line(line: &str, args: &HashMap<u32, String>) -> Option<Proc> {
     let mut it = line.split_whitespace();
     let pid: u32 = it.next()?.parse().ok()?;
     let ppid: u32 = it.next()?.parse().ok()?;

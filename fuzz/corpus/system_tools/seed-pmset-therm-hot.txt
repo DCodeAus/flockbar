@@ -1,0 +1,1 @@
+Thermal Warning Level = 2
