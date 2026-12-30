@@ -289,6 +289,9 @@ why it's written in Rust and why it never reads conversations.
 
 ## For maintainers
 
+Releases, the Homebrew tap and build notes are in
+[CONTRIBUTING.md](CONTRIBUTING.md#maintainer-notes).
+
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
