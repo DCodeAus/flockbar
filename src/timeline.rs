@@ -1344,6 +1344,10 @@ mod tests {
     #[test]
     fn folders_per_system() {
         let s = |v: &str| Some(OsString::from(v));
+        // The macOS and Linux rules use Unix-style paths ("/home/sam"),
+        // which aren't full paths on Windows, so they're checked on Unix
+        // systems only. The Windows rule is checked everywhere.
+        #[cfg(unix)]
         assert_eq!(
             dir_for("macos", s("/Users/sam"), None, None).unwrap(),
             Path::new("/Users/sam/Library/Application Support/Flockbar/timeline")
@@ -1360,19 +1364,22 @@ mod tests {
                 .join("Flockbar")
                 .join("timeline")
         );
-        assert_eq!(
-            dir_for("linux", s("/home/sam"), None, None).unwrap(),
-            Path::new("/home/sam/.local/share/flockbar/timeline")
-        );
-        assert_eq!(
-            dir_for("linux", s("/home/sam"), None, s("/data")).unwrap(),
-            Path::new("/data/flockbar/timeline")
-        );
-        // A relative XDG_DATA_HOME is ignored, as the spec says.
-        assert_eq!(
-            dir_for("freebsd", s("/home/sam"), None, s("rel")).unwrap(),
-            Path::new("/home/sam/.local/share/flockbar/timeline")
-        );
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                dir_for("linux", s("/home/sam"), None, None).unwrap(),
+                Path::new("/home/sam/.local/share/flockbar/timeline")
+            );
+            assert_eq!(
+                dir_for("linux", s("/home/sam"), None, s("/data")).unwrap(),
+                Path::new("/data/flockbar/timeline")
+            );
+            // A relative XDG_DATA_HOME is ignored, as the spec says.
+            assert_eq!(
+                dir_for("freebsd", s("/home/sam"), None, s("rel")).unwrap(),
+                Path::new("/home/sam/.local/share/flockbar/timeline")
+            );
+        }
         assert_eq!(dir_for("macos", s(""), None, None), None);
         assert_eq!(dir_for("windows", s("/home/sam"), None, None), None);
     }
