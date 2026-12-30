@@ -6,7 +6,13 @@
 //! notification jumps to that session.
 //!
 //! Windows: a standard Windows notification (toast), shown through Windows
-//! PowerShell. Clicking it doesn't jump to the session yet.
+//! PowerShell. When install.ps1 has registered Flockbar's notification
+//! identity (in the registry, and on its Start menu shortcut) and its
+//! `flockbar:` link type, the toast is shown as
+//! "Flockbar" and clicking it opens a session link, which jumps to that
+//! session (see src/session_link.rs). Without them, or if the link starts
+//! another copy of Flockbar (say, this one was unzipped by hand), it's
+//! shown under Windows PowerShell's name and clicking it does nothing.
 //!
 //! Linux: the desktop's own notifications, through the standard
 //! `notify-send` command (package libnotify-bin on Debian and Ubuntu,
@@ -190,10 +196,18 @@ mod mac {
 
 #[cfg(windows)]
 mod win {
-    /// A Windows toast, built and shown by Windows PowerShell. The text
-    /// goes in through environment variables (never into the script),
-    /// and the script is passed encoded, so nothing in a session name
-    /// can change what runs.
+    use flockbar::session_link;
+
+    /// A Windows toast, built and shown by Windows PowerShell. The text,
+    /// identity and link go in through environment variables (never into
+    /// the script), and the script is passed encoded, so nothing in a
+    /// session name can change what runs.
+    ///
+    /// FB_APP is the identity to show it under: Flockbar's own when it's
+    /// registered, otherwise (empty) Windows PowerShell's, which every
+    /// Windows 10 and 11 PC has. FB_LAUNCH, when set, is the session link
+    /// opened when the toast is clicked ("protocol" activation: Windows
+    /// opens it like any link).
     const SCRIPT: &str = r#"
 $ErrorActionPreference = 'SilentlyContinue'
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
@@ -201,32 +215,82 @@ $xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([
 $lines = $xml.GetElementsByTagName('text')
 $lines.Item(0).AppendChild($xml.CreateTextNode($env:FB_TITLE)) | Out-Null
 $lines.Item(1).AppendChild($xml.CreateTextNode($env:FB_BODY)) | Out-Null
+if ($env:FB_LAUNCH) {
+    $xml.DocumentElement.SetAttribute('launch', $env:FB_LAUNCH)
+    $xml.DocumentElement.SetAttribute('activationType', 'protocol')
+}
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-$app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+$app = $env:FB_APP
+if (-not $app) { $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe' }
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show($toast)
 "#;
 
-    pub struct Notifier;
+    pub struct Notifier {
+        /// Whether install.ps1 registered Flockbar's notification identity
+        /// and link type, so toasts can be shown as Flockbar and clicked.
+        clickable: bool,
+    }
 
     impl Notifier {
         pub fn start() -> Option<Self> {
-            Some(Notifier)
+            // Both must be there: a toast under an identity Windows doesn't
+            // know may not show at all, and a link nobody handles does
+            // nothing. The link must also start this same copy (another
+            // install's could be registered instead). They're checked
+            // once, when notifications start. (install.ps1 also puts the
+            // identity on the Start menu shortcut, the older documented
+            // way; that isn't checked here, since the registry entry is
+            // enough on current Windows and a missing shortcut shouldn't
+            // turn clicking off.)
+            let app_id = format!(
+                r"HKCU\Software\Classes\AppUserModelId\{}",
+                session_link::APP_ID
+            );
+            let command = format!(
+                r"HKCU\Software\Classes\{}\shell\open\command",
+                session_link::SCHEME
+            );
+            let this_copy = std::env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned());
+            let registered = crate::login::reg_output(&["query", &command, "/ve"]);
+            let opens_here = match (registered, this_copy) {
+                (Some(out), Some(exe)) => session_link::reg_default_value(&out)
+                    .is_some_and(|cmd| session_link::opens_this_copy(cmd, &exe)),
+                _ => false,
+            };
+            let clickable = opens_here && crate::login::reg(&["query", &app_id]);
+            Some(Notifier { clickable })
         }
 
-        pub fn send(&self, title: &str, body: &str, _pid: u32) {
+        pub fn send(&self, title: &str, body: &str, pid: u32) {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let _ = std::process::Command::new(flockbar::procs::system_tool("powershell.exe"))
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-EncodedCommand",
-                    &flockbar::procs::encode_powershell(SCRIPT),
-                ])
-                .env("FB_TITLE", title)
-                .env("FB_BODY", body)
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn();
+            let mut cmd =
+                std::process::Command::new(flockbar::procs::system_tool("powershell.exe"));
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                &flockbar::procs::encode_powershell(SCRIPT),
+            ])
+            .env("FB_TITLE", title)
+            .env("FB_BODY", body)
+            .creation_flags(CREATE_NO_WINDOW);
+            if self.clickable {
+                cmd.env("FB_APP", session_link::APP_ID);
+                // A note that isn't about a session (id 0) gets no link,
+                // so clicking it does nothing.
+                if pid != 0 {
+                    cmd.env("FB_LAUNCH", session_link::link(pid));
+                } else {
+                    cmd.env_remove("FB_LAUNCH");
+                }
+            } else {
+                // Not inherited from anywhere by accident.
+                cmd.env_remove("FB_APP").env_remove("FB_LAUNCH");
+            }
+            let _ = cmd.spawn();
         }
     }
 }

@@ -12,6 +12,14 @@ release on GitHub also lists the pull requests it includes.
 
 ### Added
 
+- Clicking a "waiting for you" notification on Windows now jumps to that
+  session, as on macOS. `install.ps1` gives Flockbar its own notification
+  identity (in the registry and on its Start menu shortcut) and a per-user
+  `flockbar:` link type; `flockbar uninstall` removes them. Copies that
+  weren't installed with `install.ps1` still show notifications, just not
+  clickable ones. Both installers can also install a local build with
+  `FLOCKBAR_LOCAL_DIR`, and a new automated Windows test checks the whole
+  setup.
 - An optional **Today timeline**, off unless you tick **Settings › Keep a
   timeline of agent activity** in the menu bar / tray app. A **Today**
   submenu then shows how long each session was busy today, how long it

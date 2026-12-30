@@ -214,8 +214,14 @@ Turn it off with **Notify when an agent is waiting** under **Settings**.
 On Windows the icon sits in the system tray by the clock, with the same menu
 (minus the menu bar setting: hover over the icon for the busy count and CPU).
 If you can't see it, it may be hidden under the **^** arrow; drag it onto the
-taskbar. Clicking a notification doesn't jump to the session on Windows yet,
-and battery, GPU and heat aren't shown there yet.
+taskbar. Clicking a "waiting for you" notification jumps to that session's
+window, as on a Mac, when the tray app was installed with `install.ps1`
+(it registers Flockbar's notification identity and a `flockbar:` link for
+that; see [SECURITY.md](SECURITY.md)). Windows sometimes won't let the
+window come forward; then the app flashes in the taskbar instead. A copy
+started without installing still shows notifications, under Windows
+PowerShell's name, but clicking them does nothing. Battery, GPU and heat
+aren't shown on Windows yet.
 
 ### Today timeline (optional)
 

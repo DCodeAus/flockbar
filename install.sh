@@ -25,6 +25,11 @@
 #   Options, set before `sh`:
 #     FLOCKBAR_DIR=/some/folder   install somewhere else
 #     FLOCKBAR_VERSION=v0.1.0     a specific version, not the latest
+#     FLOCKBAR_LOCAL_DIR=target/release
+#         install the flockbar (and, on Linux, flockbar-menu and
+#         flockbar.png, if they're there) already in that folder instead of
+#         downloading: for testing a build you made yourself. No checksum is
+#         checked, as there's nothing published to check against.
 #   Options after `sh -s --` (Linux only):
 #     --with-tray                 install the tray app even without a desktop
 #                                 session (e.g. over ssh)
@@ -51,6 +56,7 @@ set -eu
 REPO="DCodeAus/flockbar"
 DIR="${FLOCKBAR_DIR:-$HOME/.local/bin}"
 VERSION="${FLOCKBAR_VERSION:-latest}"
+LOCAL_DIR="${FLOCKBAR_LOCAL_DIR:-}"
 
 # Linux tray app: "auto" installs it when you're at a desktop (a desktop
 # session sets XDG_CURRENT_DESKTOP); the options below override that.
@@ -89,12 +95,20 @@ FILE="flockbar-$TARGET.tar.gz"
 
 # 2. Download into a temporary folder that is cleaned up afterwards (along
 #    with the half-copied new program, if a later step fails).
+#    ($SRC is the folder the program is copied from: the unpacked download,
+#    or your own build folder with FLOCKBAR_LOCAL_DIR.)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; rm -f "${DIR:-}/.flockbar.new"' EXIT
 
-say "Downloading flockbar ($VERSION, $TARGET)..."
-curl -fsSL "$BASE/$FILE" -o "$TMP/$FILE" || die "download failed: $BASE/$FILE"
-curl -fsSL "$BASE/$FILE.sha256" -o "$TMP/$FILE.sha256" || die "checksum download failed"
+if [ -n "$LOCAL_DIR" ]; then
+  [ -f "$LOCAL_DIR/flockbar" ] || die "no flockbar in $LOCAL_DIR (FLOCKBAR_LOCAL_DIR)"
+  SRC="$LOCAL_DIR"
+  say "Installing your own build from $SRC (no download)..."
+else
+  say "Downloading flockbar ($VERSION, $TARGET)..."
+  curl -fsSL "$BASE/$FILE" -o "$TMP/$FILE" || die "download failed: $BASE/$FILE"
+  curl -fsSL "$BASE/$FILE.sha256" -o "$TMP/$FILE.sha256" || die "checksum download failed"
+fi
 
 # 3. Check the download matches its published checksum (a fingerprint of
 #    the file), so a broken or tampered download is never installed.
@@ -107,9 +121,13 @@ check() {
   fi
   [ "$EXPECTED" = "$ACTUAL" ] || die "checksum mismatch, not installing (expected $EXPECTED, got $ACTUAL)"
 }
-check "$TMP/$FILE"
+if [ -z "$LOCAL_DIR" ]; then
+  check "$TMP/$FILE"
+  tar -xzf "$TMP/$FILE" -C "$TMP"
+  SRC="$TMP"
+fi
 
-# 4. Unpack and copy the program into place, marked as runnable.
+# 4. Copy the program into place, marked as runnable.
 #    Copy under a temporary name in the same folder, then rename it into
 #    place: copying straight over a flockbar that's running (say, in
 #    --watch mode in another window) fails on Linux ("text file busy"), and
@@ -117,9 +135,8 @@ check "$TMP/$FILE"
 #    rename swaps the whole file in one step, and the running copy carries
 #    on until it's restarted. (Windows can't replace a running program at
 #    all; install.ps1 says to close it instead.)
-tar -xzf "$TMP/$FILE" -C "$TMP"
 mkdir -p "$DIR"
-cp "$TMP/flockbar" "$DIR/.flockbar.new"
+cp "$SRC/flockbar" "$DIR/.flockbar.new"
 chmod 755 "$DIR/.flockbar.new"
 mv -f "$DIR/.flockbar.new" "$DIR/flockbar"
 say "Installed: $DIR/flockbar"
@@ -128,22 +145,39 @@ say "Installed: $DIR/flockbar"
 #    unlike flockbar itself, it uses the desktop's own libraries (GTK), so
 #    it can't be one file that runs everywhere. Skipped quietly if this
 #    release doesn't have one for this processor.
-install_tray() {
+# Download, check and unpack this release's tray app into $TMP/tray.
+# Fails (so the tray app is quietly skipped) if the release hasn't got one.
+download_tray() {
   TRAY_FILE="flockbar-menu-$ARCH-linux.tar.gz"
   if ! curl -fsSL "$BASE/$TRAY_FILE" -o "$TMP/$TRAY_FILE" 2> /dev/null ||
      ! curl -fsSL "$BASE/$TRAY_FILE.sha256" -o "$TMP/$TRAY_FILE.sha256" 2> /dev/null; then
     say "(No tray app in this release for $ARCH; skipped it.)"
-    return 0
+    return 1
   fi
   check "$TMP/$TRAY_FILE"
   mkdir -p "$TMP/tray"
   tar -xzf "$TMP/$TRAY_FILE" -C "$TMP/tray"
+}
+
+install_tray() {
+  # Your own build: use its flockbar-menu (and flockbar.png, if it's
+  # there) as they are; nothing to download or unpack.
+  if [ -n "$LOCAL_DIR" ]; then
+    if [ ! -f "$LOCAL_DIR/flockbar-menu" ]; then
+      say "(No flockbar-menu in $LOCAL_DIR; skipped the tray app.)"
+      return 0
+    fi
+    TRAY_SRC="$LOCAL_DIR"
+  else
+    download_tray || return 0
+    TRAY_SRC="$TMP/tray"
+  fi
 
   # Copy under a temporary name, then rename it into place: copying
   # straight over a tray app that's running fails on Linux ("text file
   # busy"), but renaming over it works, and the running copy carries on
   # until it's restarted.
-  cp "$TMP/tray/flockbar-menu" "$DIR/.flockbar-menu.new"
+  cp "$TRAY_SRC/flockbar-menu" "$DIR/.flockbar-menu.new"
   chmod 755 "$DIR/.flockbar-menu.new"
   mv -f "$DIR/.flockbar-menu.new" "$DIR/flockbar-menu"
   say "Installed: $DIR/flockbar-menu (the tray app)"
@@ -155,7 +189,10 @@ install_tray() {
     *)  DATA="$HOME/.local/share" ;;
   esac
   mkdir -p "$DATA/icons/hicolor/512x512/apps" "$DATA/applications"
-  cp "$TMP/tray/flockbar.png" "$DATA/icons/hicolor/512x512/apps/flockbar.png"
+  # (A local build may have no icon beside it; then there's none.)
+  if [ -f "$TRAY_SRC/flockbar.png" ]; then
+    cp "$TRAY_SRC/flockbar.png" "$DATA/icons/hicolor/512x512/apps/flockbar.png"
+  fi
   # The entry runs the tray app by its full path, in quotes. Folder names
   # with characters that need extra escaping in these files are rare; for
   # those, skip the entry rather than write a broken one.

@@ -29,8 +29,9 @@ const RUN_NAME: &str = "Flockbar";
 /// the Windows folder), never by bare name: that would search the current
 /// folder and PATH, where a planted `reg.exe` could run instead. If it
 /// can't be found, this fails and "Open at login" shows as unavailable.
+/// Also used by notify.rs. True if it succeeded.
 #[cfg(windows)]
-fn reg(args: &[&str]) -> bool {
+pub fn reg(args: &[&str]) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let Some(exe) = flockbar::procs::find_tool("reg.exe") else {
@@ -55,6 +56,24 @@ pub fn available() -> bool {
     {
         true
     }
+}
+
+/// Like `reg`, but returns what it printed (None if it failed). Used by
+/// notify.rs to read the registered `flockbar:` link command.
+#[cfg(windows)]
+pub fn reg_output(args: &[&str]) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // Found by full path, like `reg` above.
+    let exe = flockbar::procs::find_tool("reg.exe")?;
+    let out = std::process::Command::new(exe)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Will the app start at login?
