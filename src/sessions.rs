@@ -9,18 +9,44 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+/// Every field is read on its own and leniently: one with an unexpected
+/// type (say `"status": 1`) is treated as missing, rather than making the
+/// whole file unreadable and the session lose its name and status.
 #[derive(Deserialize, Default, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionFile {
+    #[serde(default, deserialize_with = "text")]
     pub session_id: Option<String>,
+    #[serde(default, deserialize_with = "text")]
     pub cwd: Option<String>,
     /// When the session started, in milliseconds since 1970.
+    #[serde(default, deserialize_with = "whole_number")]
     pub started_at: Option<u64>,
+    #[serde(default, deserialize_with = "text")]
     pub version: Option<String>,
+    #[serde(default, deserialize_with = "text")]
     pub kind: Option<String>,
+    #[serde(default, deserialize_with = "text")]
     pub entrypoint: Option<String>,
+    #[serde(default, deserialize_with = "text")]
     pub name: Option<String>,
+    #[serde(default, deserialize_with = "text")]
     pub status: Option<String>,
+}
+
+/// A text field: its text if it is text, otherwise (a number, a list,
+/// null...) as if it weren't there.
+fn text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(s) => Some(s),
+        _ => None,
+    })
+}
+
+/// A whole-number field (a time in milliseconds): its value if it is a
+/// whole number from 0 up, otherwise as if it weren't there.
+fn whole_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_u64())
 }
 
 /// The largest status file we'll open. Real ones are under 1 KB; anything
@@ -48,7 +74,7 @@ pub fn read_all() -> HashMap<u32, SessionFile> {
         let Some(pid) = path
             .file_stem()
             .and_then(|s| s.to_str())
-            .and_then(|s| s.parse().ok())
+            .and_then(pid_from_stem)
         else {
             continue;
         };
@@ -71,13 +97,32 @@ pub fn read_all() -> HashMap<u32, SessionFile> {
     map
 }
 
-/// Read one status file's text. None if it isn't a JSON object of the
-/// expected shape (a half-written file, say). `flockbar doctor` uses this
-/// too, so both agree on which files are readable.
+/// The process id in a status file's name ("12345" for 12345.json), or
+/// None if the name isn't one. Claude Code writes the id in plain digits,
+/// so only that is accepted: "+42", "0042" or " 42" would otherwise read
+/// as 42 and pin a stray file on whatever process has that id.
+pub fn pid_from_stem(stem: &str) -> Option<u32> {
+    let canonical = !stem.is_empty()
+        && stem.bytes().all(|b| b.is_ascii_digit())
+        && (stem == "0" || !stem.starts_with('0'));
+    canonical.then(|| stem.parse().ok()).flatten()
+}
+
+/// Read one status file's text. None if it isn't a JSON object (a
+/// half-written file, say). Inside the object each field is read on its
+/// own (see SessionFile), so an odd field only blanks that field.
+/// `flockbar doctor` uses this too, so both agree on which files are
+/// readable.
 pub fn parse(text: &str) -> Option<SessionFile> {
     // Some Windows tools put an invisible "BOM" marker at the start of a
     // file; JSON readers reject it, so skip past it (one shared helper).
-    serde_json::from_str(crate::text::strip_bom(text)).ok()
+    let value: serde_json::Value = serde_json::from_str(crate::text::strip_bom(text)).ok()?;
+    // Only an object is a status file. (Without this check, a list such
+    // as `[]` would be read as a file with every field missing.)
+    if !value.is_object() {
+        return None;
+    }
+    SessionFile::deserialize(value).ok()
 }
 
 /// Where Claude Code keeps its config. Honours CLAUDE_CONFIG_DIR, which
@@ -155,6 +200,50 @@ mod tests {
         let empty: SessionFile = serde_json::from_str("{}").unwrap();
         assert!(empty.name.is_none());
     }
+
+    #[test]
+    fn an_odd_field_only_blanks_that_field() {
+        let f = parse(
+            r#"{"name":"Fix tests","status":1,"startedAt":"soon","cwd":null,
+               "version":["2"],"kind":{"a":1},"sessionId":"abc"}"#,
+        )
+        .expect("still readable");
+        assert_eq!(f.name.as_deref(), Some("Fix tests"));
+        assert_eq!(f.session_id.as_deref(), Some("abc"));
+        assert_eq!(f.status, None);
+        assert_eq!(f.started_at, None);
+        assert_eq!(f.cwd, None);
+        assert_eq!(f.version, None);
+        assert_eq!(f.kind, None);
+        // Negative or fractional times aren't times.
+        assert_eq!(parse(r#"{"startedAt":-5}"#).unwrap().started_at, None);
+        assert_eq!(parse(r#"{"startedAt":1.5}"#).unwrap().started_at, None);
+        // Not an object, or not JSON at all: not a status file.
+        for bad in ["[]", "[1,2]", "1", "\"x\"", "null", "", "{", "{\"name\":"] {
+            assert!(parse(bad).is_none(), "{bad:?}");
+        }
+        assert!(parse("\u{feff}{}").is_some());
+    }
+
+    #[test]
+    fn file_names_must_be_plain_process_ids() {
+        assert_eq!(pid_from_stem("12345"), Some(12345));
+        assert_eq!(pid_from_stem("0"), Some(0));
+        for bad in [
+            "0042",
+            "+42",
+            "-42",
+            " 42",
+            "42 ",
+            "",
+            "4x",
+            "abc",
+            "99999999999",
+            "٤٢",
+        ] {
+            assert_eq!(pid_from_stem(bad), None, "{bad:?}");
+        }
+    }
 }
 
 /// Property tests: proptest makes up hundreds of inputs and checks rules
@@ -198,6 +287,26 @@ mod props {
             prop_assert_eq!(f.version, version);
             prop_assert_eq!(f.name, name);
             prop_assert_eq!(f.status, status);
+        }
+
+        /// A field of any JSON type never stops the others being read.
+        #[test]
+        fn odd_field_types_never_drop_the_file(
+            name in any::<String>(),
+            odd in prop_oneof![
+                Just(serde_json::json!(null)),
+                any::<i64>().prop_map(serde_json::Value::from),
+                any::<bool>().prop_map(serde_json::Value::from),
+                any::<String>().prop_map(serde_json::Value::from),
+                Just(serde_json::json!([1, "x"])),
+                Just(serde_json::json!({"a": 1})),
+            ],
+            field in prop_oneof![Just("status"), Just("startedAt"), Just("cwd"), Just("version"), Just("sessionId")],
+        ) {
+            let mut v = serde_json::json!({"name": name});
+            v[field] = odd;
+            let f = parse(&v.to_string()).expect("an object is always read");
+            prop_assert_eq!(f.name, Some(name));
         }
 
         /// Never panics, even for absurd times.
