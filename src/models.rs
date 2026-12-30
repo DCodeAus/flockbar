@@ -100,6 +100,13 @@ fn classify(p: &Proc) -> Option<Kind> {
     if p.name == "LM Studio" || p.name == "lm-studio" {
         return Some(Kind::LmStudio);
     }
+    // llmster: LM Studio's background server, which runs without the app
+    // (started by `lms daemon up` or `lms server start`, or at login).
+    // LM Studio's own `lms` tool calls this process "llmster". `lms`
+    // itself is only the command-line client, so it doesn't count.
+    if p.name == "llmster" {
+        return Some(Kind::LmStudio);
+    }
     // `ollama serve`: the server itself (started by the Ollama app or by
     // hand). Not `ollama run` / `ollama ps` (the command-line client) and
     // not `ollama runner` (a worker the server starts per model).
@@ -123,19 +130,28 @@ pub fn find(
     sampler: &Sampler,
 ) -> Vec<ModelServer> {
     let mut out = Vec::new();
+    // Who listens on which port, looked up at most once per refresh.
+    let ports = Ports::default();
     for p in procs {
         let Some(kind) = classify(p) else { continue };
         // A llama-server started by Ollama or LM Studio is part of that
-        // server, not a separate one.
-        if kind == Kind::LlamaCpp && has_server_ancestor(p, by_pid) {
+        // server, not a separate one; so is an llmster started by the LM
+        // Studio app.
+        if (kind == Kind::LlamaCpp || p.name == "llmster") && has_server_ancestor(p, by_pid) {
             continue;
         }
         // The server and every process it started: the only processes
-        // allowed to be listening on the port we ask.
-        let tree: HashSet<u32> = crate::usage::tree_pids(p.pid, children, &HashSet::new())
-            .into_iter()
-            .collect();
-        let (models, note) = match ask(kind, p, &tree) {
+        // allowed to be listening on the port we ask. LM Studio's app and
+        // its background server (llmster) share port 1234, and either may
+        // be the one holding it, so for LM Studio all of its processes
+        // count.
+        let mut tree: HashSet<u32> = HashSet::new();
+        for q in procs {
+            if q.pid == p.pid || (kind == Kind::LmStudio && classify(q) == Some(Kind::LmStudio)) {
+                tree.extend(crate::usage::tree_pids(q.pid, children, &HashSet::new()));
+            }
+        }
+        let (models, note) = match ask(kind, p, &tree, &ports) {
             Ok(m) => (Some(m), None),
             Err(why) => (None, Some(why)),
         };
@@ -175,16 +191,21 @@ const UNCHECKED: &str = "couldn't check who owns the port";
 
 /// Ask a running server which models it has loaded. `tree` is the server
 /// and its helper processes; a port is only asked if they own it.
-fn ask(kind: Kind, p: &Proc, tree: &HashSet<u32>) -> Result<Vec<LoadedModel>, String> {
+fn ask(
+    kind: Kind,
+    p: &Proc,
+    tree: &HashSet<u32>,
+    ports: &Ports,
+) -> Result<Vec<LoadedModel>, String> {
     match kind {
         Kind::Ollama => {
-            owned_by_server(11434, tree, "not answering")?;
+            ports.owned_by_server(11434, tree, "not answering")?;
             let body = get(11434, "/api/ps").map_err(|_| "not answering".to_string())?;
             parse_ollama(&body).ok_or_else(|| "unexpected reply".into())
         }
         Kind::LmStudio => {
             // Checked once for both requests below.
-            owned_by_server(1234, tree, "server off")?;
+            ports.owned_by_server(1234, tree, "server off")?;
             if let Ok(body) = get(1234, "/api/v1/models") {
                 if let Some(m) = parse_lmstudio_v1(&body) {
                     return Ok(m);
@@ -196,7 +217,7 @@ fn ask(kind: Kind, p: &Proc, tree: &HashSet<u32>) -> Result<Vec<LoadedModel>, St
             }
         }
         Kind::LlamaCpp => {
-            let ports = match flag_value(&p.args, "--port").and_then(|v| v.parse().ok()) {
+            let candidates = match flag_value(&p.args, "--port").and_then(|v| v.parse().ok()) {
                 Some(port) => vec![port],
                 None => vec![9931, 8080],
             };
@@ -204,8 +225,8 @@ fn ask(kind: Kind, p: &Proc, tree: &HashSet<u32>) -> Result<Vec<LoadedModel>, St
             // program on a port matters more than not being able to check,
             // which matters more than nothing listening.
             let mut why = "not answering";
-            for port in ports {
-                match check_port(port, tree) {
+            for port in candidates {
+                match ports.check(port, tree) {
                     PortCheck::Server => {
                         if let Ok(body) = get(port, "/v1/models") {
                             if let Some(m) = parse_llamacpp(&body) {
@@ -224,15 +245,34 @@ fn ask(kind: Kind, p: &Proc, tree: &HashSet<u32>) -> Result<Vec<LoadedModel>, St
     }
 }
 
-/// Ok if the server (or one of its helpers) is what's listening on
-/// `port`; otherwise the reason to show instead of its models. `nobody`
-/// is the reason when nothing is listening at all.
-fn owned_by_server(port: u16, tree: &HashSet<u32>, nobody: &str) -> Result<(), String> {
-    match check_port(port, tree) {
-        PortCheck::Server => Ok(()),
-        PortCheck::Nobody => Err(nobody.into()),
-        PortCheck::Other => Err(HELD.into()),
-        PortCheck::Unknown => Err(UNCHECKED.into()),
+/// The longest a port check's tool (lsof or netstat) may take. If it's
+/// stuck, the models show as unknown rather than holding up the refresh.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+const TOOL_LIMIT: Duration = Duration::from_secs(2);
+
+/// Looks up who is listening on local ports. Made once per refresh:
+/// Windows' netstat lists every port in one go, and Linux's socket tables
+/// are read once, so several ports cost the same as one. (macOS asks
+/// lsof about each port, which is quick.)
+#[derive(Default)]
+struct Ports {
+    /// netstat's output (Windows) or the socket tables (Linux), once
+    /// read. None inside means they couldn't be read.
+    #[cfg(any(windows, target_os = "linux"))]
+    table: std::cell::OnceCell<Option<String>>,
+}
+
+impl Ports {
+    /// Ok if the server (or one of its helpers) is what's listening on
+    /// `port`; otherwise the reason to show instead of its models.
+    /// `nobody` is the reason when nothing is listening at all.
+    fn owned_by_server(&self, port: u16, tree: &HashSet<u32>, nobody: &str) -> Result<(), String> {
+        match self.check(port, tree) {
+            PortCheck::Server => Ok(()),
+            PortCheck::Nobody => Err(nobody.into()),
+            PortCheck::Other => Err(HELD.into()),
+            PortCheck::Unknown => Err(UNCHECKED.into()),
+        }
     }
 }
 
@@ -268,15 +308,17 @@ fn decide(owners: Option<&[u32]>, tree: &HashSet<u32>) -> PortCheck {
 /// macOS (and other Unix systems with `lsof`): ask `lsof` which processes
 /// listen on the port.
 #[cfg(all(unix, not(target_os = "linux")))]
-fn check_port(port: u16, tree: &HashSet<u32>) -> PortCheck {
-    decide(port_owner_pids(port).as_deref(), tree)
+impl Ports {
+    fn check(&self, port: u16, tree: &HashSet<u32>) -> PortCheck {
+        decide(port_owner_pids(port).as_deref(), tree)
+    }
 }
 
 /// The ids of the processes listening on TCP `port`, from
 /// `lsof -nP -iTCP:<port> -sTCP:LISTEN -t` (-n and -P skip slow name
-/// lookups; -t prints just the ids). None if lsof isn't there. lsof
-/// prints nothing both when nothing listens and on errors; either way
-/// the server isn't asked, so that's safe.
+/// lookups; -t prints just the ids). None if lsof isn't there or takes
+/// longer than TOOL_LIMIT. lsof prints nothing both when nothing listens
+/// and on errors; either way the server isn't asked, so that's safe.
 #[cfg(all(unix, not(target_os = "linux")))]
 fn port_owner_pids(port: u16) -> Option<Vec<u32>> {
     // Only trust an empty answer from the real lsof in a system folder.
@@ -284,10 +326,8 @@ fn port_owner_pids(port: u16) -> Option<Vec<u32>> {
         return None;
     }
     let filter = format!("-iTCP:{port}");
-    Some(parse_lsof(&crate::procs::run(
-        "lsof",
-        &["-nP", &filter, "-sTCP:LISTEN", "-t"],
-    )))
+    let out = crate::procs::run_for("lsof", &["-nP", &filter, "-sTCP:LISTEN", "-t"], TOOL_LIMIT)?;
+    Some(parse_lsof(&out))
 }
 
 /// `lsof -t` output: one process id per line. Anything else is skipped.
@@ -299,11 +339,25 @@ fn parse_lsof(out: &str) -> Vec<u32> {
     pids
 }
 
-/// Windows: ask `netstat -ano` which processes listen on the port.
+/// Windows: ask `netstat -ano` (once per refresh) which processes listen
+/// on the port.
 #[cfg(windows)]
-fn check_port(port: u16, tree: &HashSet<u32>) -> PortCheck {
-    let out = crate::procs::run("netstat.exe", &["-ano"]);
-    decide(parse_netstat(&out, port).as_deref(), tree)
+impl Ports {
+    fn check(&self, port: u16, tree: &HashSet<u32>) -> PortCheck {
+        let out = self.table.get_or_init(|| {
+            // Only the real netstat in Windows' own folder: without
+            // SystemRoot we couldn't be sure which program would run.
+            let netstat = crate::procs::system_tool("netstat.exe");
+            if !std::path::Path::new(&netstat).is_absolute() {
+                return None;
+            }
+            crate::procs::run_for("netstat.exe", &["-ano"], TOOL_LIMIT)
+        });
+        match out {
+            Some(text) => decide(parse_netstat(text, port).as_deref(), tree),
+            None => PortCheck::Unknown,
+        }
+    }
 }
 
 /// `netstat -ano` output: the ids of the processes listening on TCP
@@ -344,49 +398,58 @@ fn parse_netstat(out: &str, port: u16) -> Option<Vec<u32>> {
 /// /proc/<pid>/fd shows which sockets a process has open (as links named
 /// "socket:[inode]"). Only the server's own processes are looked at.
 #[cfg(target_os = "linux")]
-fn check_port(port: u16, tree: &HashSet<u32>) -> PortCheck {
-    use std::os::unix::fs::MetadataExt;
-    let mut listeners = Vec::new();
-    let mut read_any = false;
-    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        if let Ok(text) = std::fs::read_to_string(table) {
-            read_any = true;
-            listeners.extend(parse_proc_net_tcp(&text, port));
+impl Ports {
+    fn check(&self, port: u16, tree: &HashSet<u32>) -> PortCheck {
+        use std::os::unix::fs::MetadataExt;
+        // Both socket tables, read once per refresh. (Each starts with a
+        // heading line, which the parser skips.)
+        let tables = self.table.get_or_init(|| {
+            let mut text = String::new();
+            let mut read_any = false;
+            for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+                if let Ok(t) = std::fs::read_to_string(table) {
+                    read_any = true;
+                    text.push_str(&t);
+                    text.push('\n');
+                }
+            }
+            read_any.then_some(text)
+        });
+        let Some(tables) = tables else {
+            return PortCheck::Unknown;
+        };
+        let listeners = parse_proc_net_tcp(tables, port);
+        if listeners.is_empty() {
+            return PortCheck::Nobody;
         }
-    }
-    if !read_any {
-        return PortCheck::Unknown;
-    }
-    if listeners.is_empty() {
-        return PortCheck::Nobody;
-    }
-    let me = std::fs::metadata("/proc/self").map(|m| m.uid()).ok();
-    let mut seen = SocketsSeen::default();
-    for pid in tree {
-        match std::fs::read_dir(format!("/proc/{pid}/fd")) {
-            Ok(fds) => {
-                for fd in fds.flatten() {
-                    if let Ok(target) = std::fs::read_link(fd.path()) {
-                        if let Some(inode) = socket_inode(&target.to_string_lossy()) {
-                            seen.inodes.insert(inode);
+        let me = std::fs::metadata("/proc/self").map(|m| m.uid()).ok();
+        let mut seen = SocketsSeen::default();
+        for pid in tree {
+            match std::fs::read_dir(format!("/proc/{pid}/fd")) {
+                Ok(fds) => {
+                    for fd in fds.flatten() {
+                        if let Ok(target) = std::fs::read_link(fd.path()) {
+                            if let Some(inode) = socket_inode(&target.to_string_lossy()) {
+                                seen.inodes.insert(inode);
+                            }
                         }
                     }
                 }
+                // A server running as another user (Ollama's Linux
+                // installer sets one up) doesn't let us see its open
+                // files. Note whose it is instead. A process that has just
+                // ended has nothing open, so it's simply skipped.
+                Err(_) => match std::fs::metadata(format!("/proc/{pid}")) {
+                    Ok(m) if Some(m.uid()) != me => {
+                        seen.other_users.insert(m.uid());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => seen.unreadable = true,
+                },
             }
-            // A server running as another user (Ollama's Linux installer
-            // sets one up) doesn't let us see its open files. Note whose
-            // it is instead. A process that has just ended has nothing
-            // open, so it's simply skipped.
-            Err(_) => match std::fs::metadata(format!("/proc/{pid}")) {
-                Ok(m) if Some(m.uid()) != me => {
-                    seen.other_users.insert(m.uid());
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                _ => seen.unreadable = true,
-            },
         }
+        decide_linux(&listeners, &seen, me)
     }
-    decide_linux(&listeners, &seen, me)
 }
 
 /// A listening socket from /proc/net/tcp: its inode number and the user
@@ -422,9 +485,15 @@ fn decide_linux(listeners: &[Listener], seen: &SocketsSeen, me: Option<u32>) -> 
     }
     let mut unmatched = false;
     for l in listeners {
-        let ours = seen.inodes.contains(&l.inode)
-            || (Some(l.uid) != me && seen.other_users.contains(&l.uid));
-        if !ours {
+        if seen.inodes.contains(&l.inode) {
+            continue;
+        }
+        // The other-user allowance needs to know who we are: without our
+        // own user id, any listener could be ours, so we can't tell.
+        let Some(me) = me else {
+            return PortCheck::Unknown;
+        };
+        if !(l.uid != me && seen.other_users.contains(&l.uid)) {
             unmatched = true;
         }
     }
@@ -475,8 +544,10 @@ fn socket_inode(link: &str) -> Option<u64> {
 
 /// Anything else (no /proc, lsof or netstat): we can't tell, so don't ask.
 #[cfg(not(any(unix, windows)))]
-fn check_port(_port: u16, _tree: &HashSet<u32>) -> PortCheck {
-    PortCheck::Unknown
+impl Ports {
+    fn check(&self, _port: u16, _tree: &HashSet<u32>) -> PortCheck {
+        PortCheck::Unknown
+    }
 }
 
 /// The value after `--flag` (or `--flag=value`) in a command line.
@@ -700,6 +771,21 @@ mod tests {
             Some(Kind::LlamaCpp)
         );
         assert_eq!(classify(&fake(7, 1, "node", "node server.js")), None);
+        // LM Studio's background server counts; its command-line tool
+        // doesn't.
+        assert_eq!(
+            classify(&fake(8, 1, "/Users/x/.lmstudio/llmster/llmster", "llmster")),
+            Some(Kind::LmStudio)
+        );
+        assert_eq!(
+            classify(&fake(
+                9,
+                1,
+                "/Users/x/.lmstudio/bin/lms",
+                "lms server start"
+            )),
+            None
+        );
     }
 
     #[test]
@@ -711,6 +797,24 @@ mod tests {
         let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
         assert!(has_server_ancestor(&procs[1], &by_pid));
         assert!(!has_server_ancestor(&procs[0], &by_pid));
+    }
+
+    #[test]
+    fn llmster_inside_the_lm_studio_app_is_not_separate() {
+        let procs = [
+            fake(
+                20,
+                1,
+                "/Applications/LM Studio.app/Contents/MacOS/LM Studio",
+                "",
+            ),
+            fake(21, 20, "/Users/x/.lmstudio/llmster/llmster", "llmster"),
+            fake(30, 1, "/Users/x/.lmstudio/llmster/llmster", "llmster"),
+        ];
+        let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
+        assert!(has_server_ancestor(&procs[1], &by_pid));
+        // Running on its own (no app open), it's the LM Studio server.
+        assert!(!has_server_ancestor(&procs[2], &by_pid));
     }
 
     #[test]
@@ -922,6 +1026,16 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(decide_linux(&[l(1, 1000)], &hidden, me), PortCheck::Unknown);
+        // Our own user id unknown: the other-user allowance can't be used,
+        // though a socket seen in the server's own files still counts.
+        assert_eq!(
+            decide_linux(&[l(1, 997)], &ollama_user, None),
+            PortCheck::Unknown
+        );
+        assert_eq!(
+            decide_linux(&[l(81234, 1000)], &seen, None),
+            PortCheck::Server
+        );
     }
 
     #[test]

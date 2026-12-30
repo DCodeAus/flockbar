@@ -335,7 +335,8 @@ isn't run. A folder outside any repository is its own project. See
   `"Device Utilization %"` for the whole Mac. macOS doesn't split GPU use by
   app, so it's one figure. Local models do most of their work here.
 - **Local model servers** ([`src/models.rs`](../src/models.rs)): LM Studio
-  (its main app process), `ollama serve` and `llama-server` are spotted in
+  (its main app process, or `llmster`, its background server that runs
+  without the app), `ollama serve` and `llama-server` are spotted in
   the process list, and their CPU and memory include all their helper
   processes. If one is running, it's asked over 127.0.0.1 which models it
   has loaded: Ollama `GET /api/ps` (port 11434), LM Studio
@@ -348,6 +349,19 @@ isn't run. A folder outside any repository is its own project. See
   or one of its helper processes. Otherwise the models show as unknown,
   with "port held by another program" or "couldn't check who owns the
   port", so another local program can't pass itself off as the server.
+  For LM Studio, a port held by either the app or `llmster` counts. The
+  name `llmster` comes from LM Studio's own `lms` tool and hasn't been
+  checked against a running copy; if a version runs its server under
+  another name, it shows as "port held by another program".
+- **Model servers in Docker:** on Linux the server inside the container
+  shows in the process list, but the port on your computer is usually
+  held by Docker's `docker-proxy` (run as root), so it either counts as
+  the server (when the server inside also runs as root, by the
+  other-user rule in SECURITY.md) or shows as "port held by another
+  program". With Docker's userland proxy turned off nothing listens on
+  your computer's side, so it shows as "not answering". On macOS and
+  Windows, servers inside Docker run in Docker's own virtual machine and
+  aren't listed at all.
 - **Battery:** macOS's `pmset -g batt` (percentage, charging or not, time
   left); on Linux, `/sys/class/power_supply/BAT*`. Not shown on Windows yet.
 - **Heat:** macOS doesn't publish temperatures to normal programs, but
