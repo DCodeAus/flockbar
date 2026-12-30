@@ -20,7 +20,9 @@
 //! Rebuilding the menu while it's open would close it, so each refresh
 //! compares the menu's "shape" (which lines, in which groups, with which
 //! settings) with what's shown. If the shape is the same, only the text of
-//! each line changes; otherwise the menu is built again.
+//! each line changes; otherwise the menu is built again. The note at the
+//! top comes and goes in place too (see `note_change`): it can expire
+//! while you're reading the menu.
 
 use crate::{login, settings};
 use flockbar::menu_layout::{self, Line};
@@ -34,6 +36,9 @@ use tray_icon::TrayIcon;
 /// text of each line in place instead of rebuilding it (a rebuilt menu
 /// would close if you had it open).
 pub struct Shown {
+    /// The menu itself (a handle to the one the tray icon shows), so the
+    /// note can be added or removed without rebuilding it.
+    pub menu: Menu,
     /// The menu's shape (see menu_layout::Layout::shape). If this is
     /// unchanged, only the text needs updating.
     pub shape: String,
@@ -49,9 +54,10 @@ pub struct Shown {
     pub cpu_gpu: Option<CheckMenuItem>,
     /// The "Show details in the main menu" tick box.
     pub details: CheckMenuItem,
-    /// The note shown at the top, if any. A different note (or none)
-    /// means the menu is built again.
+    /// The note shown at the top, if any, and its menu item and the
+    /// separator under it (see `note_change`).
     pub note: Option<String>,
+    pub note_items: Option<(MenuItem, PredefinedMenuItem)>,
     /// The "Keep a timeline of agent activity" tick box.
     pub timeline: CheckMenuItem,
     /// The "Today" submenu's lines, kept apart from `lines` (which match
@@ -113,10 +119,15 @@ pub fn build_menu(
 
     // A message that couldn't be shown as a notification, greyed out
     // (information, not something to click). main.rs cleans it first.
-    if let Some(note) = note {
-        let _ = menu.append(&MenuItem::new(note, false, None));
-        let _ = menu.append(&PredefinedMenuItem::separator());
-    }
+    let note_items = note.map(|note| {
+        let items = (
+            MenuItem::new(note, false, None),
+            PredefinedMenuItem::separator(),
+        );
+        let _ = menu.append(&items.0);
+        let _ = menu.append(&items.1);
+        items
+    });
 
     // The summary and sessions (or everything, in the detailed style),
     // with a separator after each group.
@@ -229,6 +240,7 @@ pub fn build_menu(
         None,
     ));
     let shown = Shown {
+        menu: menu.clone(),
         shape: layout.shape(),
         lines,
         login,
@@ -236,6 +248,7 @@ pub fn build_menu(
         cpu_gpu,
         details,
         note: note.map(str::to_string),
+        note_items,
         timeline,
         today: today_items,
         today_shape: today_shape(today),
@@ -273,6 +286,62 @@ fn append_groups(
     }
 }
 
+/// What to do to the note at the top of the menu, going from the one
+/// shown (if any) to the one wanted (if any).
+#[derive(Debug, PartialEq, Eq)]
+enum NoteChange<'a> {
+    /// Nothing: it's the same (or there's none either way).
+    Keep,
+    /// Put a note at the top (with a separator under it).
+    Add(&'a str),
+    /// Change the note's text.
+    Retext(&'a str),
+    /// Take the note (and its separator) away: it has expired.
+    Remove,
+}
+
+fn note_change<'a>(shown: Option<&str>, wanted: Option<&'a str>) -> NoteChange<'a> {
+    match (shown, wanted) {
+        (Some(old), Some(new)) if old == new => NoteChange::Keep,
+        (Some(_), Some(new)) => NoteChange::Retext(new),
+        (None, Some(new)) => NoteChange::Add(new),
+        (Some(_), None) => NoteChange::Remove,
+        (None, None) => NoteChange::Keep,
+    }
+}
+
+/// Show `note` at the top of the menu (or no note), changing the menu in
+/// place. Rebuilding it instead would close it if it was open: a note
+/// expires a minute after it appears, quite possibly while you're
+/// reading the menu. (tray-icon doesn't say when the menu opens or
+/// closes, so waiting until it's closed isn't an option.)
+fn set_note(s: &mut Shown, note: Option<&str>) {
+    match note_change(s.note.as_deref(), note) {
+        NoteChange::Keep => return,
+        NoteChange::Add(text) => {
+            let items = (
+                MenuItem::new(text, false, None),
+                PredefinedMenuItem::separator(),
+            );
+            let _ = s.menu.insert(&items.0, 0);
+            let _ = s.menu.insert(&items.1, 1);
+            s.note_items = Some(items);
+        }
+        NoteChange::Retext(text) => {
+            if let Some((item, _)) = &s.note_items {
+                item.set_text(text);
+            }
+        }
+        NoteChange::Remove => {
+            if let Some((item, separator)) = s.note_items.take() {
+                let _ = s.menu.remove(&item);
+                let _ = s.menu.remove(&separator);
+            }
+        }
+    }
+    s.note = note.map(str::to_string);
+}
+
 /// Bring the menu up to date with a fresh update: change each line's text
 /// in place when the shape is the same, or rebuild it when something was
 /// added or removed (or a setting changed).
@@ -292,13 +361,10 @@ pub fn update(
 ) {
     let layout = menu_layout::layout(found, servers, Some(machine), settings.menu_options());
     match shown {
-        // Same lines, the same note and the same Today lines: just update
-        // the text.
-        Some(s)
-            if s.shape == layout.shape()
-                && s.note.as_deref() == note
-                && s.today_shape == today_shape(today) =>
-        {
+        // Same lines and the same Today lines: just update the text, and
+        // the note in place.
+        Some(s) if s.shape == layout.shape() && s.today_shape == today_shape(today) => {
+            set_note(s, note);
             for (item, line) in s.lines.iter().zip(layout.lines()) {
                 item.set_text(&line.text);
             }
@@ -320,5 +386,20 @@ pub fn update(
             t.set_menu(Some(Box::new(menu)));
             *shown = Some(s);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_note_changes_in_place() {
+        assert_eq!(note_change(None, None), NoteChange::Keep);
+        assert_eq!(note_change(Some("a"), Some("a")), NoteChange::Keep);
+        assert_eq!(note_change(None, Some("a")), NoteChange::Add("a"));
+        assert_eq!(note_change(Some("a"), Some("b")), NoteChange::Retext("b"));
+        // Expired: taken away, not rebuilt (which would close the menu).
+        assert_eq!(note_change(Some("a"), None), NoteChange::Remove);
     }
 }
