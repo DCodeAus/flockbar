@@ -300,6 +300,13 @@ this repo is public.
 - The one-page website lives in `site/`. `.github/workflows/pages.yml`
   publishes it to GitHub Pages when it changes on main (turn on Settings ›
   Pages › Source: GitHub Actions once the repo is public).
+- The repo's social preview (the picture shown when a link to it is shared
+  on Slack, LinkedIn and so on) is uploaded by hand in Settings › General ›
+  Social preview, using `docs/images/social-preview.png` (1280×640). If you
+  change that image, upload it again there; the website uses its own copy,
+  `site/social-preview.png`.
+- `.github/workflows/scorecard.yml` runs the OpenSSF Scorecard weekly and on
+  every push to main. Its findings appear under Security › Code scanning.
 
 ## Reporting a security problem
 

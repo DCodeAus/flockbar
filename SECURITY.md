@@ -115,6 +115,10 @@ the panel to read, and removes it on exit.
   so it uses whatever versions your distribution has installed.
 - Each download is published with a SHA-256 checksum, which `install.sh` and
   `install.ps1` verify before installing anything.
+- The [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/DCodeAus/flockbar)
+  checks the repository's security habits every week and on every change to
+  `main` ([.github/workflows/scorecard.yml](.github/workflows/scorecard.yml)).
+  Anything it flags shows up under **Security › Code scanning**.
 
 **Known limits:**
 
