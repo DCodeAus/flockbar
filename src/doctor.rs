@@ -839,7 +839,7 @@ fn other_programs(models: &[ModelServer]) -> Section {
     let mut lines = Vec::new();
 
     let panes = host::tmux_panes().len();
-    let tmux_installed = Path::new(&procs::system_tool("tmux")).is_absolute();
+    let tmux_installed = procs::find_tool("tmux").is_some();
     lines.push(if panes > 0 {
         Line::new(
             Level::Ok,
@@ -1065,12 +1065,12 @@ fn app(procs: &[Proc], os: &str, r: &Redactor) -> Section {
                     .hint("Tick Open at login in the tray menu to have it start by itself"),
             });
         }
-        let notify_send = procs::system_tool("notify-send");
-        lines.push(if Path::new(&notify_send).is_absolute() {
-            Line::new(Level::Ok, format!("Notifications: {notify_send} found"))
-        } else {
-            Line::new(Level::Info, "Notifications: notify-send isn't installed")
-                .hint("On Debian or Ubuntu: sudo apt install libnotify-bin")
+        lines.push(match procs::find_tool("notify-send") {
+            Some(notify_send) => {
+                Line::new(Level::Ok, format!("Notifications: {notify_send} found"))
+            }
+            None => Line::new(Level::Info, "Notifications: notify-send isn't installed")
+                .hint("On Debian or Ubuntu: sudo apt install libnotify-bin"),
         });
     }
 

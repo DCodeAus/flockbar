@@ -280,7 +280,7 @@ fn parse_inspect(text: &str) -> Vec<(String, String)> {
 fn docker_path() -> Option<String> {
     #[cfg(unix)]
     {
-        let mut places = vec![crate::procs::system_tool("docker")];
+        let mut places: Vec<String> = crate::procs::find_tool("docker").into_iter().collect();
         if let Some(home) = std::env::var_os("HOME") {
             places.push(format!("{}/.docker/bin/docker", home.to_string_lossy()));
         }

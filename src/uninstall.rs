@@ -412,9 +412,10 @@ mod tests {
             assert!(advice.contains("Bin"), "{p}: {advice}");
         }
         // A Homebrew formula install still gets the formula command.
-        let advice =
-            managed_elsewhere(Path::new("/opt/homebrew/Cellar/flockbar/0.1.0/bin/flockbar"))
-                .unwrap();
+        let advice = managed_elsewhere(Path::new(
+            "/opt/homebrew/Cellar/flockbar/0.1.0/bin/flockbar",
+        ))
+        .unwrap();
         assert!(advice.contains("brew uninstall flockbar"), "{advice}");
     }
 }

@@ -12,6 +12,9 @@ and each release on GitHub also lists the pull requests it includes.
 - `flockbar uninstall` no longer deletes the command from inside
   `Flockbar.app` (the .dmg or Homebrew cask install), which broke the app.
   It now says to remove the whole app instead.
+- Other programs Flockbar uses (such as `tmux`) are now only ever run from
+  the known system and Homebrew folders. Before, one that wasn't found there
+  was looked up on PATH, where a look-alike could stand in for it.
 
 ## [0.1.0] - 2026-12-30
 

@@ -229,12 +229,9 @@ mod other {
 
     impl Notifier {
         /// Returns None if `notify-send` isn't installed in a system
-        /// folder. (system_tool falls back to the bare name when it finds
-        /// nothing; that would search PATH, so it's not accepted here.)
+        /// folder (PATH is never searched; see procs::find_tool).
         pub fn start() -> Option<Self> {
-            let tool = flockbar::procs::system_tool("notify-send");
-            let path = std::path::Path::new(&tool);
-            (path.is_absolute() && path.is_file()).then_some(Notifier { tool })
+            flockbar::procs::find_tool("notify-send").map(|tool| Notifier { tool })
         }
 
         pub fn send(&self, title: &str, body: &str, _pid: u32) {
