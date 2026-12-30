@@ -367,9 +367,9 @@ isn't run. A folder outside any repository is its own project. See
   if the server quit in exactly that moment and another program took the
   port, that program would be asked instead. The worst it could do is show
   made-up model names (cleaned of control characters, like everything
-  shown) until the next refresh checks again. If LM Studio has "Require
-  API token" switched on, it refuses the request and shows "models
-  unknown (needs an API token)". For LM Studio, a port held by either the app or `llmster` counts. The
+  shown) until the next refresh checks again. If LM Studio is set to
+  require an API token, it refuses the request and shows "models unknown
+  (needs an API token)". For LM Studio, a port held by either the app or `llmster` counts. The
   name `llmster` comes from LM Studio's own `lms` tool and hasn't been
   checked against a running copy; if a version runs its server under
   another name, it shows as "port held by another program".

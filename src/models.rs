@@ -248,8 +248,8 @@ fn ask(
 }
 
 /// LM Studio's answer, from its reply to /api/v1/models and (only asked if
-/// that one doesn't list models) /api/v0/models. A server with "Require
-/// API token" switched on answers both with 401 Unauthorized (or 403), and
+/// that one doesn't list models) /api/v0/models. A server set to require
+/// an API token answers both with 401 Unauthorized (or 403), and
 /// that's worth saying: "server off" would send people looking in the wrong
 /// place. So a refusal from either request wins over the other request
 /// simply failing.
@@ -269,12 +269,17 @@ fn lmstudio_models(
             return Ok(m);
         }
     }
-    // Some versions answer 200 with an error message instead; one that
-    // talks about a token or authorisation means the same thing.
+    // Some versions might answer 200 with an error object instead; one
+    // whose `error` talks about a token or authorisation means the same.
+    // Only the `error` field is looked at, so a model list that mentions
+    // tokens (`max_tokens`, a "tokenizer" model) can't be mistaken for it.
     let says_token = |r: &Result<String, GetError>| {
         r.as_ref().is_ok_and(|body| {
-            let b = body.to_ascii_lowercase();
-            b.contains("token") || b.contains("unauthori")
+            serde_json::from_str::<Value>(body).is_ok_and(|v| {
+                let e = v.get("error").map(Value::to_string).unwrap_or_default();
+                let e = e.to_ascii_lowercase();
+                e.contains("token") || e.contains("unauthori")
+            })
         })
     };
     if refused(&v1) || refused(&v0) || says_token(&v1) || says_token(&v0) {
@@ -969,11 +974,17 @@ mod tests {
             )),
             Err("needs an API token".into())
         );
-        // Answers, but not a model list.
-        assert_eq!(
-            lmstudio_models(Err(GetError::Status(404)), || Ok("<html>".into())),
-            Err("unexpected reply".into())
-        );
+        // Answers, but not a model list we know, even if it mentions tokens.
+        for body in [
+            "<html>",
+            r#"{"models_v2":[{"key":"tokenizer","max_tokens":1}]}"#,
+        ] {
+            assert_eq!(
+                lmstudio_models(Err(GetError::Status(404)), || Ok(body.into())),
+                Err("unexpected reply".into()),
+                "{body}"
+            );
+        }
         // Nothing answers at all.
         assert_eq!(lmstudio_models(off(), off), Err("server off".into()));
     }
@@ -1214,7 +1225,7 @@ Aktive Verbindungen
             Err(GetError::Status(401)),
             "a non-200 reply is an error"
         );
-        // ... and that's how LM Studio with "Require API token" on answers.
+        // ... and that is how LM Studio answers when it requires an API token.
         assert_eq!(
             lmstudio_models(refused.clone(), || refused.clone()),
             Err("needs an API token".into())

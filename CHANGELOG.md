@@ -75,8 +75,8 @@ release on GitHub also lists the pull requests it includes.
   couldn't be read) when `pmset` fails or prints something unexpected,
   instead of showing "Thermal normal".
 - On Linux, a battery that reports more than 100% now shows as 100%.
-- LM Studio with "Require API token" switched on now shows as "models
-  unknown (needs an API token)" instead of "server off".
+- LM Studio set to require an API token now shows as "models unknown
+  (needs an API token)" instead of "server off".
 - The menu bar / tray app now always rebuilds its menu when the list of
   sessions or projects changes shape. A folder name containing `,`, `|`,
   `#` or `>` could make it keep the old menu and put text on the wrong

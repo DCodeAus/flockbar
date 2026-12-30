@@ -21,9 +21,10 @@
 //!   That's fine: you were clearly already there. Its "busy since" time
 //!   carries over, so the next finish counts from the first turn. (A
 //!   possible future improvement: Claude Code's status file also has a
-//!   `statusUpdatedAt` time, which changes at every flip, so a changed time
-//!   with "busy" both times would show a turn was missed. It's an internal
-//!   field and not read today.)
+//!   `statusUpdatedAt` field, which looks like it records when the status
+//!   last changed. If it does, a changed time with "busy" both times would
+//!   show a turn was missed. It's an internal, undocumented field, so it
+//!   isn't read today.)
 //!
 //! HELPERS DON'T WAIT FOR YOU
 //!   A helper agent (a session started by another session, see helpers.rs)
