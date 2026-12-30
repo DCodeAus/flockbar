@@ -17,6 +17,10 @@ and each release on GitHub also lists the pull requests it includes.
   was looked up on PATH, where a look-alike could stand in for it.
 - **Refresh now** in the menu bar / tray app now looks again straight away,
   instead of waiting for the next regular update.
+- `install.sh` can now update flockbar while it's running (for example in
+  `--watch` mode): it swaps the new file into place instead of copying over
+  the old one. On Windows, `install.ps1` says to close it first instead of
+  stopping with Windows' own error.
 
 ## [0.1.0] - 2026-12-30
 
