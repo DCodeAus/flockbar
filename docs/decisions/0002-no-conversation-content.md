@@ -12,8 +12,9 @@ hold people's code, prompts and sometimes secrets.
 
 ## Decision
 
-Flockbar reads only the process list and the small `.json` status files in
-`~/.claude/sessions` (a session's name, status and folder). It never opens
+To learn about sessions, Flockbar reads only the process list and the
+small `.json` status files in `~/.claude/sessions` (a session's name, status
+and folder). It never opens
 conversation transcripts, `.key` files or any credentials.
 
 ## Why

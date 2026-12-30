@@ -1,8 +1,7 @@
 # Changelog
 
 Notable changes to Flockbar, newest first. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version
-numbers follow [Semantic Versioning](https://semver.org/). Every merged
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Every merged
 change is released automatically (see [CONTRIBUTING.md](CONTRIBUTING.md#how-changes-become-releases)),
 and each release on GitHub also lists the pull requests it includes.
 
