@@ -609,7 +609,9 @@ fn scan(dir: &Path) -> Vec<FileFacts> {
         let pid = path
             .file_stem()
             .and_then(|s| s.to_str())
-            .and_then(|s| s.parse().ok());
+            // The same strict rule as the session list ("42", not "0042" or
+            // "+42"), so the doctor and the list agree on which files count.
+            .and_then(sessions::pid_from_stem);
         let oversized = entry
             .metadata()
             .map(|m| m.len() > sessions::MAX_FILE_BYTES)

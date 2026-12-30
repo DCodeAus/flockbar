@@ -484,7 +484,7 @@ what each app lets other programs do:
 |-----|--------------|-----|
 | **iTerm** | Exact tab | AppleScript: find the session whose `tty` is `/dev/ttys004`, select it |
 | **Terminal** | Exact tab | AppleScript: find the tab whose `tty` matches, select it |
-| **Ghostty** | Exact tab when the title matches, otherwise the app | AppleScript: find the one terminal whose title is the session's name |
+| **Ghostty** | Exact tab when the title matches, otherwise the app | AppleScript: first a tab whose title is exactly the session's name (after Ghostty's status mark), otherwise the one tab whose title ends with it; case-sensitive |
 | **tmux** (any system, also over SSH) | Right pane, then its terminal | `tmux select-window` / `select-pane`, and `switch-client` if no terminal shows that tmux session yet |
 | **Any other Mac app** (VS Code, Cursor, Claude desktop...) | The app | `open -a /Applications/That.app` |
 | **Windows** | The app's window | Windows' `AppActivate` for the app's PID |

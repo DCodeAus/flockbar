@@ -45,7 +45,8 @@ its boundaries helps you judge reports, and judge whether to trust it.
   process ids (`wmctrl -lp` or `xdotool search --pid`);
 - when you run `flockbar doctor`: the same things again, plus the menu bar
   app's settings file (only its on/off switches are shown), how many days
-  the optional timeline holds (never what's in them), whether its lock
+  the optional timeline holds and how many of its lines couldn't be read
+  (only those counts, never what's in them), whether its lock
   file and `Flockbar.app` exist, and on Windows its "start at sign-in" entry
   in the registry (`reg query`). The report counts Claude Code's status files
   and says why any were ignored, but never prints their contents or anyone's
@@ -77,7 +78,11 @@ started. If another program holds the port, the server is listed as
 "models unknown (port held by another program)"; if the owner can't be
 checked, "models unknown (couldn't check who owns the port)". This stops
 another program on your computer from opening the port first and feeding
-Flockbar made-up model names. It doesn't protect against a program that
+Flockbar made-up model names. There is a gap of a few milliseconds between
+this check and the request; if the server quit in exactly that moment and
+another program took the port, the worst it could do is show made-up model
+names (cleaned like all shown text) until the next refresh checks again. It
+doesn't protect against a program that
 already runs as you and sets out to tamper with Flockbar itself: such a
 program could change what Flockbar shows in other ways. On macOS, `lsof`
 without admin rights only sees your own programs' sockets, so a
