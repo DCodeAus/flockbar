@@ -18,4 +18,5 @@
 - [ ] Twins kept in step: if I changed `install.sh` or `smoke-test.sh`, I changed its `.ps1` twin the same way (and the other way round)
 - [ ] New code and scripts have plain-English comments (file header; script header sections)
 - [ ] README, docs/HOW-IT-WORKS.md and SECURITY.md updated if behaviour changed
+- [ ] Added a line under Unreleased in CHANGELOG.md (if users will notice the change)
 - [ ] No reading of `.key` files or conversation content; other programs only via `procs::run`; network only to 127.0.0.1

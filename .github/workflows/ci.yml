@@ -23,6 +23,9 @@
 #  7. measure test coverage (how much of the code the tests run) on Linux
 #     and print a summary table; for information only, it never fails the
 #     build
+# Downloaded libraries and compiled code are cached between runs to save
+# time (see "Cache the build"). Releases (release.yml) never use the cache:
+# they always build from scratch.
 name: ci
 
 on:
@@ -63,6 +66,17 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
+
+      # Keeps the downloaded libraries and the compiled build between runs,
+      # so a run only rebuilds what changed instead of starting from
+      # scratch. Each system gets its own copy. Only runs on main save a
+      # new copy; pull requests reuse main's, which keeps the cache small
+      # and means a pull request can't change what main starts from.
+      - name: Cache the build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Formatting
         run: cargo fmt --check
@@ -195,6 +209,13 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component llvm-tools-preview
           rustup default stable
+
+      # Same cache as in the test job above, kept separately because a
+      # coverage build is compiled differently.
+      - name: Cache the build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-llvm-cov
         run: cargo install --locked cargo-llvm-cov --version 0.9.4

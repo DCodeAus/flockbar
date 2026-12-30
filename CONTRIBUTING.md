@@ -12,6 +12,12 @@ file does. You don't need to know much Rust to fix a bug or improve the docs:
 every file starts with a plain-English header, and the comments explain why
 the code does what it does.
 
+The big choices (why Rust, why Flockbar never reads conversations, why it
+only talks to this computer) are written up as
+**[decision records](docs/decisions/README.md)**. Read those before
+proposing a change that goes against one, and add a new record when you make
+a choice like that yourself.
+
 ## Setting up
 
 1. **Install Rust.** The easiest way on any system is [rustup.rs](https://rustup.rs).
@@ -248,6 +254,10 @@ The version number comes from
 If only documentation changed since the last release (`.md` files, `docs/`,
 `LICENSE`), no release is made.
 
+If your change is one users will notice (a new feature, a fix, something
+that looks or behaves differently), add a line for it under **Unreleased**
+in [CHANGELOG.md](CHANGELOG.md), in plain English.
+
 ## Maintainer notes
 
 ### Releases
@@ -256,6 +266,12 @@ Every change merged into main is released automatically once its checks pass
 (v0.1.0, v0.1.1, …). Documentation-only changes are skipped. To start a new
 series, raise `version` in `Cargo.toml`. To release by hand: Actions ›
 release › Run workflow.
+
+Each release's notes on GitHub list its merged pull requests automatically.
+[CHANGELOG.md](CHANGELOG.md) is the human-written summary: from time to time,
+and always when starting a new series, move the lines under **Unreleased**
+into a new heading with the latest release's version and date (for example
+`## [0.2.0] - 2027-03-01`), and update the comparison links at the bottom.
 
 ### Homebrew
 
