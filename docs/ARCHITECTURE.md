@@ -212,8 +212,11 @@ be deliberate and recorded in `CHANGELOG.md`.
   `pts/N`, `ttyN`, `ttySN`; other kinds are `None`) and start time in clock
   ticks (elapsed is `/proc/uptime` minus that over `sysconf(_SC_CLK_TCK)`).
   `/proc/<pid>/cmdline` gives `args` (`[comm]` for kernel threads, as `ps`
-  shows them), and `full_exe` reads `/proc/<pid>/exe` as before. The parsers
-  are plain functions, built and tested on every system.
+  shows them), and `full_exe` reads `/proc/<pid>/exe` as before. Processes
+  in state `Z` (zombie, `<defunct>` in `ps`) or `X` are skipped: they have
+  exited, and in a container with no init they are never reaped. The parsers
+  are plain functions, built and tested on every system;
+  `linux::tests::matches_ps` (ignored) compares the result with `ps`.
 - **Fallback:** if the direct reading comes back empty, `read_with_ps` runs
   the two old `ps` calls: `pid=,ppid=,tty=,etime=,comm=` with `comm` last
   because macOS paths contain spaces, and `pid=,args=` for full command

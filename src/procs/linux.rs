@@ -3,7 +3,8 @@
 //!
 //! For each process folder /proc/<pid> we read two files:
 //!
-//! - `stat`: its short name, parent, terminal and start time.
+//! - `stat`: its short name, state, parent, terminal and start time
+//!   (a finished "zombie" process is left out: see `Stat::has_exited`).
 //! - `cmdline`: its command line.
 //!
 //! plus the `exe` link for the program's full path, as before. Nothing else
@@ -27,6 +28,19 @@ pub(crate) struct Stat {
     pub tty_nr: u32,
     /// When it started, in clock ticks since the computer started.
     pub start_ticks: u64,
+    /// One letter: "R" running, "S" sleeping, ... "Z" for a zombie.
+    pub state: char,
+}
+
+impl Stat {
+    /// A process that has finished but whose parent hasn't collected it
+    /// yet ("Z", a zombie, shown as `<defunct>` by `ps`), or one that is
+    /// being removed ("X"). It isn't running any more, so it mustn't be
+    /// listed as a session. Inside a container with no init program
+    /// (plain `docker run`), nothing ever collects these, so they pile up.
+    pub fn has_exited(&self) -> bool {
+        matches!(self.state, 'Z' | 'X')
+    }
 }
 
 /// Every process on the machine, or an empty list if /proc can't be read
@@ -61,6 +75,7 @@ pub fn read() -> Vec<super::Proc> {
         let Some(stat) = std::fs::read(format!("/proc/{pid}/stat"))
             .ok()
             .and_then(|raw| parse_stat_bytes(&raw))
+            .filter(|s| !s.has_exited())
         else {
             continue;
         };
@@ -89,6 +104,8 @@ pub(crate) fn parse_stat(text: &str) -> Option<Stat> {
     let rest: Vec<&str> = text.get(close + 1..)?.split_whitespace().collect();
     Some(Stat {
         comm,
+        // Field 3.
+        state: rest.first()?.chars().next()?,
         ppid: rest.get(1)?.parse().ok()?,
         // Field 7. A negative or odd value counts as "no terminal".
         tty_nr: rest.get(4)?.parse().unwrap_or(0),
@@ -170,7 +187,8 @@ mod tests {
                 comm: "zsh".into(),
                 ppid: 4200,
                 tty_nr: 34818,
-                start_ticks: 987654
+                start_ticks: 987654,
+                state: 'S',
             }
         );
         assert_eq!(tty_name(s.tty_nr).as_deref(), Some("pts/2"));
@@ -180,8 +198,21 @@ mod tests {
         assert_eq!(s.ppid, 1);
         assert_eq!(s.tty_nr, 0);
         assert_eq!(s.start_ticks, 55);
+        assert!(!s.has_exited());
         assert!(parse_stat("").is_none());
         assert!(parse_stat("1 (x) S 0").is_none());
+    }
+
+    #[test]
+    fn finished_processes_are_recognised() {
+        // A stand-in "codex" that has exited but hasn't been collected.
+        let z = parse_stat("5659 (codex) Z 1 5600 5600 0 -1 4227084 0 0 0 0 0 0 0 0 20 0 1 0 900 0 0").unwrap();
+        assert_eq!(z.state, 'Z');
+        assert!(z.has_exited());
+        let x = parse_stat("5 (x) X 1 5 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 9 0 0").unwrap();
+        assert!(x.has_exited());
+        let r = parse_stat("6 (claude) R 1 6 6 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 9 0 0").unwrap();
+        assert!(!r.has_exited());
     }
 
     #[test]
@@ -233,6 +264,59 @@ mod tests {
         assert_eq!(elapsed(1.0, 10_000, 100), 0);
         assert_eq!(elapsed(1.0, 10_000, 0), 0);
     }
+
+    /// Compares this reading with `ps` field by field on the real machine
+    /// (the same check procs/macos.rs has). Processes that start or stop
+    /// between the two readings are left out; every other one must match.
+    /// Run by hand on Linux: cargo test --lib linux::tests::matches_ps -- --ignored --nocapture
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn matches_ps() {
+        use std::collections::HashMap;
+        let ps: HashMap<u32, super::super::Proc> = super::super::read_with_ps()
+            .into_iter()
+            .map(|p| (p.pid, p))
+            .collect();
+        let ours: HashMap<u32, super::super::Proc> =
+            read().into_iter().map(|p| (p.pid, p)).collect();
+        println!("ps: {} processes, direct: {}", ps.len(), ours.len());
+        assert!(!ours.is_empty(), "reading /proc found nothing");
+        let mut bad = Vec::new();
+        for (pid, a) in &ps {
+            // The `ps` processes themselves, and anything that came or went.
+            // (Zombies are only in ps's list, on purpose: see has_exited.)
+            let Some(b) = ours.get(pid) else { continue };
+            if a.name == "ps" {
+                continue;
+            }
+            let mut diffs = Vec::new();
+            if a.ppid != b.ppid {
+                diffs.push(format!("ppid {} vs {}", a.ppid, b.ppid));
+            }
+            if a.tty != b.tty {
+                diffs.push(format!("tty {:?} vs {:?}", a.tty, b.tty));
+            }
+            if a.name != b.name {
+                diffs.push(format!("name {:?} vs {:?}", a.name, b.name));
+            }
+            if a.exe != b.exe {
+                diffs.push(format!("exe {:?} vs {:?}", a.exe, b.exe));
+            }
+            // `ps` shows a line break in a command line as a space.
+            let flat = b.args.replace(|c: char| c.is_control(), " ");
+            if a.args != flat {
+                diffs.push(format!("args {:?} vs {:?}", a.args, b.args));
+            }
+            if a.elapsed.abs_diff(b.elapsed) > 2 {
+                diffs.push(format!("elapsed {} vs {}", a.elapsed, b.elapsed));
+            }
+            if !diffs.is_empty() {
+                bad.push(format!("{pid}: {}", diffs.join("; ")));
+            }
+        }
+        assert!(bad.is_empty(), "differences from ps:\n{}", bad.join("\n"));
+    }
 }
 
 /// Property tests: proptest makes up hundreds of inputs and checks rules
@@ -258,7 +342,7 @@ mod props {
         fn stat_round_trips(comm in "[^\u{0}]{0,15}", ppid: u32, tty: u32, start: u64) {
             let line = format!("12 ({comm}) S {ppid} 12 12 {tty} -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {start} 0 0");
             let s = parse_stat(&line).unwrap();
-            prop_assert_eq!(s, Stat { comm, ppid, tty_nr: tty, start_ticks: start });
+            prop_assert_eq!(s, Stat { comm, ppid, tty_nr: tty, start_ticks: start, state: 'S' });
         }
     }
 }
