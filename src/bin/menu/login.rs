@@ -25,19 +25,36 @@ const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "Flockbar";
 
 /// Run Windows' own `reg.exe` (by full path, without a console window).
+/// Found the same way as every other system tool (procs::find_tool, in
+/// the Windows folder), never by bare name: that would search the current
+/// folder and PATH, where a planted `reg.exe` could run instead. If it
+/// can't be found, this fails and "Open at login" shows as unavailable.
 #[cfg(windows)]
 fn reg(args: &[&str]) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let exe = std::env::var("SystemRoot")
-        .map(|r| format!(r"{r}\System32\reg.exe"))
-        .unwrap_or_else(|_| "reg.exe".into());
+    let Some(exe) = flockbar::procs::find_tool("reg.exe") else {
+        return false;
+    };
     std::process::Command::new(exe)
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
+}
+
+/// Can "Open at login" be changed here? Only Windows can be missing what
+/// it needs (`reg.exe`, if the SystemRoot variable isn't set).
+pub fn available() -> bool {
+    #[cfg(windows)]
+    {
+        flockbar::procs::find_tool("reg.exe").is_some()
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
 }
 
 /// Will the app start at login?
@@ -137,8 +154,12 @@ fn autostart_set(on: bool) -> Result<(), String> {
     }
 }
 
-/// The menu item's text, mentioning when macOS wants you to approve it.
+/// The menu item's text, mentioning when macOS wants you to approve it,
+/// or when it can't be changed at all (see `available`).
 pub fn menu_text() -> &'static str {
+    if !available() {
+        return "Open at login (unavailable)";
+    }
     #[cfg(target_os = "macos")]
     if status() == SMAppServiceStatus::RequiresApproval {
         return "Open at login (approve in System Settings › Login Items)";

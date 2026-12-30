@@ -172,7 +172,13 @@ pub fn build_menu(
     // Start automatically when you log in (macOS's own login items, removed
     // by macOS if you drag the app to the Bin; the registry's startup list
     // on Windows; an autostart file on Linux).
-    let login = CheckMenuItem::with_id("login", login::menu_text(), true, login::is_on(), None);
+    let login = CheckMenuItem::with_id(
+        "login",
+        login::menu_text(),
+        login::available(),
+        login::is_on(),
+        None,
+    );
     let _ = settings_menu.append(&login);
     // Windows can't show text next to a tray icon, so it doesn't get this
     // one. Linux shows it as a label beside the icon, on desktops whose

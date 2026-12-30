@@ -96,6 +96,23 @@ release on GitHub also lists the pull requests it includes.
   skipped (from a newer version, or cut short by a crash), since their time
   isn't counted in the totals.
 
+- Jumping to a Ghostty tab now prefers the tab titled exactly with the
+  session's name, so a session called "tests" no longer misses its tab
+  because another is titled "Fix tests".
+- `flockbar focus` and jumping from the menu can no longer hang: every
+  program they use (AppleScript, `open`, tmux, wmctrl, xdotool,
+  PowerShell) is stopped after a few seconds and the jump says it timed out.
+- `flockbar doctor` no longer says jumping is "not supported" for a tmux
+  session on an X11 desktop without wmctrl; it does select the pane.
+- One setting of the wrong type in the tray app's settings file (say, after
+  editing it by hand) no longer resets all the others, and the file is
+  flushed to disk before it replaces the old one.
+- Unticking **Notify when an agent is waiting** now stops every
+  notification, including "couldn't jump" ones, which show at the top of
+  the menu instead.
+- On Windows, "Open at login" only ever runs `reg.exe` from the Windows
+  folder, and shows as unavailable if it can't be found.
+
 ### Security
 
 - Local model servers are only asked which models they have loaded if

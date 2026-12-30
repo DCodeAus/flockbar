@@ -3,8 +3,9 @@
 //! How exact this can be depends on the app:
 //!   * iTerm and Terminal: the exact tab, found by its terminal (tty).
 //!   * Ghostty: the exact tab when its title matches the session's name
-//!     (Claude Code sets the title to the session name), otherwise just
-//!     Ghostty itself. Ghostty's scripting can't report a tab's tty yet.
+//!     (Claude Code sets the title to the session name; see
+//!     `ghostty_title`), otherwise just Ghostty itself. Ghostty's scripting
+//!     can't report a tab's tty yet.
 //!   * tmux (any system, including over SSH): the right window and pane
 //!     are selected and a terminal showing tmux is switched to that
 //!     session, then that terminal is brought forward where possible.
@@ -27,11 +28,103 @@
 //! that pass `TmuxTarget::parse`, and a tmux client's terminal path
 //! (`/dev/...`, checked by `parse_tmux_clients`) for `switch-client -c`. Session names and folders never are,
 //! except to AppleScript as a separate argument (see platform_focus).
+//!
+//! Every program run from here has a time limit (`run_limited`), so a
+//! stuck one can't leave `flockbar focus` waiting for ever.
 
 use crate::host;
-use crate::procs::{run, run_ok, Proc};
+use crate::procs::{run_for, system_tool, Proc};
 use crate::Session;
 use std::collections::HashMap;
+use std::time::Duration;
+
+/// How long tmux, `open`, PowerShell, wmctrl or xdotool may take before
+/// we give up on it. Each normally answers in well under a second.
+const TOOL_LIMIT: Duration = Duration::from_secs(5);
+
+/// How long an AppleScript may take. Longer than TOOL_LIMIT because the
+/// first time, macOS holds the script while it asks whether Flockbar may
+/// control that app, and the person needs time to read that and answer.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const OSASCRIPT_LIMIT: Duration = Duration::from_secs(30);
+
+/// What running a program with a time limit gave.
+#[derive(Debug, PartialEq, Eq)]
+enum Ran {
+    /// It finished: whether it succeeded, and what it printed.
+    Finished { ok: bool, out: String },
+    /// It took too long, so it was stopped.
+    TimedOut,
+    /// It couldn't be started (not installed, say); why.
+    NotStarted(String),
+}
+
+/// Run `cmd` (already given its program, arguments and anything else it
+/// needs), waiting at most `limit`. What it prints is collected; its
+/// errors are thrown away. If it's still running at the deadline it's
+/// stopped. (procs::run_for does the same for tools named by name; this
+/// one takes a ready-made command, so callers can set an environment
+/// variable or, on Windows, hide the console window first.)
+fn run_limited(mut cmd: std::process::Command, limit: Duration) -> Ran {
+    use std::io::Read;
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return Ran::NotStarted(e.to_string()),
+    };
+    // Read its output on a helper thread, so a program with a lot to say
+    // can't fill the pipe and stall while we wait for it to finish.
+    let reader = child.stdout.take().map(|mut stdout| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // Too slow (or we lost track of it): stop it. Its pipe then
+            // closes, so the helper thread finishes by itself.
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ran::TimedOut;
+            }
+        }
+    };
+    let out = reader
+        .and_then(|r| r.join().ok())
+        .map(|buf| String::from_utf8_lossy(&buf).into_owned())
+        .unwrap_or_default();
+    Ran::Finished {
+        ok: status.success(),
+        out,
+    }
+}
+
+/// Like procs::run_ok (a system tool by name, arguments as a list, no
+/// shell; did it succeed?), with TOOL_LIMIT. Too slow counts as failed.
+fn run_ok_for(tool: &str, args: &[&str]) -> bool {
+    let mut cmd = std::process::Command::new(system_tool(tool));
+    cmd.args(args);
+    matches!(run_limited(cmd, TOOL_LIMIT), Ran::Finished { ok: true, .. })
+}
+
+/// The message for a program that was stopped for taking too long.
+fn timed_out(program: &str, limit: Duration) -> String {
+    format!(
+        "{program} didn't answer within {} seconds (timed out).",
+        limit.as_secs()
+    )
+}
 
 /// What happened, for a message to the user.
 #[derive(Debug, PartialEq, Eq)]
@@ -116,12 +209,13 @@ pub fn focus(s: &Session) -> Result<Focused, String> {
 ///
 /// Returns whether the window and pane were selected.
 fn tmux_select(t: &TmuxTarget, s: &mut Session) -> bool {
-    if !run_ok("tmux", &["select-window", "-t", &t.window])
-        || !run_ok("tmux", &["select-pane", "-t", &t.pane])
+    if !run_ok_for("tmux", &["select-window", "-t", &t.window])
+        || !run_ok_for("tmux", &["select-pane", "-t", &t.pane])
     {
         return false;
     }
-    let clients = parse_tmux_clients(&run("tmux", &["list-clients", "-F", CLIENT_FORMAT]));
+    let listed = run_for("tmux", &["list-clients", "-F", CLIENT_FORMAT], TOOL_LIMIT);
+    let clients = parse_tmux_clients(&listed.unwrap_or_default());
     let Some((client, switch)) = choose_client(&clients, &t.name) else {
         return true;
     };
@@ -130,7 +224,7 @@ fn tmux_select(t: &TmuxTarget, s: &mut Session) -> bool {
     // app runs this there's no "current" client to default to. If that
     // fails, no terminal shows the pane, so don't take the app from it.
     if switch
-        && !run_ok(
+        && !run_ok_for(
             "tmux",
             &["switch-client", "-c", &client.tty, "-t", &t.session],
         )
@@ -453,7 +547,7 @@ pub fn likely(s: &Session, os: &str, desktop: Desktop) -> (Likely, &'static str)
                 }
                 "Ghostty" if !s.name.is_empty() => (
                     ExactTab,
-                    "found by its tab title, if exactly one tab matches the name",
+                    "found by its tab title, if one tab clearly matches the name",
                 ),
                 _ if s
                     .host
@@ -491,6 +585,13 @@ pub fn likely(s: &Session, os: &str, desktop: Desktop) -> (Likely, &'static str)
             ),
             Display::None if tmux => (ExactTab, "selects its tmux pane"),
             Display::None => (NotSupported, "no desktop here; use tmux to jump over SSH"),
+            // `focus` still selects the pane, and reports the missing
+            // tool as a partial success (Focused::Partial).
+            Display::X11 if !desktop.window_tool && tmux => (
+                AppOnly,
+                "selects the tmux pane; install wmctrl to bring its window forward \
+                 (sudo apt install wmctrl)",
+            ),
             Display::X11 if !desktop.window_tool => {
                 (NotSupported, "install wmctrl (sudo apt install wmctrl)")
             }
@@ -515,9 +616,9 @@ fn platform_focus(s: &Session) -> Result<Focused, String> {
     // Each script receives the tty or name as an argument (argv), never
     // pasted into the script text, so odd names can't break it.
     let exact_tab = match (app, &tty) {
-        ("iTerm", Some(tty)) => osascript(ITERM, &[tty])? == "tab",
-        ("Terminal", Some(tty)) => osascript(TERMINAL, &[tty])? == "tab",
-        ("Ghostty", _) if !s.name.is_empty() => osascript(GHOSTTY, &[&s.name])? == "tab",
+        ("iTerm", Some(tty)) => osascript(ITERM, &[tty])?.trim() == "tab",
+        ("Terminal", Some(tty)) => osascript(TERMINAL, &[tty])?.trim() == "tab",
+        ("Ghostty", _) if !s.name.is_empty() => ghostty_tab(&s.name)?,
         _ => false,
     };
     if exact_tab {
@@ -532,32 +633,45 @@ fn platform_focus(s: &Session) -> Result<Focused, String> {
         .as_deref()
         .and_then(host::app_bundle_path)
         .ok_or_else(|| format!("Couldn't find the app for this session ({}).", s.host.label))?;
-    let ok = std::process::Command::new(crate::procs::system_tool("open"))
-        .args(["-a", &bundle])
-        .status()
-        .map(|st| st.success())
-        .unwrap_or(false);
-    if ok {
-        Ok(Focused::App(app.to_string()))
-    } else {
-        Err(format!("Couldn't bring {app} to the front."))
+    let mut open = std::process::Command::new(system_tool("open"));
+    open.args(["-a", &bundle]);
+    match run_limited(open, TOOL_LIMIT) {
+        Ran::Finished { ok: true, .. } => Ok(Focused::App(app.to_string())),
+        Ran::TimedOut => Err(timed_out("open", TOOL_LIMIT)),
+        _ => Err(format!("Couldn't bring {app} to the front.")),
     }
 }
 
+/// Ghostty: pick the tab for session `name` from the tabs' titles (in
+/// Rust, see `ghostty_title`), then focus the one tab with that title.
+/// Whether it did.
+#[cfg(target_os = "macos")]
+fn ghostty_tab(name: &str) -> Result<bool, String> {
+    let listed = osascript(GHOSTTY_TITLES, &[])?;
+    let titles: Vec<&str> = listed
+        .strip_suffix('\n')
+        .unwrap_or(&listed)
+        .lines()
+        .collect();
+    match ghostty_title(&titles, name) {
+        Some(title) => Ok(osascript(GHOSTTY_FOCUS, &[title])?.trim() == "tab"),
+        None => Ok(false),
+    }
+}
+
+/// Run an AppleScript with arguments and return what it printed (as it
+/// printed it), "" if it failed, or an error if it couldn't run in time.
 #[cfg(target_os = "macos")]
 fn osascript(script: &str, args: &[&str]) -> Result<String, String> {
-    let out = std::process::Command::new(crate::procs::system_tool("osascript"))
-        .arg("-e")
-        .arg(script)
-        .args(args)
-        .output()
-        .map_err(|e| format!("Couldn't run osascript: {e}"))?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    } else {
+    let mut cmd = std::process::Command::new(system_tool("osascript"));
+    cmd.arg("-e").arg(script).args(args);
+    match run_limited(cmd, OSASCRIPT_LIMIT) {
+        Ran::Finished { ok: true, out } => Ok(out),
         // Most often: permission to control the app was declined. Fall
         // back to bringing the app forward rather than failing outright.
-        Ok(String::new())
+        Ran::Finished { ok: false, .. } => Ok(String::new()),
+        Ran::TimedOut => Err(timed_out("AppleScript (osascript)", OSASCRIPT_LIMIT)),
+        Ran::NotStarted(e) => Err(format!("Couldn't run osascript: {e}")),
     }
 }
 
@@ -604,19 +718,75 @@ on run argv
 end run
 "#;
 
-/// Ghostty titles look like "✳ Session name": a status symbol, a space,
-/// then the name. Only jump when exactly one tab matches, so two sessions
-/// with similar names never send you to the wrong one.
+/// A Ghostty tab title without the status symbol Claude Code puts in
+/// front ("✳ Fix tests" -> "Fix tests"): one character that isn't a letter
+/// or digit, then a space. Other titles are returned as they are.
+pub fn strip_status(title: &str) -> &str {
+    let mut chars = title.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), Some(' ')) if !c.is_alphanumeric() => chars.as_str(),
+        _ => title,
+    }
+}
+
+/// Which of Ghostty's tab titles is session `name`'s, if one clearly is.
+/// A title that is the name exactly (after `strip_status`) wins. Only if
+/// none is does a title that ends with " name" count (some shells add the
+/// folder or command in front), and then only if exactly one does, so a
+/// session called "tests" never jumps to a tab titled "Fix tests" when a
+/// "tests" tab exists, or picks between two lookalikes. Two tabs with the
+/// same exact title: none (we can't tell them apart).
+pub fn ghostty_title<'a>(titles: &[&'a str], name: &str) -> Option<&'a str> {
+    if name.is_empty() {
+        return None;
+    }
+    let only = |found: Vec<&'a str>| (found.len() == 1).then(|| found[0]);
+    let exact: Vec<&str> = titles
+        .iter()
+        .copied()
+        .filter(|t| *t == name || strip_status(t) == name)
+        .collect();
+    if !exact.is_empty() {
+        return only(exact);
+    }
+    let suffix = format!(" {name}");
+    only(
+        titles
+            .iter()
+            .copied()
+            .filter(|t| t.ends_with(&suffix))
+            .collect(),
+    )
+}
+
+/// Every Ghostty tab's title, one per line, for `ghostty_title`.
 #[cfg(target_os = "macos")]
-const GHOSTTY: &str = r#"
+const GHOSTTY_TITLES: &str = r#"
+on run argv
+    set out to ""
+    tell application "Ghostty"
+        repeat with t in terminals
+            set out to out & (name of t) & linefeed
+        end repeat
+    end tell
+    return out
+end run
+"#;
+
+/// Focus the Ghostty tab titled exactly item 1 of argv (case and all),
+/// but only if exactly one has that title, so a tab renamed in between
+/// is never mistaken for it.
+#[cfg(target_os = "macos")]
+const GHOSTTY_FOCUS: &str = r#"
 on run argv
     set want to item 1 of argv
     tell application "Ghostty"
         set found to {}
-        repeat with t in terminals
-            set n to name of t
-            if n is want or n ends with (" " & want) then set end of found to t
-        end repeat
+        considering case
+            repeat with t in terminals
+                if (name of t) is want then set end of found to t
+            end repeat
+        end considering
         if (count of found) is 1 then
             focus (item 1 of found)
             activate
@@ -638,24 +808,23 @@ fn platform_focus(s: &Session) -> Result<Focused, String> {
     use std::os::windows::process::CommandExt;
     // No console window flashing up when this runs from the tray app.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let out = std::process::Command::new(crate::procs::system_tool("powershell.exe"))
-        .creation_flags(CREATE_NO_WINDOW)
+    let mut cmd = std::process::Command::new(system_tool("powershell.exe"));
+    cmd.creation_flags(CREATE_NO_WINDOW)
         .args([
             "-NoProfile",
             "-NonInteractive",
             "-Command",
             "if ((New-Object -ComObject WScript.Shell).AppActivate([int]$env:CS_PID)) { 'ok' }",
         ])
-        .env("CS_PID", pid.to_string())
-        .output()
-        .map_err(|e| format!("Couldn't run PowerShell: {e}"))?;
-    if String::from_utf8_lossy(&out.stdout).trim() == "ok" {
-        Ok(Focused::App(s.host.label.clone()))
-    } else {
-        Err(format!(
+        .env("CS_PID", pid.to_string());
+    match run_limited(cmd, TOOL_LIMIT) {
+        Ran::Finished { out, .. } if out.trim() == "ok" => Ok(Focused::App(s.host.label.clone())),
+        Ran::TimedOut => Err(timed_out("PowerShell", TOOL_LIMIT)),
+        Ran::NotStarted(e) => Err(format!("Couldn't run PowerShell: {e}")),
+        Ran::Finished { .. } => Err(format!(
             "Windows didn't let {} come to the front.",
             s.host.label
-        ))
+        )),
     }
 }
 
@@ -707,45 +876,60 @@ fn x11_focus(s: &Session, in_tmux: bool) -> Result<Focused, String> {
         Focused::App(app.clone())
     };
 
+    // Set if a tool took too long; that's then the message shown.
+    let mut slow = None;
     if let Some(tool) = &wmctrl {
-        let windows = parse_wmctrl(&tool_output(tool.as_str(), &["-lp"]).unwrap_or_default());
+        let listed = tool_output(tool.as_str(), &["-lp"], &mut slow);
+        let windows = parse_wmctrl(&listed.unwrap_or_default());
         if let Some(id) = choose_window(&windows, &pids) {
             // The id is written out again from the number we read, never
             // passed on as the text wmctrl printed.
-            if tool_output(tool.as_str(), &["-ia", &format!("0x{id:08x}")]).is_some() {
+            let id = format!("0x{id:08x}");
+            if tool_output(tool.as_str(), &["-ia", &id], &mut slow).is_some() {
                 return Ok(done);
             }
         }
     }
     if let Some(tool) = &xdotool {
         for p in &pids {
+            // Any tool timing out (wmctrl included) most likely means the X
+            // server itself is stuck, so don't keep waiting on xdotool too.
+            if slow.is_some() {
+                break;
+            }
             let found = tool_output(
                 tool.as_str(),
                 &["search", "--onlyvisible", "--pid", &p.to_string()],
+                &mut slow,
             );
             if let Some(id) = parse_xdotool(&found.unwrap_or_default()).into_iter().next() {
-                if tool_output(tool.as_str(), &["windowactivate", &id.to_string()]).is_some() {
+                let id = id.to_string();
+                if tool_output(tool.as_str(), &["windowactivate", &id], &mut slow).is_some() {
                     return Ok(done);
                 }
             }
         }
     }
-    Err(format!(
-        "Couldn't find a window for {app} to bring forward."
-    ))
+    Err(slow.unwrap_or_else(|| format!("Couldn't find a window for {app} to bring forward.")))
 }
 
 /// Run window tool `tool` (a full path from `find_tool`) with fixed
-/// arguments, no shell, and return what it printed if it succeeded.
+/// arguments, no shell, within TOOL_LIMIT, and return what it printed if
+/// it succeeded. If it was too slow, that's noted in `slow`, so the
+/// person is told it timed out rather than that no window was found.
 #[cfg(target_os = "linux")]
-fn tool_output(tool: &str, args: &[&str]) -> Option<String> {
-    std::process::Command::new(tool)
-        .args(args)
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+fn tool_output(tool: &str, args: &[&str], slow: &mut Option<String>) -> Option<String> {
+    let mut cmd = std::process::Command::new(tool);
+    cmd.args(args);
+    match run_limited(cmd, TOOL_LIMIT) {
+        Ran::Finished { ok: true, out } => Some(out),
+        Ran::TimedOut => {
+            let name = tool.rsplit('/').next().unwrap_or(tool);
+            slow.get_or_insert_with(|| timed_out(name, TOOL_LIMIT));
+            None
+        }
+        _ => None,
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
@@ -862,9 +1046,89 @@ mod tests {
         assert_eq!(likely(&tmux, "linux", ssh).0, Likely::ExactTab);
         assert_eq!(likely(&tmux, "linux", X11).0, Likely::ExactTab);
         assert_eq!(likely(&tmux, "linux", wayland).0, Likely::AppOnly);
+        // No window tool: `focus` still selects the pane (Focused::Partial,
+        // a success), so this isn't "not supported".
+        let (got, why) = likely(&tmux, "linux", no_tool);
+        assert_eq!(got, Likely::AppOnly);
+        assert!(why.contains("tmux pane") && why.contains("wmctrl"));
         // A target that fails the check counts as no tmux at all.
         tmux.host.tmux_target = Some("my work:1.0".into());
         assert_eq!(likely(&tmux, "linux", ssh).0, Likely::NotSupported);
+    }
+
+    #[test]
+    fn ghostty_status_symbols_are_stripped() {
+        assert_eq!(strip_status("✳ Fix tests"), "Fix tests");
+        assert_eq!(strip_status("⠐ Fix tests"), "Fix tests");
+        assert_eq!(strip_status("Fix tests"), "Fix tests");
+        assert_eq!(strip_status("A tests"), "A tests");
+        assert_eq!(strip_status("✳"), "✳");
+        assert_eq!(strip_status(""), "");
+    }
+
+    #[test]
+    fn ghostty_tabs_are_matched_exactly_first() {
+        // An exact title beats one that only ends with the name.
+        let titles = ["✳ Fix tests", "✳ tests", "~/code"];
+        assert_eq!(ghostty_title(&titles, "tests"), Some("✳ tests"));
+        assert_eq!(ghostty_title(&titles, "Fix tests"), Some("✳ Fix tests"));
+        // Without the status symbol too.
+        assert_eq!(
+            ghostty_title(&["tests", "Fix tests"], "tests"),
+            Some("tests")
+        );
+        // No exact title: one that ends with the name, if only one does.
+        assert_eq!(
+            ghostty_title(&["✳ Fix tests", "zsh"], "tests"),
+            Some("✳ Fix tests")
+        );
+        assert_eq!(ghostty_title(&["Fix tests", "Run tests"], "tests"), None);
+        // Two tabs with the same title can't be told apart.
+        assert_eq!(
+            ghostty_title(&["✳ tests", "⠐ tests", "Fix tests"], "tests"),
+            None
+        );
+        // Nothing matching, no name, no tabs.
+        assert_eq!(ghostty_title(&["zsh"], "tests"), None);
+        assert_eq!(ghostty_title(&["✳ tests"], ""), None);
+        assert_eq!(ghostty_title(&[], "tests"), None);
+        // "ends with" means a whole word: "contests" isn't "tests".
+        assert_eq!(ghostty_title(&["contests"], "tests"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slow_programs_are_stopped() {
+        let sh = || std::process::Command::new(system_tool("sh"));
+        let mut quick = sh();
+        quick.args(["-c", "echo hi"]);
+        assert_eq!(
+            run_limited(quick, Duration::from_secs(10)),
+            Ran::Finished {
+                ok: true,
+                out: "hi\n".into()
+            }
+        );
+        let mut fails = sh();
+        fails.args(["-c", "exit 3"]);
+        assert!(matches!(
+            run_limited(fails, Duration::from_secs(10)),
+            Ran::Finished { ok: false, .. }
+        ));
+        let started = std::time::Instant::now();
+        let mut stuck = sh();
+        stuck.args(["-c", "exec sleep 30"]);
+        assert_eq!(
+            run_limited(stuck, Duration::from_millis(200)),
+            Ran::TimedOut
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let missing = std::process::Command::new("");
+        assert!(matches!(
+            run_limited(missing, Duration::from_secs(1)),
+            Ran::NotStarted(_)
+        ));
+        assert!(timed_out("tmux", TOOL_LIMIT).contains("timed out"));
     }
 
     #[test]
