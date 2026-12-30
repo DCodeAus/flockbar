@@ -29,6 +29,8 @@
 //!   flockbar focus <PID>   bring that session's window to the front
 //!   flockbar doctor        a health report to paste into a bug report
 //!                          (add --redact to hide session names and folders)
+//!   flockbar today         today's busy and waiting times per session, from
+//!                          the menu bar app's optional timeline (--json too)
 //!   flockbar uninstall     remove flockbar from this computer
 //!
 //! WHAT IT ASKS
@@ -131,6 +133,14 @@ enum Cmd {
         #[arg(long)]
         redact: bool,
     },
+    /// Today's summary from the optional timeline: how long each session
+    /// was busy and how long it waited for you (the menu bar / tray app
+    /// records it when you turn it on in its Settings)
+    Today {
+        /// Print JSON instead of a table
+        #[arg(short, long)]
+        json: bool,
+    },
     /// Remove flockbar from this computer (Claude Code is not touched)
     Uninstall {
         /// Don't ask "are you sure?" first
@@ -154,6 +164,7 @@ fn main() {
     match cli.command {
         Some(Cmd::Uninstall { yes }) => std::process::exit(uninstall::run(yes)),
         Some(Cmd::Focus { pid }) => std::process::exit(focus_pid(pid)),
+        Some(Cmd::Today { json }) => std::process::exit(today(json)),
         Some(Cmd::Doctor { redact }) => {
             // Symbols and colour only on a terminal that shows them, and
             // never with NO_COLOR; piped into a bug report it's plain text.
@@ -288,6 +299,100 @@ fn focus_pid(pid: u32) -> i32 {
         Err(e) => eprintln!("{}", safe_text(e)),
     }
     focus::exit_code(&result)
+}
+
+/// `flockbar today`: fold today's timeline file into a table (or JSON).
+/// It only reads: the command-line tool never records a timeline, the
+/// menu bar / tray app does (see src/timeline.rs).
+fn today(json: bool) -> i32 {
+    use flockbar::timeline;
+    let now = timeline::now();
+    let day = timeline::local_day(now);
+    let events = timeline::dir()
+        .map(|d| timeline::read_day(&d, day))
+        .unwrap_or_default();
+    // While the menu bar / tray app runs, today's file is still being
+    // written, so sessions still open count up to now. If it isn't
+    // running, they stop at the last thing it recorded.
+    let running = timeline::app_running(flockbar::doctor::lock_path().as_deref());
+    let all = timeline::summarise(&events, timeline::today_until(running, now));
+    let shown = timeline::worth_showing(all);
+    if json {
+        let out = serde_json::to_string_pretty(&shown).expect("summaries serialise");
+        println!("{out}");
+        return 0;
+    }
+    if events.is_empty() {
+        if timeline::setting_on() {
+            println!(
+                "Nothing recorded yet today. The menu bar / tray app records while it's running."
+            );
+        } else {
+            println!("The timeline is off, so there's nothing to show.");
+            println!(
+                "To keep one, open the menu bar / tray app and tick Settings > Keep a timeline \
+                 of agent activity."
+            );
+            println!(
+                "It stores only session names, project names and when each one was busy or \
+                 waiting, on this computer, for 14 days."
+            );
+        }
+        return 0;
+    }
+    println!("Today ({day})");
+    if shown.is_empty() {
+        println!("No agent turns recorded yet today.");
+        return 0;
+    }
+    let rows: Vec<[String; 7]> = shown
+        .iter()
+        .map(|s| {
+            [
+                safe_text(&timeline::label(s)).chars().take(40).collect(),
+                safe_text(&s.project).chars().take(24).collect(),
+                timeline::duration(s.busy_secs),
+                timeline::duration(s.waiting_secs),
+                s.turns.to_string(),
+                timeline::clock(s.first_seen),
+                timeline::clock(s.last_seen),
+            ]
+        })
+        .collect();
+    let head = [
+        "SESSION", "PROJECT", "BUSY", "WAITED", "TURNS", "FIRST", "LAST",
+    ];
+    let widths: Vec<usize> = (0..head.len())
+        .map(|i| {
+            rows.iter()
+                .map(|r| r[i].chars().count())
+                .chain([head[i].len()])
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let line = |cells: &[String]| {
+        cells
+            .iter()
+            .zip(&widths)
+            .map(|(c, w)| format!("{c:<w$}"))
+            .collect::<Vec<_>>()
+            .join("  ")
+            .trim_end()
+            .to_string()
+    };
+    println!("{}", line(&head.map(String::from)));
+    for r in &rows {
+        println!("{}", line(r));
+    }
+    let busy: u64 = shown.iter().map(|s| s.busy_secs).sum();
+    let waited: u64 = shown.iter().map(|s| s.waiting_secs).sum();
+    println!(
+        "Total: busy {}, waited {}. Times are approximate (checked every few seconds).",
+        timeline::duration(busy),
+        timeline::duration(waited)
+    );
+    0
 }
 
 /// How to refer to a session in a message: its name, or the tool and

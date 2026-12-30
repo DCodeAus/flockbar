@@ -23,3 +23,4 @@ replaces the old one, and change the old one's status to `Replaced by 000N`.
 | [0001](0001-rust.md) | Write Flockbar in Rust | Accepted |
 | [0002](0002-no-conversation-content.md) | Never read conversation content | Accepted |
 | [0003](0003-local-only.md) | Talk only to this computer | Accepted |
+| [0004](0004-opt-in-timeline.md) | An opt-in, local-only timeline of agent activity | Proposed |

@@ -34,6 +34,14 @@ release on GitHub also lists the pull requests it includes.
   of the menu for a minute. `flockbar focus` counts selecting the tmux pane
   as success (exit code 0) and prints why the window didn't come forward
   as a note.
+- An optional **Today timeline**, off unless you tick **Settings › Keep a
+  timeline of agent activity** in the menu bar / tray app. A **Today**
+  submenu then shows how long each session was busy today, how long it
+  waited for you and how many turns it took, and `flockbar today` (or
+  `flockbar today --json`) prints the same. Only names, project folder
+  names and times are kept, on this computer only, for 14 days.
+  **Clear timeline** deletes it, and `flockbar doctor` says whether it's on
+  and how many days it holds.
 
 ### Fixed
 

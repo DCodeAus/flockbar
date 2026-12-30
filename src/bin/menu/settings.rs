@@ -21,6 +21,9 @@ pub struct Settings {
     /// Show everything in the main menu (full session lines and machine
     /// readings) instead of in the Details submenu.
     pub show_details: bool,
+    /// Keep a timeline of agent activity (see src/timeline.rs). Off unless
+    /// you tick it; an older file without this setting loads with it off.
+    pub timeline: bool,
 }
 
 impl Default for Settings {
@@ -29,6 +32,7 @@ impl Default for Settings {
             notify_waiting: true,
             show_cpu_gpu: true,
             show_details: false,
+            timeline: false,
         }
     }
 }
@@ -105,6 +109,22 @@ mod tests {
         assert!(!s.show_details);
         let s: Settings = serde_json::from_str("{}").unwrap();
         assert!(s.notify_waiting && s.show_cpu_gpu && !s.show_details);
+    }
+
+    #[test]
+    fn the_timeline_is_off_unless_ticked() {
+        assert!(!Settings::default().timeline);
+        // A file from before the timeline existed: off.
+        let s = parse(r#"{ "notify_waiting": true, "show_cpu_gpu": false, "show_details": true }"#);
+        assert!(!s.timeline && s.show_details);
+        // Saved with it on, read back on.
+        let text = serde_json::to_string(&Settings {
+            timeline: true,
+            ..Settings::default()
+        })
+        .unwrap();
+        assert!(parse(&text).timeline);
+        assert!(!parse("not json").timeline);
     }
 
     #[test]

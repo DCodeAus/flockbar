@@ -162,6 +162,40 @@ pub fn layout(
     out
 }
 
+/// Most sessions the "Today" submenu lists.
+pub const TODAY_MAX: usize = 10;
+
+/// The "Today" submenu's lines, from the optional timeline's totals (see
+/// timeline.rs): the busiest sessions first, up to TODAY_MAX, e.g. "Add
+/// login page: busy 1h 20m, waited 25m, 6 turns". Only sessions that did
+/// at least one turn; a placeholder line when there are none yet. All
+/// greyed out (for reading, not clicking), and cleaned of control
+/// characters like every other line.
+pub fn today_lines(summaries: Vec<crate::timeline::Summary>) -> Vec<Line> {
+    let shown = crate::timeline::worth_showing(summaries);
+    if shown.is_empty() {
+        return vec![Line::info("today:none", "Nothing recorded yet today")];
+    }
+    let more = shown.len().saturating_sub(TODAY_MAX);
+    let mut lines: Vec<Line> = shown
+        .iter()
+        .take(TODAY_MAX)
+        .map(|s| {
+            Line::info(
+                format!("today:{}", s.key),
+                safe_text(&crate::timeline::summary_text(s)).into_owned(),
+            )
+        })
+        .collect();
+    if more > 0 {
+        lines.push(Line::info(
+            "today:more",
+            format!("and {more} more (flockbar today lists them all)"),
+        ));
+    }
+    lines
+}
+
 /// The text next to the icon in the menu bar. With CPU and GPU on, e.g.
 /// "2 busy · CPU 23% · GPU 87%" (see usage::status_line); with them off,
 /// just "2 busy". A low battery ("🪫6%") shows either way. Can be empty
@@ -659,6 +693,32 @@ mod tests {
         let l = layout(&[], &[], None, SIMPLE);
         assert_eq!(texts(&l.main), vec![vec!["No AI coding sessions running"]]);
         assert!(l.details.is_empty());
+    }
+
+    #[test]
+    fn today_lines_list_the_busiest_and_clean_names() {
+        use crate::timeline::Summary;
+        let sum = |key: &str, busy: u64, turns: u32| Summary {
+            key: key.into(),
+            agent: "Claude Code".into(),
+            name: format!("task {key}\u{1b}[2J"),
+            project: String::new(),
+            busy_secs: busy,
+            waiting_secs: 60,
+            turns,
+            first_seen: 0,
+            last_seen: 0,
+        };
+        assert_eq!(today_lines(vec![])[0].text, "Nothing recorded yet today");
+        // A session with no turns (a tool that doesn't report busy) is
+        // left out.
+        assert_eq!(today_lines(vec![sum("q", 0, 0)])[0].key, "today:none");
+        let many: Vec<Summary> = (0..12).map(|i| sum(&i.to_string(), 600, 1)).collect();
+        let l = today_lines(many);
+        assert_eq!(l.len(), TODAY_MAX + 1);
+        assert_eq!(l[0].text, "task 0?[2J: busy 10m, waited 1m, 1 turn");
+        assert!(l[TODAY_MAX].text.starts_with("and 2 more"));
+        assert!(l.iter().all(|x| x.jump.is_none()));
     }
 
     #[test]

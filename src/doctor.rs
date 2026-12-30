@@ -948,8 +948,9 @@ fn other_programs(models: &[ModelServer]) -> Section {
 }
 
 /// Where the menu bar app keeps its settings. Must match `settings::path`
-/// in src/bin/menu/settings.rs.
-fn settings_path() -> Option<PathBuf> {
+/// in src/bin/menu/settings.rs. (`flockbar today` uses it too, to tell
+/// whether the timeline is switched on.)
+pub fn settings_path() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     let dir = std::env::var_os("HOME")
         .map(|h| PathBuf::from(h).join("Library/Application Support/Flockbar"));
@@ -967,7 +968,7 @@ fn settings_path() -> Option<PathBuf> {
 /// The menu bar app's lock file (so only one copy runs). Must match
 /// `single_instance` in src/bin/menu/main.rs. Note it isn't the same
 /// folder as the settings on Windows (LOCALAPPDATA, not APPDATA).
-fn lock_path() -> Option<PathBuf> {
+pub fn lock_path() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     let dir = std::env::var_os("HOME")
         .map(|h| PathBuf::from(h).join("Library/Application Support/Flockbar"));
@@ -1149,6 +1150,27 @@ fn app(procs: &[Proc], os: &str, r: &Redactor) -> Section {
             Level::Info,
             "Settings: no home folder to keep them in",
         )),
+    }
+    // The optional timeline: on or off, and how many days are stored.
+    // Never what's in them.
+    if let Some(dir) = crate::timeline::dir() {
+        let days = crate::timeline::days_stored(&dir);
+        let stored = plural(days, "day", "days");
+        let shown = r.path(&plain(&dir));
+        lines.push(if crate::timeline::setting_on() {
+            Line::new(
+                Level::Info,
+                format!("Timeline: on, {stored} stored ({shown})"),
+            )
+        } else if days > 0 {
+            Line::new(
+                Level::Info,
+                format!("Timeline: off, {stored} still stored ({shown})"),
+            )
+            .hint("Clear timeline in the app's Settings deletes them")
+        } else {
+            Line::new(Level::Info, "Timeline: off (the default)")
+        });
     }
     if let Some(p) = lock_path() {
         let shown = r.path(&plain(&p));

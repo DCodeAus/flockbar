@@ -18,6 +18,7 @@
 //!   menu_layout.rs  what the menu bar app's menu says (simple or detailed)
 //!   table.rs     drawing the table for the command-line tool
 //!   text.rs      cleaning control characters out of text before it's shown
+//!   timeline.rs  the optional "today" timeline (menu app records, `flockbar today` reads)
 //!   doctor.rs    `flockbar doctor`: a health report for bug reports
 //!   desktop_entry.rs  Linux launcher and autostart files (tray app, uninstall)
 //!   fuzzing.rs   checks run on random input by the fuzz tests (fuzz/) and `cargo test`
@@ -41,6 +42,7 @@ pub mod project;
 pub mod sessions;
 pub mod table;
 pub mod text;
+pub mod timeline;
 pub mod usage;
 pub mod waiting;
 

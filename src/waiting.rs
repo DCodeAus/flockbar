@@ -82,7 +82,7 @@ impl Watcher {
 }
 
 /// Which session this is, for remembering it between refreshes.
-fn key(s: &Session) -> String {
+pub fn key(s: &Session) -> String {
     if s.session_id.is_empty() {
         format!("pid:{}", s.pid)
     } else {

@@ -17,8 +17,12 @@
 //!       session's folder, CPU, memory and process number; and local model
 //!       servers (LM Studio, Ollama, llama.cpp) that are running, with the
 //!       models they've loaded and what they're using;
+//!     * "Today" (only if you tick "Keep a timeline of agent activity" in
+//!       Settings): how long each session was busy today, and how long it
+//!       waited for you;
 //!     * "Settings": notifications, open at login, CPU and GPU in the menu
-//!       bar, and "Show details in the main menu" for the full view.
+//!       bar, "Show details in the main menu" for the full view, and the
+//!       optional timeline (off unless ticked) with "Clear timeline".
 //!   Click a session to jump straight to its window and tab. When the
 //!   sessions are in more than one project (git repository), they're
 //!   grouped under a greyed-out line naming each project.
@@ -54,6 +58,9 @@
 //!     the menu library, so it can be tested on any system.
 //!   * CPU use needs two readings to compare; the background thread keeps
 //!     one Sampler (see src/usage.rs) for the app's whole life.
+//!   * The optional timeline (src/timeline.rs) is recorded here, from the
+//!     sessions each update already brings, so it costs no extra looking.
+//!     Only this app records it; the command-line tool only reads it.
 //!   * The finding and jumping code is shared with the command-line tool
 //!     (see src/lib.rs).
 //!
@@ -71,8 +78,9 @@ mod notify;
 mod settings;
 mod view;
 
-use flockbar::menu_layout::{self, LOW_BATTERY};
+use flockbar::menu_layout::{self, Line, LOW_BATTERY};
 use flockbar::models::ModelServer;
+use flockbar::timeline::{self, Timeline};
 use flockbar::usage::{self, Machine, Sampler};
 use flockbar::{focus, snapshot, waiting, Session};
 use std::time::Duration;
@@ -214,6 +222,12 @@ fn main() {
     let mut note: Option<(String, std::time::Instant)> = None;
     // The last "couldn't jump" notification sent, so it isn't repeated.
     let mut last_sent: Option<(String, String, std::time::Instant)> = None;
+    // The optional timeline, while it's switched on, and the Today
+    // submenu's lines worked out from it (None: no Today submenu).
+    let mut recording: Option<Timeline> = None;
+    let mut today: Option<Vec<Line>> = None;
+    // The local day timeline files were last tidied for (see tidy_timeline).
+    let mut tidied: Option<timeline::Day> = None;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -224,7 +238,22 @@ fn main() {
                 if settings.notify_waiting {
                     notifier = notify::Notifier::start();
                 }
-                let (menu, s) = build_menu(&[], &[], None, &settings, notifier.is_some(), None);
+                // Old timeline files go after 14 days even with the setting
+                // off (it may have been on before).
+                tidy_timeline(&mut tidied);
+                if settings.timeline {
+                    recording = start_timeline();
+                    today = today_lines(&recording);
+                }
+                let (menu, s) = build_menu(
+                    &[],
+                    &[],
+                    None,
+                    &settings,
+                    notifier.is_some(),
+                    None,
+                    today.as_deref(),
+                );
                 let builder = TrayIconBuilder::new()
                     .with_tooltip("Flockbar")
                     .with_menu(Box::new(menu));
@@ -251,6 +280,13 @@ fn main() {
                 if live_note(&note, std::time::Instant::now()).is_none() {
                     note = None;
                 }
+                // Note what changed in the timeline, if it's being kept.
+                if let Some(tl) = &mut recording {
+                    tl.observe(&found, timeline::now());
+                    today = today_lines(&recording);
+                }
+                // Once a day, delete timeline files that are too old.
+                tidy_timeline(&mut tidied);
                 if let Some(t) = &tray {
                     view::update(
                         t,
@@ -261,6 +297,7 @@ fn main() {
                         &settings,
                         notifier.is_some(),
                         live_note(&note, std::time::Instant::now()),
+                        today.as_deref(),
                     );
                     t.set_title(Some(title(&found, &m, &settings)));
                     // Hovering shows the details. On Windows, where nothing
@@ -287,7 +324,14 @@ fn main() {
             }
 
             Event::UserEvent(AppEvent::Menu(e)) => match e.id.0.as_str() {
-                "quit" => *control_flow = ControlFlow::Exit,
+                "quit" => {
+                    // Close the timeline's open sessions, so they don't
+                    // count on while the app isn't watching.
+                    if let Some(tl) = &mut recording {
+                        tl.stop(timeline::now());
+                    }
+                    *control_flow = ControlFlow::Exit;
+                }
                 "refresh" => {
                     // Rebuild the whole menu with the update this asks for,
                     // which arrives as soon as the background thread has
@@ -338,6 +382,50 @@ fn main() {
                             &settings,
                             notifier.is_some(),
                             live_note(&note, std::time::Instant::now()),
+                            today.as_deref(),
+                        );
+                    }
+                }
+                "timeline" | "timeline_clear" => {
+                    if e.id.0 == "timeline" {
+                        settings.timeline = !settings.timeline;
+                        settings::save(&settings);
+                        if let Some(s) = &shown {
+                            s.timeline.set_checked(settings.timeline);
+                        }
+                        if settings.timeline {
+                            recording = start_timeline();
+                        } else if let Some(mut tl) = recording.take() {
+                            // Stop recording; the files stay until cleared.
+                            tl.stop(timeline::now());
+                        }
+                    } else {
+                        // Delete every day file, then (if it's on) carry on
+                        // recording from now.
+                        if let Some(dir) = timeline::dir() {
+                            timeline::clear(&dir);
+                        }
+                        if let Some(tl) = &mut recording {
+                            tl.cleared();
+                        }
+                    }
+                    if let Some(tl) = &mut recording {
+                        tl.observe(&sessions, timeline::now());
+                    }
+                    today = today_lines(&recording);
+                    // The Today submenu comes or goes: rebuild now.
+                    shown = None;
+                    if let (Some(t), Some(m)) = (&tray, &machine) {
+                        view::update(
+                            t,
+                            &mut shown,
+                            &sessions,
+                            &servers,
+                            m,
+                            &settings,
+                            notifier.is_some(),
+                            live_note(&note, std::time::Instant::now()),
+                            today.as_deref(),
                         );
                     }
                 }
@@ -400,6 +488,7 @@ fn main() {
                             &settings,
                             false,
                             live_note(&note, std::time::Instant::now()),
+                            today.as_deref(),
                         );
                     }
                 }
@@ -408,6 +497,31 @@ fn main() {
             _ => {}
         }
     });
+}
+
+/// Start keeping the timeline (None if there's no folder to keep it in).
+fn start_timeline() -> Option<Timeline> {
+    timeline::dir().map(|d| Timeline::start(d, timeline::now()))
+}
+
+/// Delete timeline files older than 14 days, at most once per local day
+/// (`tidied` remembers the last one), and only if the folder exists.
+fn tidy_timeline(tidied: &mut Option<timeline::Day>) {
+    let day = timeline::local_day(timeline::now());
+    if *tidied == Some(day) {
+        return;
+    }
+    *tidied = Some(day);
+    if let Some(dir) = timeline::dir().filter(|d| d.is_dir()) {
+        timeline::prune(&dir, day);
+    }
+}
+
+/// The Today submenu's lines, or None when the timeline is off.
+fn today_lines(recording: &Option<Timeline>) -> Option<Vec<Line>> {
+    recording
+        .as_ref()
+        .map(|tl| menu_layout::today_lines(tl.summary(timeline::now())))
 }
 
 /// The background thread's wait between updates: `period`, or less if
