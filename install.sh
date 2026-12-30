@@ -98,7 +98,7 @@ FILE="flockbar-$TARGET.tar.gz"
 #    ($SRC is the folder the program is copied from: the unpacked download,
 #    or your own build folder with FLOCKBAR_LOCAL_DIR.)
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"; rm -f "${DIR:-}/.flockbar.new"' EXIT
+trap 'rm -rf "$TMP"; rm -f "${DIR:-}/.flockbar.new" "${DIR:-}/.flockbar-menu.new"' EXIT
 
 if [ -n "$LOCAL_DIR" ]; then
   [ -f "$LOCAL_DIR/flockbar" ] || die "no flockbar in $LOCAL_DIR (FLOCKBAR_LOCAL_DIR)"
