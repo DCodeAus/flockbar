@@ -341,7 +341,13 @@ isn't run. A folder outside any repository is its own project. See
   has loaded: Ollama `GET /api/ps` (port 11434), LM Studio
   `GET /api/v1/models` (port 1234, needs its server switched on), llama.cpp
   `GET /v1/models` (its `--port`, else 9931 or 8080). Short timeouts, local
-  only, and nothing is ever started.
+  only, and nothing is ever started. Before asking, it checks who is
+  listening on the port (`lsof -nP -iTCP:<port> -sTCP:LISTEN -t` on macOS,
+  `/proc/net/tcp` plus each server process's `/proc/<pid>/fd` on Linux,
+  `netstat -ano` on Windows) and only asks if every listener is the server
+  or one of its helper processes. Otherwise the models show as unknown,
+  with "port held by another program" or "couldn't check who owns the
+  port", so another local program can't pass itself off as the server.
 - **Battery:** macOS's `pmset -g batt` (percentage, charging or not, time
   left); on Linux, `/sys/class/power_supply/BAT*`. Not shown on Windows yet.
 - **Heat:** macOS doesn't publish temperatures to normal programs, but

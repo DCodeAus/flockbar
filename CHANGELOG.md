@@ -7,6 +7,13 @@ and each release on GitHub also lists the pull requests it includes.
 
 ## [Unreleased]
 
+### Security
+
+- Local model servers are only asked which models they have loaded if
+  the server's own process is the one listening on the port. Another
+  program holding the port is shown as "models unknown (port held by
+  another program)" instead of being believed.
+
 ## [0.1.0] - 2026-12-30
 
 The first public version.

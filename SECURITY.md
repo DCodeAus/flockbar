@@ -65,9 +65,25 @@ its boundaries helps you judge reports, and judge whether to trust it.
 its own port), always at `127.0.0.1` (your own computer), with a 2-second
 limit and an 8 MB cap on the reply.
 
+Before asking, Flockbar checks which process is listening on that port
+(`lsof` on macOS, `/proc/net/tcp` and `/proc/<pid>/fd` on Linux,
+`netstat -ano` on Windows). It only asks if every listener is the server
+it found in the process list or one of the processes that server
+started. If another program holds the port, the server is listed as
+"models unknown (port held by another program)"; if the owner can't be
+checked, "models unknown (couldn't check who owns the port)". This stops
+another program on your computer from opening the port first and feeding
+Flockbar made-up model names. It doesn't protect against a program that
+already runs as you and sets out to tamper with Flockbar itself: such a
+program could change what Flockbar shows in other ways. On Linux, when a
+server runs as a separate user (as Ollama's installer sets it up) and its
+open sockets can't be read, a listener opened by that same user counts as
+the server's, since a program running as you can't open one as someone
+else.
+
 **Other programs it runs:** only built-in system tools (`ps`, `lsof`,
-`pmset`, `ioreg`, `sysctl`, `osascript`, `open`; PowerShell and `reg.exe` on
-Windows; `notify-send` for the Linux tray app's notifications, and only if
+`pmset`, `ioreg`, `sysctl`, `osascript`, `open`; PowerShell, `reg.exe` and
+`netstat.exe` on Windows; `notify-send` for the Linux tray app's notifications, and only if
 it's in a system folder), plus
 `tmux` if you use it and `docker` if it's installed (only ever to list and
 inspect containers; it never starts, stops or enters one). They're run by

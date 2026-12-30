@@ -6,6 +6,12 @@
 //! and a tiny fake server on a free port of 127.0.0.1 answers. That works
 //! the same on macOS, Linux and Windows.
 //!
+//! flockbar only asks a port that the server's own processes are
+//! listening on. Here the listener is this test program, so the tests
+//! that expect an answer list it as a helper process of the made-up
+//! server (see `find`), and one test leaves that out to check that a port
+//! held by some other program isn't asked at all.
+//!
 //! Ollama and LM Studio are always asked on fixed ports (11434 and 1234),
 //! which a real copy might be using on the machine running the tests, so
 //! their replies are tested by the parser tests in src/models.rs instead.
@@ -34,12 +40,26 @@ fn proc(pid: u32, ppid: u32, name: &str, args: &str) -> Proc {
     }
 }
 
-/// Run models::find over these processes, as lib.rs does.
+/// Run models::find over these processes, as lib.rs does, with this test
+/// program (which runs the fake servers) listed as a helper process of
+/// the first one, so the fake server's port counts as the server's own.
 fn find(procs: &[Proc]) -> Vec<ModelServer> {
+    find_with(procs, true)
+}
+
+/// As `find`, but `adopt` = false leaves this test program out of the
+/// server's processes, as if some other program held the port.
+fn find_with(procs: &[Proc], adopt: bool) -> Vec<ModelServer> {
     let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     for p in procs {
         children.entry(p.ppid).or_default().push(p.pid);
+    }
+    if let (true, Some(first)) = (adopt, procs.first()) {
+        children
+            .entry(first.pid)
+            .or_default()
+            .push(std::process::id());
     }
     models::find(procs, &by_pid, &children, &Sampler::new())
 }
@@ -79,9 +99,11 @@ fn llama_server_is_asked_on_its_own_port() {
         assert_eq!(names, ["Qwen3-8B-Q4_K_M", "tiny"]);
         assert_eq!(models[0].size_bytes, Some(5_368_709_120));
         assert_eq!(models[1].size_bytes, None);
-        assert_eq!(
-            models::describe(s),
-            "llama.cpp · Qwen3-8B-Q4_K_M (5.0 GB), tiny · CPU 0% · 0 MB"
+        // (CPU and memory are this test program's, as the server's helper.)
+        assert!(
+            models::describe(s).starts_with("llama.cpp · Qwen3-8B-Q4_K_M (5.0 GB), tiny · CPU "),
+            "{}",
+            models::describe(s)
         );
     }
     assert!(server
@@ -114,6 +136,24 @@ fn a_server_that_wont_say_is_listed_with_a_reason() {
         assert_eq!(found[0].note.as_deref(), Some("not answering"));
         assert!(models::describe(&found[0]).contains("models unknown (not answering)"));
     }
+}
+
+#[test]
+fn a_port_held_by_another_program_is_not_asked() {
+    // The fake server answers with models, but it's this test program
+    // listening, not the llama-server process (or anything it started).
+    // flockbar must not believe it: the models stay unknown and no
+    // request is sent at all.
+    let server = FakeServer::start(two_models);
+    let args = format!("llama-server --port {}", server.port);
+    let found = find_with(&[proc(BOGUS_PID, 1, "llama-server", &args)], false);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].models, None);
+    assert_eq!(
+        found[0].note.as_deref(),
+        Some("port held by another program")
+    );
+    assert!(server.paths.lock().unwrap().is_empty(), "nothing was asked");
 }
 
 #[test]

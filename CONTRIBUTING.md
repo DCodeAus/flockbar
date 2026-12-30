@@ -152,7 +152,9 @@ the same comments.
 - When a value goes to PowerShell or AppleScript, pass it as a separate
   argument or an environment variable. Never paste it into the script text.
 - The only network traffic allowed is to `127.0.0.1` (this computer), with a
-  timeout, and only to servers that are already running. Nothing leaves the
+  timeout, and only to servers that are already running, after checking
+  that the server's own process is the one listening on the port (see
+  `check_port` in [src/models.rs](src/models.rs)). Nothing leaves the
   computer.
 - Flockbar only reads. It must never start, stop or type into a session.
 

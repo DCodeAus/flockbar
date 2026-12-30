@@ -249,6 +249,14 @@ pub fn system_tool(name: &str) -> String {
             return format!("{}\\System32\\reg.exe", root.to_string_lossy());
         }
     }
+    // Windows' own netstat, used to check which program is listening on a
+    // local model server's port (models.rs).
+    #[cfg(windows)]
+    if name.eq_ignore_ascii_case("netstat.exe") {
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            return format!("{}\\System32\\netstat.exe", root.to_string_lossy());
+        }
+    }
     name.to_string()
 }
 

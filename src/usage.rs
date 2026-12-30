@@ -177,7 +177,7 @@ impl Sampler {
 
 /// `pid` and every process below it, except those in `skip` and what they
 /// started. `pid` itself is always included, even if it's in `skip`.
-fn tree_pids(
+pub(crate) fn tree_pids(
     pid: u32,
     children: &HashMap<u32, Vec<u32>>,
     skip: &std::collections::HashSet<u32>,

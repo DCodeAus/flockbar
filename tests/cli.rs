@@ -434,11 +434,15 @@ fn llama_reply(path: &str) -> String {
 }
 
 #[test]
-fn llama_server_models_are_listed_under_the_table() {
-    // A stand-in called llama-server started with --port pointing at our
-    // fake server. Only the compiled stand-in ignores the extra arguments
-    // (ping and sleep would refuse them), so elsewhere this is covered by
-    // tests/models.rs through the library instead.
+fn a_fake_model_server_on_someone_elses_port_is_not_believed() {
+    // A stand-in called llama-server started with --port pointing at a
+    // fake server. The fake server answers with a model, but it runs in
+    // this test program, not in the llama-server process, which is exactly
+    // what a program pretending to be a model server would look like. So
+    // flockbar lists the server without asking it anything. (Answers from
+    // the real server's own port are checked in tests/models.rs.) Only
+    // the compiled stand-in ignores the extra arguments (ping and sleep
+    // would refuse them), so elsewhere this is skipped.
     if !stand_ins_take_any_arguments() {
         eprintln!("skipping: stand-ins here can't take --port");
         return;
@@ -454,15 +458,13 @@ fn llama_server_models_are_listed_under_the_table() {
         return;
     }
     let out = scene.table_until(&["--agent", "amp"], |o| {
-        o.contains("llama.cpp · flockbar-it-model (1 MB)")
+        o.contains("llama.cpp · models unknown (port held by another program)")
     });
     assert!(out.contains("\nLocal models\n"), "{out}");
-    assert!(server
-        .paths
-        .lock()
-        .unwrap()
-        .iter()
-        .all(|p| p == "/v1/models"));
+    assert!(!out.contains("flockbar-it-model"), "{out}");
+    // (Whether the fake server was asked isn't checked here: an older
+    // Flockbar app running on the same computer sees the stand-in too, and
+    // may ask. tests/models.rs checks that with a made-up process instead.)
 }
 
 // ---------------------------------------------------------------------------
