@@ -590,6 +590,7 @@ dependencies = [
  "criterion",
  "ctrlc",
  "enable-ansi-support",
+ "libc",
  "objc2",
  "objc2-foundation",
  "objc2-service-management",

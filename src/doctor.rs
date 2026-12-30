@@ -521,7 +521,7 @@ fn finding(procs: &[Proc], found: &[Session]) -> Section {
                 if cfg!(windows) {
                     "Windows didn't answer; try again, or from a new terminal window"
                 } else {
-                    "Flockbar runs the system's `ps` command; check /bin/ps works"
+                    "Flockbar asks the system, then falls back to the `ps` command; check /bin/ps works"
                 },
             ),
         );

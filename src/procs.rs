@@ -1,7 +1,10 @@
 //! Reading the process list: which programs are running, who started them,
 //! and which of them are Claude Code.
 //!
-//! macOS and Linux: we run the built-in `ps` command.
+//! macOS: we ask the system directly (procs/macos.rs), the same way `ps`
+//! does, without starting `ps`.
+//! Linux: we read /proc directly (procs/linux.rs).
+//! On either, if that fails we fall back to running the built-in `ps`.
 //! Windows: there is no `ps`, so we ask Windows directly through the
 //! `sysinfo` library.
 
@@ -31,12 +34,39 @@ pub struct Proc {
     pub args: String,
 }
 
-/// Run `ps` and return every process on the machine.
+// Its parsing is plain text handling, so it's also built for tests on
+// every system.
+#[cfg(any(target_os = "linux", test))]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+
+/// Every process on the machine.
 ///
-/// We use `ps` (on every Mac and Linux box) rather than a library because it
-/// sees every app's processes and also gives us the terminal (tty).
+/// On macOS and Linux this asks the system directly: starting `ps` twice
+/// every refresh used more CPU than everything else Flockbar does (see
+/// docs/PERFORMANCE.md). If that comes back empty (it shouldn't), `ps` is
+/// run instead, so the list is never lost.
 #[cfg(unix)]
 pub fn read_process_table() -> Vec<Proc> {
+    #[cfg(target_os = "macos")]
+    let direct = macos::read();
+    #[cfg(target_os = "linux")]
+    let direct = linux::read();
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let direct = Vec::new();
+    if !direct.is_empty() {
+        return direct;
+    }
+    read_with_ps()
+}
+
+/// Run `ps` and return every process on the machine. The fallback when the
+/// system can't be asked directly. We use `ps` (on every Mac and Linux box)
+/// because it sees every app's processes and also gives us the terminal
+/// (tty).
+#[cfg(unix)]
+pub(crate) fn read_with_ps() -> Vec<Proc> {
     // First call: the short columns, with the program last because its path
     // can contain spaces ("Visual Studio Code.app"). `-A` = all processes,
     // `-ww` = don't cut long lines short.
@@ -129,16 +159,32 @@ pub(crate) fn parse_ps_line(line: &str, args: &HashMap<u32, String>) -> Option<P
     };
     let elapsed = parse_etime(it.next()?)?;
     let comm = it.collect::<Vec<_>>().join(" ");
-    let name = comm.rsplit('/').next().unwrap_or(&comm).to_string();
-    Some(Proc {
+    let args = args.get(&pid).cloned().unwrap_or_default();
+    Some(from_parts(pid, ppid, tty, elapsed, &comm, args))
+}
+
+/// Build a Proc on macOS or Linux, the same way whether the details came
+/// from `ps` or straight from the system. `comm` is the program as `ps -o
+/// comm` shows it: on macOS the first word of its command line ("claude",
+/// "-/bin/zsh", or a full path), on Linux a short name ("claude").
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn from_parts(
+    pid: u32,
+    ppid: u32,
+    tty: Option<String>,
+    elapsed: u64,
+    comm: &str,
+    args: String,
+) -> Proc {
+    Proc {
         pid,
         ppid,
         tty,
         elapsed,
-        exe: full_exe(pid, &comm),
-        name,
-        args: args.get(&pid).cloned().unwrap_or_default(),
-    })
+        exe: full_exe(pid, comm),
+        name: comm.rsplit('/').next().unwrap_or(comm).to_string(),
+        args,
+    }
 }
 
 /// The program's full path. macOS `ps` already gives it; Linux `ps` only

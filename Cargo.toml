@@ -48,6 +48,11 @@ codegen-units = 1
 [target."cfg(windows)".dependencies]
 enable-ansi-support = "0.3.1"
 
+# Reading the process list straight from the system on macOS and Linux
+# (src/procs/), instead of running `ps`. Already used by other dependencies.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # "Open at login" in the menu bar app (macOS 13+ login items).
 objc2-service-management = { version = "0.3.2", optional = true }
