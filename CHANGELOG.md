@@ -82,6 +82,19 @@ release on GitHub also lists the pull requests it includes.
   Notepad (with a byte order mark), instead of quietly using the defaults.
 - Release numbering copes with short versions such as `0.2` and test
   versions such as `1.0.0-rc.1` in `Cargo.toml`.
+- On macOS, the heat reading is left out (and `flockbar doctor` says it
+  couldn't be read) when `pmset` fails or prints something unexpected,
+  instead of showing "Thermal normal".
+- On Linux, a battery that reports more than 100% now shows as 100%.
+- LM Studio set to require an API token now shows as "models unknown
+  (needs an API token)" instead of "server off".
+- The menu bar / tray app now always rebuilds its menu when the list of
+  sessions or projects changes shape. A folder name containing `,`, `|`,
+  `#` or `>` could make it keep the old menu and put text on the wrong
+  lines.
+- `flockbar doctor` now says how many lines of the optional timeline were
+  skipped (from a newer version, or cut short by a crash), since their time
+  isn't counted in the totals.
 
 ### Security
 

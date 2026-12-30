@@ -363,7 +363,13 @@ isn't run. A folder outside any repository is its own project. See
   or one of its helper processes. Otherwise the models show as unknown,
   with "port held by another program" or "couldn't check who owns the
   port", so another local program can't pass itself off as the server.
-  For LM Studio, a port held by either the app or `llmster` counts. The
+  There's a gap of a few milliseconds between that check and the request:
+  if the server quit in exactly that moment and another program took the
+  port, that program would be asked instead. The worst it could do is show
+  made-up model names (cleaned of control characters, like everything
+  shown) until the next refresh checks again. If LM Studio is set to
+  require an API token, it refuses the request and shows "models unknown
+  (needs an API token)". For LM Studio, a port held by either the app or `llmster` counts. The
   name `llmster` comes from LM Studio's own `lms` tool and hasn't been
   checked against a running copy; if a version runs its server under
   another name, it shows as "port held by another program".
@@ -378,9 +384,12 @@ isn't run. A folder outside any repository is its own project. See
   aren't listed at all.
 - **Battery:** macOS's `pmset -g batt` (percentage, charging or not, time
   left); on Linux, `/sys/class/power_supply/BAT*`. Not shown on Windows yet.
+  A reading over 100% (some worn batteries report one) shows as 100%.
 - **Heat:** macOS doesn't publish temperatures to normal programs, but
   `pmset -g therm` reports when it has recorded a thermal warning (it's
-  slowing the chip down to cool it). "Normal" means none.
+  slowing the chip down to cool it). "Normal" means none. If `pmset`
+  fails or prints something unrecognised, the heat is left out rather
+  than shown as normal (and `flockbar doctor` says it couldn't be read).
 - **Memory pressure:** macOS's own measure of whether it's running short of
   memory (`sysctl kern.memorystatus_vm_pressure_level`): normal, warning or
   critical. More useful than "GB used", because macOS deliberately fills
@@ -630,7 +639,9 @@ same code for steps 1–7. What's different is how it runs:
   only ever added to the end of that day's file (`2026-12-30.jsonl`), each
   in one write: the append-only log of Designing Data-Intensive
   Applications, chapter 3. So a crash leaves at most one broken last line,
-  which the reader skips. To show the **Today** submenu, `summarise` folds
+  which the reader skips. It also skips kinds of line it doesn't know, so
+  a file written by a newer version still reads in an older one;
+  `flockbar doctor` says how many lines were skipped, if any. To show the **Today** submenu, `summarise` folds
   the day's lines into totals per session: busy time, waiting time (idle
   after a busy turn, until the next turn or the end), turns, and first and
   last seen. Sessions still open count up to now; a run that crashed is
@@ -746,7 +757,8 @@ Docker is installed and running, its list of containers and the programs in
 them (`docker ps`, `docker top`, `docker inspect`);
 Ghostty/iTerm/Terminal tab titles and ttys (only when you ask it to jump);
 with `flockbar doctor`, the menu bar app's settings switches, how many days
-the optional timeline holds (not what's in them) and, on Windows, its
+the optional timeline holds and how many of its lines couldn't be read
+(only the counts, not what's in them) and, on Windows, its
 "start at sign-in" registry entry; with `flockbar today`, the optional
 timeline's own files.
 
@@ -786,6 +798,9 @@ a vulnerability.
   helper agents); only helpers with a process of their own are.
 - **CPU per session is the session plus everything it started**, measured
   over the last refresh, so a short burst between refreshes can be missed.
+- **A very quick finish can go unnoticed**: "waiting for you" is noticed by
+  looking every few seconds, so a turn that ends and a new one that starts
+  between two looks sends no notification (you were already there).
 - **The today timeline is approximate**: it's only recorded while the menu
   bar / tray app runs, the app looks every few seconds, other tools than
   Claude Code show no turns, and a turn past midnight counts in both days.

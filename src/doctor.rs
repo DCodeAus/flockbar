@@ -427,6 +427,36 @@ pub fn count_by_tool(sessions: &[Session]) -> String {
         .join(", ")
 }
 
+/// A line about timeline lines the reader skipped, if there were any. The
+/// totals in the menu and `flockbar today` leave those lines out, so this
+/// explains a total that looks short.
+fn timeline_skipped(s: crate::timeline::Skipped) -> Option<Line> {
+    if s.total() == 0 {
+        return None;
+    }
+    let mut why = Vec::new();
+    if s.newer > 0 {
+        why.push(format!("{} from a newer version of Flockbar", s.newer));
+    }
+    if s.unreadable > 0 {
+        why.push(format!("{} unreadable", s.unreadable));
+    }
+    Some(
+        Line::new(
+            Level::Info,
+            format!(
+                "Timeline: skipped {} ({})",
+                plural(s.total(), "line", "lines"),
+                why.join(", ")
+            ),
+        )
+        .hint(
+            "Their time isn't counted. Newer lines are expected after going back to an older version; \
+             an unreadable line is usually one cut short when the app was stopped suddenly",
+        ),
+    )
+}
+
 /// "1 process" / "3 processes".
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -1151,8 +1181,8 @@ fn app(procs: &[Proc], os: &str, r: &Redactor) -> Section {
             "Settings: no home folder to keep them in",
         )),
     }
-    // The optional timeline: on or off, and how many days are stored.
-    // Never what's in them.
+    // The optional timeline: on or off, how many days are stored and how
+    // many of their lines couldn't be read. Never what's in them.
     if let Some(dir) = crate::timeline::dir() {
         let days = crate::timeline::days_stored(&dir);
         let stored = plural(days, "day", "days");
@@ -1171,6 +1201,9 @@ fn app(procs: &[Proc], os: &str, r: &Redactor) -> Section {
         } else {
             Line::new(Level::Info, "Timeline: off (the default)")
         });
+        if let Some(l) = timeline_skipped(crate::timeline::skipped_lines(&dir)) {
+            lines.push(l);
+        }
     }
     if let Some(p) = lock_path() {
         let shown = r.path(&plain(&p));
@@ -1195,6 +1228,28 @@ fn app(procs: &[Proc], os: &str, r: &Redactor) -> Section {
 mod tests {
     use super::*;
     use crate::procs::fake;
+
+    #[test]
+    fn skipped_timeline_lines_are_reported_only_when_there_are_some() {
+        use crate::timeline::Skipped;
+        assert!(timeline_skipped(Skipped::default()).is_none());
+        let l = timeline_skipped(Skipped {
+            newer: 3,
+            unreadable: 1,
+        })
+        .unwrap();
+        assert_eq!(
+            l.text,
+            "Timeline: skipped 4 lines (3 from a newer version of Flockbar, 1 unreadable)"
+        );
+        assert!(l.hint.is_some());
+        let l = timeline_skipped(Skipped {
+            newer: 0,
+            unreadable: 2,
+        })
+        .unwrap();
+        assert_eq!(l.text, "Timeline: skipped 2 lines (2 unreadable)");
+    }
 
     #[test]
     fn linux_jumping_lines() {
