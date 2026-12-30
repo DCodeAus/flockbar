@@ -75,7 +75,10 @@ checked, "models unknown (couldn't check who owns the port)". This stops
 another program on your computer from opening the port first and feeding
 Flockbar made-up model names. It doesn't protect against a program that
 already runs as you and sets out to tamper with Flockbar itself: such a
-program could change what Flockbar shows in other ways. On Linux, when a
+program could change what Flockbar shows in other ways. On macOS, `lsof`
+without admin rights only sees your own programs' sockets, so a
+listener opened by another user account on the computer isn't seen. On
+Linux, when a
 server runs as a separate user (as Ollama's installer sets it up) and its
 open sockets can't be read, a listener opened by that same user counts as
 the server's, since a program running as you can't open one as someone
