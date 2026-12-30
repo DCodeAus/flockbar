@@ -87,9 +87,10 @@ else
 fi
 FILE="flockbar-$TARGET.tar.gz"
 
-# 2. Download into a temporary folder that is cleaned up afterwards.
+# 2. Download into a temporary folder that is cleaned up afterwards (along
+#    with the half-copied new program, if a later step fails).
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+trap 'rm -rf "$TMP"; rm -f "${DIR:-}/.flockbar.new"' EXIT
 
 say "Downloading flockbar ($VERSION, $TARGET)..."
 curl -fsSL "$BASE/$FILE" -o "$TMP/$FILE" || die "download failed: $BASE/$FILE"

@@ -133,8 +133,8 @@ newer() {
 LATEST=${1#v}
 CARGO=$2
 [ -n "$CARGO" ] || die "no Cargo.toml version given"
-# Check both can be read before deciding anything. (Inside `if` below a
-# failure wouldn't stop the script, so this is done first, on its own.)
+# Check both can be read before comparing them, so a malformed version stops
+# the script here with a clear message.
 split "$CARGO"
 [ -z "$LATEST" ] || split "$LATEST"
 
