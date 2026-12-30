@@ -11,8 +11,10 @@
 //! Linux: the desktop's own notifications, through the standard
 //! `notify-send` command (package libnotify-bin on Debian and Ubuntu,
 //! libnotify elsewhere). If it isn't installed, notifications are off and
-//! the menu says so. Clicking one doesn't jump to the session (jumping
-//! isn't available on Linux yet).
+//! the menu says so. Clicking one doesn't jump to the session yet.
+//!
+//! The same notifications also say when jumping to a session didn't work
+//! (for example "Install wmctrl ..." on Linux).
 
 use super::AppEvent;
 use flockbar::Session;
@@ -291,5 +293,11 @@ impl Notifier {
     pub fn send(&self, s: &Session) {
         let (title, body) = flockbar::waiting::message(s);
         self.0.send(&title, &body, s.pid);
+    }
+
+    /// Any other message, e.g. why jumping to a session didn't work. It
+    /// isn't tied to a session (id 0), so clicking it does nothing.
+    pub fn send_note(&self, title: &str, body: &str) {
+        self.0.send(title, body, 0);
     }
 }

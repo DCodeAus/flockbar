@@ -19,6 +19,22 @@ release on GitHub also lists the pull requests it includes.
 - Every download carries a signed build record. Check one with
   `gh attestation verify <file> --repo DCodeAus/flockbar`.
 
+### Added
+
+- Jumping to a session now works on Linux. On an X11 desktop it brings the
+  terminal's window forward with `wmctrl` (or `xdotool`), and says to install
+  wmctrl if neither is there. On Wayland, which doesn't let apps bring other
+  windows forward, it explains that instead. `flockbar doctor` shows which
+  kind of desktop you have and whether those tools are installed.
+- Jumping to a session inside tmux, on any system and over SSH, now also
+  switches a terminal showing tmux to that session if none was, and brings
+  that terminal forward. tmux names are checked before they're passed on.
+- The menu bar / tray app now says when jumping to a session didn't work,
+  and why: as a notification if they're on, otherwise as a note at the top
+  of the menu for a minute. `flockbar focus` counts selecting the tmux pane
+  as success (exit code 0) and prints why the window didn't come forward
+  as a note.
+
 ### Fixed
 
 - `flockbar uninstall` no longer deletes the command from inside

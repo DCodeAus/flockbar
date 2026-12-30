@@ -40,7 +40,9 @@ its boundaries helps you judge reports, and judge whether to trust it.
   memory only as above) and each container's starting folder (`docker ps`,
   `docker top`, `docker inspect`, with a 1.5-second limit in total);
 - Ghostty, iTerm and Terminal tab titles and terminals, only when you ask it
-  to jump to a session;
+  to jump to a session; likewise tmux's list of attached terminals
+  (`tmux list-clients`) and, on Linux, the list of windows and their owners'
+  process ids (`wmctrl -lp` or `xdotool search --pid`);
 - when you run `flockbar doctor`: the same things again, plus the menu bar
   app's settings file (only its on/off switches are shown), whether its lock
   file and `Flockbar.app` exist, and on Windows its "start at sign-in" entry
@@ -70,7 +72,9 @@ limit and an 8 MB cap on the reply.
 `pmset`, `ioreg`, `sysctl`, `osascript`, `open`; PowerShell and `reg.exe` on
 Windows; `notify-send` for the Linux tray app's notifications, and only if
 it's in a system folder), plus
-`tmux` if you use it and `docker` if it's installed (only ever to list and
+`tmux` if you use it, `wmctrl` or `xdotool` on Linux if installed (only to
+list windows and bring one forward when you ask to jump), and `docker` if
+it's installed (only ever to list and
 inspect containers; it never starts, stops or enters one). They're run by
 full path from a fixed list of system folders (including Homebrew's and
 Snap's, and Docker's own install folders for `docker`), never looked up on
@@ -78,6 +82,11 @@ your PATH, so a look-alike program elsewhere on your PATH can't stand in for
 them, and with arguments passed directly (no shell), so nothing in a
 session name or path can become a command. Values handed to AppleScript or PowerShell go in as
 separate arguments or environment variables, never pasted into script text.
+When jumping to a session, the only values passed to tmux, wmctrl and
+xdotool are numbers (process and window ids, the window id written out again
+from the number Flockbar read) and tmux targets that are a plain name, a
+window number and a pane number (letters, digits, `_` and `-`, at most 100
+characters, not starting with `-`); anything else skips that step.
 
 **Text from other programs** (session names, folders, app, model and
 container names) is cleaned of control characters before it's shown in the
@@ -87,12 +96,14 @@ are shown as `?`, so a name can't clear your screen, retitle your terminal
 window, plant a clickable link or disguise itself. `--json` keeps the text
 exactly as it was, with those characters escaped by the JSON format.
 
-**Changes it can make:** bring a window to the front when you ask; turn
+**Changes it can make:** bring a window to the front when you ask (inside
+tmux, that also selects the session's window and pane, and may switch the
+terminal you used last over to that tmux session); turn
 "Open at login" on or off when you tick it (on Linux this writes or deletes
 `~/.config/autostart/flockbar.desktop`, which only starts the tray app by its
 own full path); show a notification when an
 agent is waiting (only its name, tool, app and folder, which stay on your
-computer); save its settings (the tick boxes under Settings: notifications, CPU and GPU in the
+computer), or when jumping to a session didn't work (its name and why); save its settings (the tick boxes under Settings: notifications, CPU and GPU in the
 menu bar, details in the main menu) in a small file
 (`~/Library/Application Support/Flockbar/settings.json`, or
 `%APPDATA%\Flockbar\settings.json` on Windows, `~/.config/flockbar/settings.json`
