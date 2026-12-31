@@ -264,24 +264,22 @@ fn take(
         // Only Claude Code writes status files. Trust one only if it really
         // belongs to this process (see sessions::belongs_to).
         let file = if agent.id == "claude" {
-            files
-                .get(&p.pid)
-                .filter(|f| {
-                    let ok = sessions::belongs_to(f, now_secs, p.elapsed);
-                    if !ok {
-                        // For the debug log (see debug.rs): the file name
-                        // is the process id, so it's no secret.
-                        crate::debug::log!(
-                            "status files: ignored {}.json: it says its session started {} s \
+            files.get(&p.pid).filter(|f| {
+                let ok = sessions::belongs_to(f, now_secs, p.elapsed);
+                if !ok {
+                    // For the debug log (see debug.rs): the file name
+                    // is the process id, so it's no secret.
+                    crate::debug::log!(
+                        "status files: ignored {}.json: it says its session started {} s \
                              away from when its process did, so the process id was reused",
-                            p.pid,
-                            f.started_at
-                                .map(|ms| (ms / 1000).abs_diff(now_secs.saturating_sub(p.elapsed)))
-                                .unwrap_or(0)
-                        );
-                    }
-                    ok
-                })
+                        p.pid,
+                        f.started_at
+                            .map(|ms| (ms / 1000).abs_diff(now_secs.saturating_sub(p.elapsed)))
+                            .unwrap_or(0)
+                    );
+                }
+                ok
+            })
         } else {
             None
         };
