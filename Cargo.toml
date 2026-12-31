@@ -1,6 +1,6 @@
 [package]
 name = "flockbar"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.95"
 # `cargo run` runs the command-line tool (the menu bar app needs --bin and --features menubar).
@@ -32,6 +32,11 @@ required-features = ["menubar"]
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 ctrlc = "3"
+# This computer's time zone, so the optional timeline's "today" is your
+# local day (src/timeline.rs). macOS and Linux use the system's own time
+# zone files; Windows has none, so there (only) jiff brings a copy of the
+# time zone database (tzdb-bundle-platform).
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Reads CPU and memory use (and, on Windows, the process list).
@@ -47,6 +52,11 @@ codegen-units = 1
 
 [target."cfg(windows)".dependencies]
 enable-ansi-support = "0.3.1"
+
+# Reading the process list straight from the system on macOS and Linux
+# (src/procs/), instead of running `ps`. Already used by other dependencies.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # "Open at login" in the menu bar app (macOS 13+ login items).
@@ -70,5 +80,19 @@ menubar = [
     "dep:block2",
 ]
 
+# Only for the fuzz tests in fuzz/ (see CONTRIBUTING.md): makes the
+# parsers reachable from there. Off by default; it adds nothing to the
+# programs.
+fuzzing = []
+
 [dev-dependencies]
+# Benchmarks (benches/refresh.rs, run with `cargo bench`). Only what's needed
+# to run them from cargo: no charts, no parallel analysis.
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+
+# The in-memory steps of a refresh, on made-up process lists (see
+# docs/PERFORMANCE.md). `harness = false` lets criterion run them.
+[[bench]]
+name = "refresh"
+harness = false

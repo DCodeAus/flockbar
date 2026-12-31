@@ -6,8 +6,6 @@ Please **don't open a public issue** for a security problem.
 
 Report it privately through GitHub instead: on this repository, go to
 **Security › Report a vulnerability**. That sends it only to the maintainer.
-(This option appears once the repository is public; until then, contact
-the maintainer through GitHub.)
 Include what you found, how to reproduce it, and what an attacker could do
 with it.
 
@@ -40,13 +38,20 @@ its boundaries helps you judge reports, and judge whether to trust it.
   memory only as above) and each container's starting folder (`docker ps`,
   `docker top`, `docker inspect`, with a 1.5-second limit in total);
 - Ghostty, iTerm and Terminal tab titles and terminals, only when you ask it
-  to jump to a session;
+  to jump to a session; likewise tmux's list of attached terminals
+  (`tmux list-clients`) and, on Linux, the list of windows and their owners'
+  process ids (`wmctrl -lp` or `xdotool search --pid`);
 - when you run `flockbar doctor`: the same things again, plus the menu bar
-  app's settings file (only its on/off switches are shown), whether its lock
+  app's settings file (only its on/off switches are shown), how many days
+  the optional timeline holds and how many of its lines couldn't be read
+  (only those counts, never what's in them), whether its lock
   file and `Flockbar.app` exist, and on Windows its "start at sign-in" entry
   in the registry (`reg query`). The report counts Claude Code's status files
   and says why any were ignored, but never prints their contents or anyone's
-  command line.
+  command line;
+- on Windows, when the tray app starts its notifications: its own
+  `flockbar:` link and notification identity entries in the registry
+  (`reg query`), to check they open this same copy.
 
 **It never:**
 
@@ -65,20 +70,60 @@ its boundaries helps you judge reports, and judge whether to trust it.
 
 **Network:** the only connections are to local model servers that are
 **already running** (LM Studio on port 1234, Ollama on 11434, llama.cpp on
-its own port), always at `127.0.0.1` (your own computer), with a 2-second
-limit and an 8 MB cap on the reply.
+its own port), always at `127.0.0.1` (your own computer), with time
+limits (0.3 seconds to connect, 2 seconds for the whole reply) and an 8 MB
+cap on the reply.
 
-**Other programs it runs:** only built-in system tools (`ps`, `lsof`,
-`pmset`, `ioreg`, `sysctl`, `osascript`, `open`; PowerShell and `reg.exe` on
-Windows; `notify-send` for the Linux tray app's notifications, and only if
+Before asking, Flockbar checks which process is listening on that port
+(`lsof` on macOS, `/proc/net/tcp`, `/proc/net/tcp6` and `/proc/<pid>/fd` on Linux,
+`netstat -ano` on Windows). It only asks if every listener is the server
+it found in the process list or one of the processes that server
+started. If another program holds the port, the server is listed as
+"models unknown (port held by another program)"; if the owner can't be
+checked, "models unknown (couldn't check who owns the port)". This stops
+another program on your computer from opening the port first and feeding
+Flockbar made-up model names. There is a gap of a few milliseconds between
+this check and the request; if the server quit in exactly that moment and
+another program took the port, the worst it could do is show made-up model
+names (cleaned like all shown text) until the next refresh checks again. It
+doesn't protect against a program that
+already runs as you and sets out to tamper with Flockbar itself: such a
+program could change what Flockbar shows in other ways. On macOS, `lsof`
+without admin rights only sees your own programs' sockets, so a
+listener opened by another user account on the computer isn't seen. On
+Linux, when a
+server runs as a separate user (as Ollama's installer sets it up) and its
+open sockets can't be read, a listener opened by that same user counts as
+the server's, since a program running as you can't open one as someone
+else.
+
+**Other processes' environment variables:** on macOS the kernel returns a
+process's environment variables in the same buffer as its command line;
+Flockbar reads only the command-line part and wipes the buffer after use.
+
+**Other programs it runs:** only built-in system tools (`ps`, only if
+reading the process list directly fails; `lsof`,
+`pmset`, `ioreg`, `sysctl`, `osascript`, `open`; PowerShell, `reg.exe` and
+`netstat.exe` on Windows; `notify-send` for the Linux tray app's notifications, and only if
 it's in a system folder), plus
-`tmux` if you use it and `docker` if it's installed (only ever to list and
+`tmux` if you use it, `wmctrl` or `xdotool` on Linux if installed (only to
+list windows and bring one forward when you ask to jump), and `docker` if
+it's installed (only ever to list and
 inspect containers; it never starts, stops or enters one). They're run by
-full path from the system folders (and Docker's own install folders for
-`docker`), so a look-alike program elsewhere on your PATH can't stand in for
+full path from a fixed list of system folders (including Homebrew's and
+Snap's, and Docker's own install folders for `docker`), never looked up on
+your PATH, so a look-alike program elsewhere on your PATH can't stand in for
 them, and with arguments passed directly (no shell), so nothing in a
 session name or path can become a command. Values handed to AppleScript or PowerShell go in as
 separate arguments or environment variables, never pasted into script text.
+When jumping to a session, the only values passed to tmux, wmctrl and
+xdotool are numbers (process and window ids, the window id written out again
+from the number Flockbar read), tmux targets that are a plain name, a
+window number and a pane number (letters, digits, `_` and `-`, at most 100
+characters, not starting with `-`, with `=` put in front by Flockbar so tmux
+matches the name exactly), and the terminal path of an attached tmux
+client (`/dev/` then letters, digits, `/`, `_`, `.` or `-`, no `..`) for
+`tmux switch-client -c`; anything else skips that step.
 
 **Text from other programs** (session names, folders, app, model and
 container names) is cleaned of control characters before it's shown in the
@@ -88,13 +133,16 @@ are shown as `?`, so a name can't clear your screen, retitle your terminal
 window, plant a clickable link or disguise itself. `--json` keeps the text
 exactly as it was, with those characters escaped by the JSON format.
 
-**Changes it can make:** bring a window to the front when you ask; turn
+**Changes it can make:** bring a window to the front when you ask (inside
+tmux, that also selects the session's window and pane, and may switch the
+terminal you used last over to that tmux session); turn
 "Open at login" on or off when you tick it (on Linux this writes or deletes
 `~/.config/autostart/flockbar.desktop`, which only starts the tray app by its
 own full path); show a notification when an
 agent is waiting (only its name, tool, app and folder, which stay on your
-computer); save its settings (the tick boxes under Settings: notifications, CPU and GPU in the
-menu bar, details in the main menu) in a small file
+computer), or when jumping to a session didn't work (its name and why), only
+while the Notify setting is ticked; save its settings (the tick boxes under Settings: notifications, CPU and GPU in the
+menu bar, details in the main menu, the optional timeline) in a small file
 (`~/Library/Application Support/Flockbar/settings.json`, or
 `%APPDATA%\Flockbar\settings.json` on Windows, `~/.config/flockbar/settings.json`
 on Linux) and a lock file beside it so only one copy runs; remove itself when you run
@@ -103,6 +151,28 @@ and icon, and its autostart file, the last two only if they start the tray
 app in the same folder). On Linux the tray library also writes the icon as
 a small picture in `$XDG_RUNTIME_DIR/tray-icon` (or `/tmp/tray-icon`) for
 the panel to read, and removes it on exit.
+
+**The optional timeline** (off by default; see
+[decision 0004](docs/decisions/0004-opt-in-timeline.md)): only if you tick
+**Keep a timeline of agent activity**, the menu bar / tray app writes a line
+each time a session starts, goes busy, goes idle or ends. Each line holds
+only the time, which of those happened, a session key (Claude Code's session id, or the process ID),
+the tool's name, the session's name and the project folder's name (not its
+path). Never prompts, conversation content or file contents, which Flockbar
+doesn't read in the first place. Claude Code may make up a session's name
+from the conversation, so a stored name can hint at what that session was
+about; the timeline stores the same names the menu shows, and **Clear
+timeline** removes them. It's written only to this computer, one
+file per day, in `~/Library/Application Support/Flockbar/timeline/` (macOS),
+`%LOCALAPPDATA%\Flockbar\timeline\` (Windows) or
+`$XDG_DATA_HOME/flockbar/timeline/` (Linux, `~/.local/share/...` by default),
+with the folder readable only by you (0700) and each file too (0600) on
+macOS and Linux. Files older than 14 days are deleted at start-up and daily,
+and a day's file stops at about 2 MB. Unticking stops recording and keeps
+the files; **Clear timeline** deletes them (only files named like
+`2026-12-30.jsonl`, then the folder if it's empty), as does
+`flockbar uninstall` on Linux and Windows when it removes the tray app too.
+`flockbar today` only reads them; the command-line tool never records.
 
 **Clickable notifications on Windows:** `install.ps1` adds two entries to
 your own part of the registry (HKCU, no admin rights):
@@ -130,6 +200,13 @@ PowerShell's name and clicking them does nothing.
 - The checks include unit and end-to-end tests on macOS, Linux and Windows,
   linting, and `cargo audit` against the RustSec database of known
   vulnerabilities in the libraries used.
+- The parsers of Claude Code's status files, model servers' replies,
+  `ps` and `docker` output, `.git` files and macOS tools' output (`ioreg`,
+  `pmset`), and the cleaner for shown text, are fuzz tested weekly
+  ([.github/workflows/fuzz.yml](.github/workflows/fuzz.yml)) and property
+  tested on every change. The direct process-list readers (macOS and
+  Linux), the timeline reader and the tmux, `wmctrl` and port-check parsers
+  are property tested on every change but not fuzzed.
 - GitHub Actions are pinned to exact versions (commit hashes), and
   Dependabot proposes updates to them and to the Rust libraries.
 - The Linux command-line tool is a static build; the Linux tray app is
@@ -137,6 +214,9 @@ PowerShell's name and clicking them does nothing.
   so it uses whatever versions your distribution has installed.
 - Each download is published with a SHA-256 checksum, which `install.sh` and
   `install.ps1` verify before installing anything.
+- Each download also gets a signed build record (GitHub artifact
+  attestation) saying which commit and workflow built it. Check one with
+  `gh attestation verify <file> --repo DCodeAus/flockbar`.
 - The [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/DCodeAus/flockbar)
   checks the repository's security habits every week and on every change to
   `main` ([.github/workflows/scorecard.yml](.github/workflows/scorecard.yml)).
@@ -145,7 +225,9 @@ PowerShell's name and clicking them does nothing.
 **Known limits:**
 
 - The checksum proves a download wasn't corrupted, not who made it: it comes
-  from the same GitHub release as the file.
+  from the same GitHub release as the file. The installers check only the
+  checksum; to check who built a file, verify its build record with
+  `gh attestation verify` as above.
 - The macOS app is signed "ad hoc", not with an Apple Developer ID, so it
   isn't notarised by Apple and macOS asks you to confirm it the first time
   (System Settings › Privacy & Security › Open Anyway). Developer ID signing

@@ -43,8 +43,8 @@ WORK=$(mktemp -d)
 FAKE_PID=""
 CODEX_PID=""
 cleanup() {
-  [ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null || true
-  [ -n "$CODEX_PID" ] && kill "$CODEX_PID" 2>/dev/null || true
+  if [ -n "$FAKE_PID" ]; then kill "$FAKE_PID" 2>/dev/null || true; fi
+  if [ -n "$CODEX_PID" ]; then kill "$CODEX_PID" 2>/dev/null || true; fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -112,12 +112,14 @@ echo "$RED" | grep -q 'smoke test' && fail "doctor --redact showed the session n
 echo "$RED" | grep -q 'smoke-secret-folder' && fail "doctor --redact showed the session folder"
 echo "$RED" | grep -q '\[session 1\]' || fail "doctor --redact has no placeholder"
 
-# 6. Uninstall, on a throwaway copy so the real build is left alone.
-mkdir -p "$WORK/bin"
+# 6. Uninstall, on a throwaway copy so the real build is left alone. The
+#    home and data folders point into the throwaway folder too, so it can
+#    never touch your real timeline (see src/timeline.rs).
+mkdir -p "$WORK/bin" "$WORK/home" "$WORK/data"
 cp "$BIN" "$WORK/bin/flockbar"
-"$WORK/bin/flockbar" uninstall < /dev/null > /dev/null 2>&1 && fail "uninstall ran without confirmation"
+HOME="$WORK/home" XDG_DATA_HOME="$WORK/data" "$WORK/bin/flockbar" uninstall < /dev/null > /dev/null 2>&1 && fail "uninstall ran without confirmation"
 [ -f "$WORK/bin/flockbar" ] || fail "uninstall removed the file without confirmation"
-"$WORK/bin/flockbar" uninstall --yes > /dev/null || fail "uninstall --yes failed"
+HOME="$WORK/home" XDG_DATA_HOME="$WORK/data" "$WORK/bin/flockbar" uninstall --yes > /dev/null || fail "uninstall --yes failed"
 [ -f "$WORK/bin/flockbar" ] && fail "uninstall --yes left the file behind"
 
 echo "smoke test passed"

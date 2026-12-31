@@ -371,6 +371,14 @@ impl Scene {
         }
     }
 
+    /// The scene's own folder, as text for `--folder`. Every folder from
+    /// `folder` and `repo` is inside it, so `--folder <this>` lists this
+    /// scene's stand-ins and nothing else: not real sessions, and not the
+    /// stand-ins of another test run on the same computer at the same time.
+    pub fn root(&self) -> String {
+        self.dir.path().to_string_lossy().into_owned()
+    }
+
     /// The folder to pass as CLAUDE_CONFIG_DIR.
     pub fn config(&self) -> PathBuf {
         self.dir.path().join("config")
@@ -614,6 +622,17 @@ pub fn column(header: &str, row: &str, title: &str) -> String {
         .collect()
 }
 
+/// Is this table row drawn as a helper (its NAME starting with "└ ")?
+pub fn drawn_as_helper(t: &Table, row: &str) -> bool {
+    t.header.find("NAME").is_some_and(|at| {
+        row.chars()
+            .skip(at)
+            .collect::<String>()
+            .trim_start()
+            .starts_with("└ ")
+    })
+}
+
 /// The footer's numbers: (sessions, busy, idle), from
 /// "3 sessions · 1 busy · 2 idle · Ghostty 3". A helper count after the
 /// sessions ("5 sessions (2 helpers)") must match the rows drawn as
@@ -621,20 +640,7 @@ pub fn column(header: &str, row: &str, title: &str) -> String {
 /// Claude Code session count as its helpers, so it can appear in any test.
 pub fn footer_counts(t: &Table) -> (usize, usize, usize) {
     let footer = t.footer;
-    let name_at = t.header.find("NAME");
-    let drawn_as_helpers = t
-        .rows
-        .iter()
-        .filter(|r| {
-            name_at.is_some_and(|at| {
-                r.chars()
-                    .skip(at)
-                    .collect::<String>()
-                    .trim_start()
-                    .starts_with("└ ")
-            })
-        })
-        .count();
+    let drawn_as_helpers = t.rows.iter().filter(|r| drawn_as_helper(t, r)).count();
     let mut parts: Vec<&str> = footer.split(" · ").collect();
     let mut helpers = 0;
     if let Some(first) = parts.first_mut() {
@@ -653,6 +659,11 @@ pub fn footer_counts(t: &Table) -> (usize, usize, usize) {
         helpers, drawn_as_helpers,
         "the footer's helper count doesn't match the rows drawn as helpers: {footer}"
     );
+    // "1 waiting" (sessions blocked on you) comes before busy, only when
+    // there are some; a real session may be waiting, so it's skipped here.
+    if parts.get(1).is_some_and(|p| p.ends_with(" waiting")) {
+        parts.remove(1);
+    }
     let num = |i: usize, words: &[&str]| -> usize {
         let p = parts
             .get(i)

@@ -33,6 +33,7 @@ fn help_lists_commands_and_columns() {
         "--agent",
         "--by-project",
         "focus",
+        "today",
         "uninstall",
         "Columns:",
         "STATUS",
@@ -62,6 +63,15 @@ fn unknown_tool_name_is_explained() {
     assert_eq!(r.code(), Some(2), "{r:?}");
     assert!(r.stderr.contains("unknown tool 'nope'"), "{}", r.stderr);
     assert!(r.stderr.contains("claude, codex"), "{}", r.stderr);
+}
+
+#[test]
+fn missing_folder_is_explained() {
+    // A typo in --folder gets a message, not an empty table.
+    let missing = TempDir::new("no-folder").path().join("not-here");
+    let r = run(&["--folder", &missing.to_string_lossy()], &[]);
+    assert_eq!(r.code(), Some(2), "{r:?}");
+    assert!(r.stderr.contains("can't use folder"), "{}", r.stderr);
 }
 
 #[test]
@@ -182,18 +192,23 @@ fn claude_session_with_status_file_in_json_and_table() {
     assert_eq!(column(t.header, row, "VERSION"), "9.9.9-test");
     assert!(row.ends_with("flockbar-it busy session"), "row: {row}");
 
-    // The footer agrees with the rows printed above it.
+    // The footer agrees with the rows printed above it. Busy and idle
+    // count top-level sessions only, as in the menu.
     let (n, busy, idle) = footer_counts(&t);
     assert_eq!(n, t.rows.len(), "footer: {}", t.footer);
     let count = |want: &str| {
         t.rows
             .iter()
-            .filter(|r| column(t.header, r, "STATUS") == want)
+            .filter(|r| !drawn_as_helper(&t, r) && column(t.header, r, "STATUS") == want)
             .count()
     };
     assert_eq!(busy, count("busy"), "footer: {}", t.footer);
     assert_eq!(idle, count("idle"), "footer: {}", t.footer);
-    assert!(busy >= 1);
+    // Our busy stand-in counts, unless it was started from inside a real
+    // Claude Code session and so is drawn as that session's helper.
+    if !drawn_as_helper(&t, row) {
+        assert!(busy >= 1, "footer: {}", t.footer);
+    }
     assert!(
         t.machine.is_some_and(|m| m.starts_with("CPU ")),
         "no machine line:\n{out}"
@@ -311,8 +326,10 @@ fn agent_filter_picks_one_tool() {
 
 #[test]
 fn by_project_groups_sessions_under_their_repository() {
-    // Crush is used only by this test, so the counts below are exact.
+    // Only this scene's folder is listed (--folder), so the counts below
+    // are exact even with other test runs going at the same time.
     let mut scene = Scene::new("projects");
+    let root = scene.root();
     let repo = scene.repo("flockbar-it-repo-a");
     let deeper = scene.folder("flockbar-it-repo-a/src/parts");
     let plain = scene.folder("flockbar-it-plain-b");
@@ -328,7 +345,7 @@ fn by_project_groups_sessions_under_their_repository() {
 
     // Each stand-in's folder is read from the system (no status file), so
     // wait until flockbar sees all three in their folders.
-    let sessions = scene.json_until(&["--agent", "crush"], |s| {
+    let sessions = scene.json_until(&["--agent", "crush", "--folder", &root], |s| {
         [a1, a2, b]
             .iter()
             .all(|p| by_pid(s, *p).is_some_and(|x| !x["cwd"].as_str().unwrap_or("").is_empty()))
@@ -349,10 +366,14 @@ fn by_project_groups_sessions_under_their_repository() {
 
     // Poll again: reading a fresh process's folder can miss once in a while,
     // which would put it under "unknown folder" for that one run.
-    let out = scene.table_until(&["--by-project", "--agent", "crush"], |o| {
-        o.lines()
-            .any(|l| l.starts_with("flockbar-it-repo-a · ") && l.ends_with("· 2 sessions · 0 busy"))
-    });
+    let out = scene.table_until(
+        &["--by-project", "--agent", "crush", "--folder", &root],
+        |o| {
+            o.lines().any(|l| {
+                l.starts_with("flockbar-it-repo-a · ") && l.ends_with("· 2 sessions · 0 busy")
+            })
+        },
+    );
     let lines: Vec<&str> = out.lines().collect();
     let heading = |name: &str| {
         lines
@@ -390,18 +411,37 @@ fn by_project_groups_sessions_under_their_repository() {
 
 #[test]
 fn footer_counts_are_exact_for_a_known_set() {
-    // The plain table's exact numbers, using a tool only this test starts
-    // (opencode). Tests run at the same time, so reusing Crush here would
-    // let the test above add its stand-ins to this count.
+    // The plain table's exact numbers for a known set of stand-ins.
+    // --folder limits it to this scene's "work" folder, so a third
+    // stand-in next door, other tests and other test runs on the same
+    // computer (which start opencode too) can't add to the count.
     let mut scene = Scene::new("counts");
     let here = scene.folder("work");
+    let next_door = scene.folder("workshop");
     let Some((one, _)) = scene.start("opencode", &here, &[]) else {
         return;
     };
     let Some((two, _)) = scene.start("opencode", &here, &[]) else {
         return;
     };
-    let out = scene.table_until(&["--agent", "opencode"], |o| {
+    let Some((other, _)) = scene.start("opencode", &next_door, &[]) else {
+        return;
+    };
+    let work = here.to_string_lossy().into_owned();
+    // Wait until all three are seen in their folders, so leaving out the
+    // one next door below is the filter at work, not a slow read.
+    let root = scene.root();
+    scene.json_until(&["--agent", "opencode", "--folder", &root], |s| {
+        [one, two, other]
+            .iter()
+            .all(|p| by_pid(s, *p).is_some_and(|x| !x["cwd"].as_str().unwrap_or("").is_empty()))
+    });
+    let sessions = scene.json_until(&["--agent", "opencode", "--folder", &work], |s| {
+        by_pid(s, one).is_some() && by_pid(s, two).is_some()
+    });
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    assert!(by_pid(&sessions, other).is_none(), "{sessions:?}");
+    let out = scene.table_until(&["--agent", "opencode", "--folder", &work], |o| {
         o.contains(&format!("\n{one} ")) && o.contains(&format!("\n{two} "))
     });
     let t = parse_table(&out);
@@ -434,11 +474,15 @@ fn llama_reply(path: &str) -> String {
 }
 
 #[test]
-fn llama_server_models_are_listed_under_the_table() {
-    // A stand-in called llama-server started with --port pointing at our
-    // fake server. Only the compiled stand-in ignores the extra arguments
-    // (ping and sleep would refuse them), so elsewhere this is covered by
-    // tests/models.rs through the library instead.
+fn a_fake_model_server_on_someone_elses_port_is_not_believed() {
+    // A stand-in called llama-server started with --port pointing at a
+    // fake server. The fake server answers with a model, but it runs in
+    // this test program, not in the llama-server process, which is exactly
+    // what a program pretending to be a model server would look like. So
+    // flockbar lists the server without asking it anything. (Answers from
+    // the real server's own port are checked in tests/models.rs.) Only
+    // the compiled stand-in ignores the extra arguments (ping and sleep
+    // would refuse them), so elsewhere this is skipped.
     if !stand_ins_take_any_arguments() {
         eprintln!("skipping: stand-ins here can't take --port");
         return;
@@ -454,15 +498,13 @@ fn llama_server_models_are_listed_under_the_table() {
         return;
     }
     let out = scene.table_until(&["--agent", "amp"], |o| {
-        o.contains("llama.cpp · flockbar-it-model (1 MB)")
+        o.contains("llama.cpp · models unknown (port held by another program)")
     });
     assert!(out.contains("\nLocal models\n"), "{out}");
-    assert!(server
-        .paths
-        .lock()
-        .unwrap()
-        .iter()
-        .all(|p| p == "/v1/models"));
+    assert!(!out.contains("flockbar-it-model"), "{out}");
+    // (Whether the fake server was asked isn't checked here: an older
+    // Flockbar app running on the same computer sees the stand-in too, and
+    // may ask. tests/models.rs checks that with a made-up process instead.)
 }
 
 // ---------------------------------------------------------------------------
@@ -588,7 +630,9 @@ fn uninstall_asks_first_then_removes_the_copy() {
     let copy = copy_of_flockbar(&dir, "bin");
 
     // No one at the keyboard to say yes: refuse, and keep the file.
-    let r = run_program(&copy, &["uninstall"], &[]);
+    let data = TempDir::new("uninstall-data");
+    let env = data_env(&data);
+    let r = run_program(&copy, &["uninstall"], &env_refs(&env));
     assert_eq!(r.code(), Some(1), "{r:?}");
     assert!(r.stderr.contains("--yes"), "{}", r.stderr);
     assert!(r.stdout.contains("Nothing removed."), "{}", r.stdout);
@@ -596,7 +640,7 @@ fn uninstall_asks_first_then_removes_the_copy() {
 
     // With --yes it goes. (On Windows a helper removes it just after the
     // program exits, so give it a moment.)
-    let r = run_program(&copy, &["uninstall", "--yes"], &[]);
+    let r = run_program(&copy, &["uninstall", "--yes"], &env_refs(&env));
     assert_eq!(r.code(), Some(0), "{r:?}");
     let deadline = std::time::Instant::now() + PATIENCE;
     while copy.exists() && std::time::Instant::now() < deadline {
@@ -615,16 +659,141 @@ fn uninstall_leaves_copies_owned_by_other_tools_alone() {
     // even with --yes, flockbar says which command to use and keeps the
     // file. The folders here only look like those places.
     let dir = TempDir::new("managed");
+    let env = data_env(&dir);
     for (rel, advice) in [
         ("proj/target/release", "cargo clean"),
         ("home/.cargo/bin", "cargo uninstall flockbar"),
         ("opt/homebrew/bin", "brew uninstall flockbar"),
     ] {
         let copy = copy_of_flockbar(&dir, rel);
-        let r = run_program(&copy, &["uninstall", "--yes"], &[]);
+        let r = run_program(&copy, &["uninstall", "--yes"], &env_refs(&env));
         assert_eq!(r.code(), Some(1), "{rel}: {r:?}");
         assert!(r.stderr.contains(advice), "{rel}: {}", r.stderr);
         assert!(copy.exists(), "{rel}: the copy was removed");
+    }
+}
+
+/// Home and data folders inside `dir`, so a test never reads or deletes
+/// a real timeline (see src/timeline.rs).
+fn data_env(dir: &TempDir) -> Vec<(&'static str, std::ffi::OsString)> {
+    let p = |sub: &str| {
+        let d = dir.path().join(sub);
+        std::fs::create_dir_all(&d).unwrap();
+        d.into_os_string()
+    };
+    vec![
+        ("HOME", p("home")),
+        ("XDG_DATA_HOME", p("data")),
+        ("XDG_CONFIG_HOME", p("config")),
+        ("LOCALAPPDATA", p("localappdata")),
+        ("APPDATA", p("appdata")),
+    ]
+}
+
+fn env_refs<'a>(
+    env: &'a [(&'static str, std::ffi::OsString)],
+) -> Vec<(&'static str, &'a std::ffi::OsStr)> {
+    env.iter().map(|(k, v)| (*k, v.as_os_str())).collect()
+}
+
+/// Where the timeline would be with `data_env`'s folders.
+fn timeline_dir(env: &[(&'static str, std::ffi::OsString)]) -> std::path::PathBuf {
+    let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
+    flockbar::timeline::dir_for(
+        std::env::consts::OS,
+        get("HOME"),
+        get("LOCALAPPDATA"),
+        get("XDG_DATA_HOME"),
+    )
+    .unwrap()
+}
+
+/// Write today's timeline file with one session: busy 10 minutes, then
+/// waiting 5, then busy again for 2 and ended.
+fn plant_timeline(env: &[(&'static str, std::ffi::OsString)]) -> std::path::PathBuf {
+    let dir = timeline_dir(env);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Just over 18 minutes ago, so the session has ended by now.
+    let now = flockbar::timeline::now();
+    let t0 = now - 1100;
+    let day = flockbar::timeline::local_day(now);
+    let lines = [
+        format!(r#"{{"t":{t0},"ev":"app_start"}}"#),
+        format!(
+            r#"{{"t":{t0},"ev":"busy","key":"s1","agent":"Claude Code","name":"Add login page","project":"my-app"}}"#
+        ),
+        format!(r#"{{"t":{},"ev":"idle","key":"s1"}}"#, t0 + 600),
+        "this line is broken".to_string(),
+        format!(r#"{{"t":{},"ev":"busy","key":"s1"}}"#, t0 + 900),
+        format!(r#"{{"t":{},"ev":"ended","key":"s1"}}"#, t0 + 1020),
+    ];
+    let file = dir.join(day.file_name());
+    std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+    file
+}
+
+#[test]
+fn today_without_a_timeline_says_how_to_turn_it_on() {
+    let dir = TempDir::new("today-off");
+    let env = data_env(&dir);
+    let r = run(&["today"], &env_refs(&env));
+    assert!(r.ok(), "{r:?}");
+    assert!(r.stdout.contains("timeline is off"), "{}", r.stdout);
+    assert!(
+        r.stdout.contains("Keep a timeline of agent activity"),
+        "{}",
+        r.stdout
+    );
+    let r = run(&["today", "--json"], &env_refs(&env));
+    assert_eq!(r.stdout.trim(), "[]");
+    // Only reads: nothing was created.
+    assert!(!timeline_dir(&env).exists());
+}
+
+#[test]
+fn today_sums_up_the_timeline_file() {
+    let dir = TempDir::new("today");
+    let env = data_env(&dir);
+    // Skip just after midnight, when the planted events would be yesterday's.
+    let now = flockbar::timeline::now();
+    if flockbar::timeline::local_day(now - 1100) != flockbar::timeline::local_day(now) {
+        return;
+    }
+    plant_timeline(&env);
+    let r = run(&["today"], &env_refs(&env));
+    assert!(r.ok(), "{r:?}");
+    assert!(r.stdout.contains("Add login page"), "{}", r.stdout);
+    assert!(r.stdout.contains("12m"), "{}", r.stdout);
+    assert!(r.stdout.contains("5m"), "{}", r.stdout);
+    let r = run(&["today", "--json"], &env_refs(&env));
+    let v: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(v[0]["busy_secs"], 720);
+    assert_eq!(v[0]["waiting_secs"], 300);
+    assert_eq!(v[0]["turns"], 2);
+    assert_eq!(v[0]["project"], "my-app");
+}
+
+/// The timeline belongs to the tray app: uninstalling with the tray app
+/// beside flockbar (Linux) deletes it; on macOS, where the menu bar app is
+/// a separate app, it's kept and its folder named.
+#[cfg(unix)]
+#[test]
+fn uninstall_and_the_timeline() {
+    let dir = TempDir::new("uninstall-timeline");
+    let env = data_env(&dir);
+    let copy = copy_of_flockbar(&dir, "bin");
+    std::fs::write(dir.path().join("bin/flockbar-menu"), "stand-in").unwrap();
+    let file = plant_timeline(&env);
+    std::fs::write(timeline_dir(&env).join("mine.txt"), "not a day file").unwrap();
+    let r = run_program(&copy, &["uninstall", "--yes"], &env_refs(&env));
+    assert_eq!(r.code(), Some(0), "{r:?}");
+    if cfg!(target_os = "linux") {
+        assert!(!file.exists(), "timeline left behind");
+        // Only day files go.
+        assert!(timeline_dir(&env).join("mine.txt").exists());
+    } else {
+        assert!(file.exists(), "a separate app's timeline was deleted");
+        assert!(r.stdout.contains("timeline is still in"), "{}", r.stdout);
     }
 }
 

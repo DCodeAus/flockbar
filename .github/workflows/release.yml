@@ -83,7 +83,9 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           sha=$(git rev-parse HEAD)
-          latest=$(git tag --list 'v*' --sort=-v:refname | head -1)
+          # versionsort.suffix=- sorts a test version (v1.0.0-rc.2) before
+          # its release (v1.0.0), so the newest tag really is the newest.
+          latest=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -1)
           cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           version=$(sh scripts/next-version.sh "$latest" "$cargo")
           release=true
@@ -342,7 +344,7 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
-            echo "No HOMEBREW_TAP_TOKEN secret: skipping the Homebrew tap (see README \"Homebrew\")."
+            echo "No HOMEBREW_TAP_TOKEN secret: skipping the Homebrew tap (see CONTRIBUTING.md, \"Homebrew\")."
             exit 0
           fi
           path=Casks/flockbar.rb

@@ -8,8 +8,8 @@
 //!   3. Fit the rows to the window: if they're too wide, drop the least
 //!      useful columns first (VERSION, then TTY), then shorten NAME and
 //!      FOLDER with "…". Lines never wrap.
-//!   4. Add colour (bold header, yellow busy, green idle, dim footer) when
-//!      printing to a terminal. Colours are the terminal's own numbered
+//!   4. Add colour (bold header, yellow busy, green idle, bold magenta
+//!      waiting, dim footer) when printing to a terminal. Colours are the terminal's own numbered
 //!      colours, so they follow whatever theme the person uses.
 //!   5. Add a footer with totals, and a line about the whole machine (CPU,
 //!      memory, battery, heat) when it's been measured.
@@ -200,7 +200,7 @@ fn render_with(
         .enumerate()
         .map(|(i, c)| {
             rows.iter()
-                .map(|r| r[i].chars().count())
+                .map(|r| width_of(&r[i]))
                 .chain([c.header().len()])
                 .max()
                 .unwrap_or(0)
@@ -229,10 +229,13 @@ fn render_with(
     let lines: Vec<String> = rows
         .iter()
         .map(|r| {
-            // Yellow while Claude is working, green when it's waiting for you.
+            // Yellow while Claude is working, green when it's idle (its
+            // turn is done), bold magenta when it's blocked waiting for
+            // you (a permission prompt, say), so that one stands out.
             let code = status.and_then(|i| match (colour, r[i].as_str()) {
                 (true, "busy") => Some((i, "33")),
                 (true, "idle") => Some((i, "32")),
+                (true, crate::menu_layout::WAITING) => Some((i, "1;35")),
                 _ => None,
             });
             line(r, &w, code)
@@ -242,12 +245,19 @@ fn render_with(
     let mut out = Vec::with_capacity(rows.len() + 3);
     out.push(paint("1", line(&header, &w, None)));
     if by_project {
+        // Each session's row number, found by where it sits in `sessions`
+        // (built once, rather than searching the list for every row).
+        let row: std::collections::HashMap<*const Session, usize> = sessions
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s as *const Session, i))
+            .collect();
         // A blank line and a heading before each project's rows.
         for g in crate::project::group(sessions) {
             out.push(String::new());
             out.push(paint("1", cut_right(&project_heading(&g), width)));
             for s in &g.sessions {
-                if let Some(i) = sessions.iter().position(|x| std::ptr::eq(x, *s)) {
+                if let Some(&i) = row.get(&(*s as *const Session)) {
                     out.push(lines[i].clone());
                 }
             }
@@ -258,8 +268,6 @@ fn render_with(
 
     // 5. Footer: totals, then how many sessions live in each app (and in
     //    each tool, when more than one kind is running).
-    let busy = sessions.iter().filter(|s| s.status == "busy").count();
-    let idle = sessions.iter().filter(|s| s.status == "idle").count();
     let mut per_app: BTreeMap<&str, usize> = BTreeMap::new();
     let mut per_agent: BTreeMap<&str, usize> = BTreeMap::new();
     for s in sessions {
@@ -273,11 +281,14 @@ fn render_with(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    // "5 sessions (2 helpers)": helpers are mentioned only when there are
-    // some.
+    // "5 sessions (2 helpers) · 1 busy · 2 idle" (with "1 waiting" before
+    // busy when a session is waiting for you), worded exactly as in
+    // the menu: helpers are mentioned only when there are some, and busy
+    // and idle count top-level sessions only, so "1 busy" means one
+    // session you started is working, however many helpers it has.
     let mut footer = format!(
-        "{} · {busy} busy · {idle} idle · {}",
-        crate::helpers::session_words(sessions),
+        "{} · {}",
+        crate::menu_layout::session_count(sessions),
         count(&per_app)
     );
     if per_agent.len() > 1 {
@@ -291,13 +302,17 @@ fn render_with(
 
 /// The heading above one project's rows in `render_by_project`:
 /// "flockbar · ~/code/flockbar · 2 sessions · 1 busy". The folder is left
-/// out when it isn't known.
+/// out when it isn't known. Counted like the footer: helpers are
+/// mentioned separately and aren't counted as busy.
 fn project_heading(g: &crate::project::Group) -> String {
-    let n = g.sessions.len();
-    let busy = g.sessions.iter().filter(|s| s.status == "busy").count();
+    // A project's helpers are always grouped with the session that
+    // started them (see project::group), so counting just this group's
+    // sessions finds the same helpers as counting them all.
+    let own: Vec<crate::Session> = g.sessions.iter().map(|s| (*s).clone()).collect();
     let count = format!(
-        "{n} {} · {busy} busy",
-        if n == 1 { "session" } else { "sessions" }
+        "{} · {} busy",
+        crate::helpers::session_words(&own),
+        crate::menu_layout::busy_count(&own)
     );
     let name = safe_text(g.name);
     if g.dir.is_empty() {
@@ -335,7 +350,7 @@ fn min_width(cols: &[Col], sessions: &[Session]) -> usize {
         sessions
             .iter()
             .zip(&depths)
-            .map(|(s, &d)| cell_at(c, s, d).chars().count())
+            .map(|(s, &d)| width_of(&cell_at(c, s, d)))
             .chain([c.header().len()])
             .max()
             .unwrap_or(0)
@@ -361,7 +376,7 @@ fn line(cells: &[String], w: &[usize], coloured: Option<(usize, &str)>) -> Strin
             _ => s.push_str(c),
         }
         if i != last {
-            let pad = w[i].saturating_sub(c.chars().count());
+            let pad = w[i].saturating_sub(width_of(c));
             s.push_str(&" ".repeat(pad + GAP));
         }
     }
@@ -369,23 +384,226 @@ fn line(cells: &[String], w: &[usize], coloured: Option<(usize, &str)>) -> Strin
 }
 
 /// Shorten from the end: "A very long session name" -> "A very long…".
+/// `max` is in terminal columns (see `width_of`).
 fn cut_right(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
+    if width_of(s) <= max {
         return s.to_string();
     }
-    let keep: String = s.chars().take(max.saturating_sub(1)).collect();
-    format!("{keep}…")
+    // Room for the "…" (one column) must be left. A character's width
+    // depends only on the ones before it, so the part kept is exactly as
+    // wide as counted here.
+    let mut end = 0;
+    let mut used = 0;
+    for (i, w) in widths(s) {
+        if used + w + 1 > max {
+            break;
+        }
+        used += w;
+        end = i + s[i..].chars().next().map_or(0, char::len_utf8);
+    }
+    format!("{}…", &s[..end])
 }
 
 /// Shorten from the start, so the end of a path stays visible:
 /// "~/code/clients/acme/website" -> "…/acme/website".
+/// `max` is in terminal columns (see `width_of`).
 fn cut_left(s: &str, max: usize) -> String {
-    let n = s.chars().count();
-    if n <= max {
+    if width_of(s) <= max {
         return s.to_string();
     }
-    let keep: String = s.chars().skip(n - max.saturating_sub(1)).collect();
-    format!("…{keep}")
+    let mut start = s.len();
+    let mut used = 0;
+    for (i, w) in widths(s).into_iter().rev() {
+        if used + w + 1 > max {
+            break;
+        }
+        start = i;
+        used += w;
+    }
+    // Starting part-way through an emoji can make the result wider than
+    // counted above (a skin tone on its own takes two columns, and a
+    // U+FE0F straight after the "…" widens it), so check, and drop
+    // characters from the front until it fits.
+    loop {
+        let out = format!("…{}", &s[start..]);
+        if start >= s.len() || width_of(&out) <= max.max(1) {
+            return out;
+        }
+        start += s[start..].chars().next().map_or(1, char::len_utf8);
+    }
+}
+
+/// How many columns a terminal gives this text. Most characters take
+/// one, but Chinese, Japanese and Korean characters and most emoji take
+/// two, and accents written as separate marks take none, so counting
+/// characters would push the following columns out of line.
+///
+/// This covers the common cases without pulling in a library. Where it
+/// can't be exact it errs on the wide side, so a row may get a little
+/// extra space but never too little: an emoji built from several joined
+/// emoji (a family, a flag) counts as each of its parts, and a symbol
+/// asked to be drawn as an emoji (with U+FE0F after it, as in ❤️) counts
+/// as two columns even in terminals that draw it in one.
+fn width_of(s: &str) -> usize {
+    widths(s).into_iter().map(|(_, w)| w).sum()
+}
+
+/// Each character's place in `s` (in bytes) and its width in columns,
+/// taking the character before it into account:
+///   * U+FE0F after a one-column symbol asks for it to be drawn as an
+///     emoji, two columns, so it adds the missing column;
+///   * a skin tone after an emoji is part of that emoji (no extra
+///     columns), but on its own it is drawn as a two-column swatch.
+fn widths(s: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut before: Option<char> = None;
+    for (i, c) in s.char_indices() {
+        let w = match c {
+            '\u{FE0F}' => usize::from(before.is_some_and(|b| char_width(b) == 1)),
+            '\u{1F3FB}'..='\u{1F3FF}' if before.is_some_and(|b| char_width(b) == 2) => 0,
+            _ => char_width(c),
+        };
+        out.push((i, w));
+        before = Some(c);
+    }
+    out
+}
+
+// Marks drawn on the character before (accents, emoji and text style
+// selectors) and invisible joiners take no room. (U+FE0F, the emoji
+// style selector, can add a column: see `widths`.)
+const ZERO_WIDTH: &[(u32, u32)] = &[
+    (0x0300, 0x036F),   // combining accents
+    (0x0483, 0x0489),   // Cyrillic marks
+    (0x0591, 0x05BD),   // Hebrew marks
+    (0x0610, 0x061A),   // Arabic marks
+    (0x064B, 0x065F),   // Arabic marks
+    (0x0E31, 0x0E31),   // Thai
+    (0x0E34, 0x0E3A),   // Thai
+    (0x0E47, 0x0E4E),   // Thai
+    (0x1AB0, 0x1AFF),   // more combining accents
+    (0x1DC0, 0x1DFF),   // more combining accents
+    (0x200B, 0x200F),   // zero-width space, joiners, direction marks
+    (0x20D0, 0x20FF),   // marks for symbols (as in keycap emoji)
+    (0xFE00, 0xFE0F),   // variation selectors (emoji or text style)
+    (0xFE20, 0xFE2F),   // half marks
+    (0xE0100, 0xE01EF), // more variation selectors
+];
+// East Asian wide and full-width letters, and emoji.
+const WIDE: &[(u32, u32)] = &[
+    (0x1100, 0x115F),   // Hangul leading consonants
+    (0x231A, 0x231B),   // watch, hourglass
+    (0x23E9, 0x23EC),   // media buttons
+    (0x23F0, 0x23F0),   // alarm clock
+    (0x23F3, 0x23F3),   // hourglass
+    (0x25FD, 0x25FE),   // small squares
+    (0x2614, 0x2615),   // umbrella, hot drink
+    (0x2648, 0x2653),   // star signs
+    (0x267F, 0x267F),   // wheelchair
+    (0x2693, 0x2693),   // anchor
+    (0x26A1, 0x26A1),   // high voltage
+    (0x26AA, 0x26AB),   // circles
+    (0x26BD, 0x26BE),   // football, baseball
+    (0x26C4, 0x26C5),   // snowman, sun behind cloud
+    (0x26CE, 0x26CE),   // Ophiuchus
+    (0x26D4, 0x26D4),   // no entry
+    (0x26EA, 0x26EA),   // church
+    (0x26F2, 0x26F3),   // fountain, golf
+    (0x26F5, 0x26F5),   // sailboat
+    (0x26FA, 0x26FA),   // tent
+    (0x26FD, 0x26FD),   // fuel pump
+    (0x2705, 0x2705),   // check mark button
+    (0x270A, 0x270B),   // raised fist and hand
+    (0x2728, 0x2728),   // sparkles
+    (0x274C, 0x274C),   // cross mark
+    (0x274E, 0x274E),   // cross mark button
+    (0x2753, 0x2755),   // question and exclamation marks
+    (0x2757, 0x2757),   // exclamation mark
+    (0x2795, 0x2797),   // plus, minus, divide
+    (0x27B0, 0x27B0),   // curly loop
+    (0x27BF, 0x27BF),   // double curly loop
+    (0x2B1B, 0x2B1C),   // large squares
+    (0x2B50, 0x2B50),   // star
+    (0x2B55, 0x2B55),   // circle
+    (0x2E80, 0x303E),   // CJK radicals, symbols and punctuation
+    (0x3041, 0x33FF),   // Hiragana, Katakana, Bopomofo, CJK letters
+    (0x3400, 0x4DBF),   // CJK ideographs (extension A)
+    (0x4E00, 0x9FFF),   // CJK ideographs
+    (0xA000, 0xA4CF),   // Yi
+    (0xA960, 0xA97F),   // Hangul
+    (0xAC00, 0xD7A3),   // Hangul syllables
+    (0xF900, 0xFAFF),   // CJK compatibility ideographs
+    (0xFE10, 0xFE19),   // vertical punctuation
+    (0xFE30, 0xFE6F),   // CJK compatibility forms
+    (0xFF00, 0xFF60),   // full-width letters and punctuation
+    (0xFFE0, 0xFFE6),   // full-width signs
+    (0x16FE0, 0x18CFF), // Tangut, Khitan
+    (0x1B000, 0x1B2FF), // Kana supplements
+    (0x1F004, 0x1F004), // mahjong tile
+    (0x1F0CF, 0x1F0CF), // joker
+    (0x1F18E, 0x1F18E), // AB button
+    (0x1F191, 0x1F19A), // squared words
+    (0x1F200, 0x1F2FF), // enclosed ideographs
+    (0x1F300, 0x1F320), // weather, landscapes
+    (0x1F32D, 0x1F335),
+    (0x1F337, 0x1F37C),
+    (0x1F37E, 0x1F393),
+    (0x1F3A0, 0x1F3CA),
+    (0x1F3CF, 0x1F3D3),
+    (0x1F3E0, 0x1F3F0),
+    (0x1F3F4, 0x1F3F4),
+    (0x1F3F8, 0x1F3FA),
+    (0x1F3FB, 0x1F3FF), // skin tones on their own (see `widths`)
+    (0x1F400, 0x1F43E), // animals
+    (0x1F440, 0x1F440),
+    (0x1F442, 0x1F4FC), // people, objects
+    (0x1F4FF, 0x1F53D),
+    (0x1F54B, 0x1F54E),
+    (0x1F550, 0x1F567), // clocks
+    (0x1F57A, 0x1F57A),
+    (0x1F595, 0x1F596),
+    (0x1F5A4, 0x1F5A4),
+    (0x1F5FB, 0x1F64F), // faces
+    (0x1F680, 0x1F6C5), // transport
+    (0x1F6CC, 0x1F6CC),
+    (0x1F6D0, 0x1F6D2),
+    (0x1F6D5, 0x1F6D7),
+    (0x1F6DC, 0x1F6DF),
+    (0x1F6EB, 0x1F6EC),
+    (0x1F6F4, 0x1F6FC),
+    (0x1F7E0, 0x1F7EB), // coloured circles and squares
+    (0x1F7F0, 0x1F7F0),
+    (0x1F90C, 0x1F93A), // more faces and people
+    (0x1F93C, 0x1F945),
+    (0x1F947, 0x1F9FF),
+    (0x1FA70, 0x1FAFF), // newer emoji
+    (0x20000, 0x2FFFD), // more CJK ideographs
+    (0x30000, 0x3FFFD),
+];
+
+/// One character's width in columns: 0, 1 or 2 (see `width_of`).
+fn char_width(c: char) -> usize {
+    let c = c as u32;
+    let within = |ranges: &[(u32, u32)]| {
+        ranges
+            .binary_search_by(|&(lo, hi)| {
+                if hi < c {
+                    std::cmp::Ordering::Less
+                } else if lo > c {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .is_ok()
+    };
+    if within(ZERO_WIDTH) {
+        0
+    } else if within(WIDE) {
+        2
+    } else {
+        1
+    }
 }
 
 /// Show the home folder as "~", like the shell does.
@@ -448,6 +666,74 @@ mod tests {
             session_id: String::new(),
             usage: Default::default(),
             host: Default::default(),
+        }
+    }
+
+    #[test]
+    fn wide_and_combining_characters_are_measured_in_columns() {
+        assert_eq!(width_of("abc"), 3);
+        assert_eq!(width_of("修复测试"), 8);
+        assert_eq!(width_of("テスト"), 6);
+        assert_eq!(width_of("한국어"), 6);
+        assert_eq!(width_of("ＡＢ"), 4);
+        assert_eq!(width_of("🚀 ship"), 7);
+        assert_eq!(width_of("👍🏽"), 2);
+        // A symbol drawn as an emoji takes two columns; plain, one.
+        assert_eq!(width_of("❤\u{fe0f}"), 2);
+        assert_eq!(width_of("❤"), 1);
+        assert_eq!(width_of("1\u{fe0f}\u{20e3}"), 2);
+        // U+FE0F after something already wide adds nothing.
+        assert_eq!(width_of("🚀\u{fe0f}"), 2);
+        assert_eq!(width_of("\u{fe0f}"), 0);
+        // A skin tone on its own is a two-column swatch.
+        assert_eq!(width_of("\u{1F3FD}"), 2);
+        assert_eq!(width_of("a\u{1F3FD}"), 3);
+        // Cutting never splits off a skin tone that would then be wider.
+        assert_eq!(cut_left("ab👍🏽", 2), "…");
+        assert_eq!(cut_left("ab👍🏽", 3), "…👍🏽");
+        assert_eq!(cut_right("❤\u{fe0f}ab", 3), "❤\u{fe0f}…");
+        assert_eq!(cut_right("❤\u{fe0f}ab", 2), "❤…");
+        assert_eq!(width_of("e\u{301}"), 1);
+        assert_eq!(width_of("…"), 1);
+        // Cutting stops before a wide character that wouldn't fit.
+        assert_eq!(cut_right("修复测试", 6), "修复…");
+        assert_eq!(cut_right("修复测试", 5), "修复…");
+        assert_eq!(cut_left("~/项目/网站", 6), "…/网站");
+        assert_eq!(cut_left("~/项目/网站", 5), "…网站");
+        assert_eq!(cut_right("🚀🚀🚀", 4), "🚀…");
+        assert_eq!(cut_right("修复测试", 8), "修复测试");
+    }
+
+    #[test]
+    fn wide_names_line_up() {
+        let a = session("Fix tests", "idle", "/tmp");
+        let mut b = session("修复测试 🚀", "busy", "/tmp/项目");
+        b.pid += 1;
+        b.app = "终端".into();
+        let lines = render(&[a, b], 200, false, None);
+        // The NAME column starts at the same column on every row.
+        let name_col = |l: &str, name: &str| width_of(&l[..l.find(name).unwrap()]);
+        assert_eq!(
+            name_col(&lines[1], "Fix tests"),
+            name_col(&lines[2], "修复测试")
+        );
+        assert_eq!(
+            name_col(&lines[0], "NAME"),
+            name_col(&lines[1], "Fix tests")
+        );
+    }
+
+    #[test]
+    fn width_tables_are_in_order() {
+        // The lookup is a binary search, so each table must be sorted and
+        // its ranges must not overlap.
+        for table in [ZERO_WIDTH, WIDE] {
+            for r in table {
+                assert!(r.0 <= r.1, "{r:x?}");
+            }
+            for pair in table.windows(2) {
+                assert!(pair[0].1 < pair[1].0, "{:x?}", pair);
+            }
         }
     }
 
@@ -522,13 +808,31 @@ mod tests {
         ];
         let lines = render(&s, 80, false, None);
         for l in &lines {
-            assert!(l.chars().count() <= 80, "too wide: {l}");
+            assert!(width_of(l) <= 80, "too wide: {l}");
         }
         assert!(lines
             .last()
             .unwrap()
             .starts_with("2 sessions · 1 busy · 1 idle · Ghostty 2"));
         assert!(render(&[], 80, false, None)[0].starts_with("No AI coding"));
+    }
+
+    #[test]
+    fn waiting_has_its_own_colour_and_count() {
+        let s = vec![
+            session("Needs a yes", "waiting", "/tmp"),
+            session("Working", "busy", "/tmp"),
+            session("Odd", "thinking", "/tmp"),
+        ];
+        let coloured = render(&s, 200, true, None).join("\n");
+        assert!(coloured.contains("\x1b[1;35mwaiting"), "{coloured}");
+        let plain = render(&s, 200, false, None);
+        // A status Flockbar doesn't know is still shown as it is.
+        assert!(plain.iter().any(|l| l.contains("thinking")), "{plain:?}");
+        assert!(plain
+            .last()
+            .unwrap()
+            .starts_with("3 sessions · 1 waiting · 1 busy · 0 idle"));
     }
 
     #[test]
@@ -629,7 +933,7 @@ mod tests {
             lines
                 .last()
                 .unwrap()
-                .starts_with("4 sessions (2 helpers) · 2 busy"),
+                .starts_with("4 sessions (2 helpers) · 1 busy · 1 idle"),
             "got: {lines:?}"
         );
 
@@ -640,7 +944,12 @@ mod tests {
             .iter()
             .position(|l| l.starts_with("app · "))
             .unwrap_or_else(|| panic!("no app heading in {lines:?}"));
-        assert!(lines[app].contains("3 sessions"), "got: {}", lines[app]);
+        // Counted like the footer: the busy helper isn't counted as busy.
+        assert!(
+            lines[app].ends_with("3 sessions (2 helpers) · 1 busy"),
+            "got: {}",
+            lines[app]
+        );
         assert!(lines[app + 1].starts_with("12 "));
         assert!(lines[app + 2].ends_with("└ Run the tests"));
         assert!(lines[app + 3].ends_with("└ Codex CLI"));
@@ -653,7 +962,7 @@ mod tests {
         s.project = "a-very-long-project-folder-name-indeed".into();
         // The heading is shortened with "…" rather than wrapping.
         let lines = render_by_project(&[s], 40, false, None);
-        assert_eq!(lines[2].chars().count(), 40, "got: {}", lines[2]);
+        assert_eq!(width_of(&lines[2]), 40, "got: {}", lines[2]);
         assert!(lines[2].ends_with('…'));
     }
 
@@ -793,7 +1102,7 @@ mod props {
             prop_assume!(min_width(&narrowest, &sessions) <= width);
             let lines = render(&sessions, width, false, None);
             for l in &lines[..=sessions.len()] {
-                prop_assert!(l.chars().count() <= width, "{} > {}: {:?}", l.chars().count(), width, l);
+                prop_assert!(width_of(l) <= width, "{} > {}: {:?}", width_of(l), width, l);
             }
         }
 
@@ -830,10 +1139,27 @@ mod props {
         }
 
         #[test]
+        fn widths_are_0_1_or_2(c: char) {
+            prop_assert!(char_width(c) <= 2);
+        }
+
+        /// The same with text made of the awkward cases: wide letters,
+        /// emoji, skin tones, U+FE0F and accents, in any order.
+        #[test]
+        fn cutting_emoji_respects_the_limit(
+            s in "[a修🚀👍❤\u{FE0F}\u{1F3FD}\u{301}\u{200D}]{0,12}",
+            max in 0usize..20,
+        ) {
+            for out in [cut_left(&s, max), cut_right(&s, max)] {
+                prop_assert!(width_of(&out) <= max.max(1), "{:?} -> {:?}", s, out);
+            }
+        }
+
+        #[test]
         fn cutting_respects_the_limit(s in any::<String>(), max in 0usize..60) {
             for out in [cut_left(&s, max), cut_right(&s, max)] {
-                prop_assert!(out.chars().count() <= max.max(1));
-                if s.chars().count() <= max {
+                prop_assert!(width_of(&out) <= max.max(1));
+                if width_of(&s) <= max {
                     prop_assert_eq!(&out, &s);
                 }
             }

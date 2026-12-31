@@ -6,6 +6,8 @@ You don't need to know Rust. Each step has a **Try it yourself** box with
 commands you can paste into your own terminal to watch that step happen by
 hand. They only *read* things; none of them change anything.
 
+For engineers: [docs/ARCHITECTURE.md](ARCHITECTURE.md).
+
 - [The big picture](#the-big-picture)
 - [Words you'll see](#words-youll-see)
 - [Step 1: list every running program](#step-1-list-every-running-program)
@@ -14,8 +16,10 @@ hand. They only *read* things; none of them change anything.
 - [Step 4: work out which app it's in](#step-4-work-out-which-app-its-in)
 - [Step 5: find its folder](#step-5-find-its-folder)
 - [Step 5b: measure CPU, memory, battery and heat](#step-5b-measure-cpu-memory-battery-and-heat)
+- [Step 5c: look inside Docker containers](#step-5c-look-inside-docker-containers)
 - [Step 6: draw the table](#step-6-draw-the-table)
 - [Step 7: jump to a session](#step-7-jump-to-a-session)
+- [Checking what it can see: `flockbar doctor`](#checking-what-it-can-see-flockbar-doctor)
 - [Step 8: the menu bar app](#step-8-the-menu-bar-app)
 - [Installing and uninstalling](#installing-and-uninstalling)
 - [Building it yourself](#building-it-yourself)
@@ -31,11 +35,11 @@ Every time you run `flockbar` (or the menu bar app refreshes, every
 3 seconds), it does this:
 
 ```
- 1. list every running program            ps  (macOS/Linux)  or  Windows' process list
+ 1. list every running program            the system's process list (what `ps` shows)
           │
  2. keep only AI coding tools             claude, codex, gemini, aider, ...
           │
- 3. add Claude Code's own details         ~/.claude/sessions/<pid>.json  → name, busy/idle, version
+ 3. add Claude Code's own details         ~/.claude/sessions/<pid>.json  → name, busy/idle/waiting, version
           │
  4. work out the app it's in              claude → zsh → login → Ghostty
           │
@@ -71,8 +75,9 @@ over 127.0.0.1 (your own computer) which models it has loaded.
 
 ## Step 1: list every running program
 
-**What happens.** On macOS and Linux the program runs the built-in `ps`
-command twice:
+**What happens.** The program asks the operating system for the same
+details the built-in `ps` command prints, which you can see for yourself
+with:
 
 ```sh
 ps -A -ww -o pid=,ppid=,tty=,etime=,comm=   # number, parent, tab, run time, program
@@ -82,15 +87,36 @@ ps -A -ww -o pid=,args=                     # number, full command line
 - `-A` means *all* processes, not just this terminal's.
 - `-ww` means "don't cut long lines short".
 - `etime` is how long each has been running, like `02:04:59` or `35-19:27:53`
-  (35 days, 19 hours...). It's converted to seconds.
-- The program path comes last because it can contain spaces
-  (`/Applications/Visual Studio Code.app/...`).
-- The second call gets the full command line, which step 2 needs for tools
-  that run under `node` or `python`.
+  (35 days, 19 hours...).
+- The full command line is what step 2 needs for tools that run under
+  `node` or `python`.
 
-On **Linux**, `ps` only prints a short program name, so the full path is read
-from `/proc/<pid>/exe` instead. On **Windows** there is no `ps`; the program
-asks Windows directly for the same information (using the `sysinfo` library).
+It used to run exactly those two commands every refresh. Starting `ps`
+twice every 3 seconds turned out to cost more CPU than everything else the
+menu bar app does, so now it asks directly:
+
+- On **macOS**, through the same system calls `ps` uses: one call lists
+  every process with its parent, terminal and start time, and one more per
+  process reads its command line. macOS keeps other users' command lines
+  private (`ps` can see them because it's installed with administrator
+  rights), so for those, mostly system services, only the program's path is
+  known. That never matters for finding sessions.
+- On **Linux**, by reading `/proc/<pid>/stat` and `/proc/<pid>/cmdline`, the
+  files `ps` reads, and `/proc/<pid>/exe` for the full program path.
+- On **Windows** there is no `ps`; the program asks Windows directly for the
+  same information (using the `sysinfo` library).
+
+If asking directly ever fails on macOS or Linux, it runs `ps` as before.
+
+On Linux, a program that has finished but whose parent never collected it
+(a "zombie", shown as `<defunct>` by `ps`) is left out: it isn't running
+any more. These pile up inside containers that have no init program to
+collect them.
+
+Every outside program Flockbar runs to build the list (`ps`, `lsof`,
+`tmux`, `docker` and the rest) gets a few seconds at most to answer. One that hangs is stopped, and Flockbar
+carries on as if it had printed nothing, so a stuck tool can't freeze the
+list or the menu.
 
 > **Try it yourself** (macOS / Linux)
 > ```sh
@@ -154,8 +180,9 @@ Here 34 is a helper of 12. This is what happens when a session runs
   under its parent with `└ ` before its name, also with `--by-project` (it
   goes in its parent's project even if its folder is elsewhere). The totals
   say how many there are: "5 sessions (2 helpers)". `flockbar doctor`
-  mentions them under "Finding sessions". The menu bar's "2 busy" (and the
-  busy and idle counts in the menu) count top-level sessions only.
+  mentions them under "Finding sessions". The busy and idle counts (the
+  table's footer and project headings, the menu bar's "2 busy" and the
+  menu's summary line) count top-level sessions only.
 - **No double counting.** A parent's CPU and memory leave out its helpers
   and what they started; each helper's row has its own. Adding up every row
   counts each process once.
@@ -218,8 +245,10 @@ session at:
 ```
 
 From it the program takes the session's **name**, whether it's **busy**
-(Claude is working) or **idle** (waiting for you), its **folder**, and its
-**version**.
+(Claude is working), **idle** (its turn is done, waiting for you) or, in
+newer Claude Code versions, **waiting** (blocked mid-turn until you answer,
+at a permission prompt, say), its **folder**, and its **version**. Only the
+`status` field is read for this, and any other value is shown as it is.
 
 Two safety checks:
 
@@ -230,12 +259,15 @@ Two safety checks:
    step 1 ("now" minus "how long it's been running"). They must agree within
    two minutes, or the file is ignored. You can see the test cases in
    `belongs_to` in [`src/sessions.rs`](../src/sessions.rs).
-2. **Only `.json` files are opened.** The same folder holds `.key` files,
-   which are private to Claude Code. They are never read.
+2. **Only `<number>.json` files are opened**, named after a process ID
+   (`22572.json`, but not `0042.json` or `+42.json`), and only up to 1 MB.
+   The same folder holds `.key` files, which are private to Claude Code.
+   They are never read.
 
 This file is Claude Code's internal format, not a published API. Every field
 is optional, so if a future version renames or drops one, that column just
-goes blank. Other tools don't write such a file, so their STATUS shows `?`:
+goes blank. A field with an unexpected type (a number where a name should
+be, say) is treated as missing; the rest of the file still counts. Other tools don't write such a file, so their STATUS shows `?`:
 the program won't guess busy or idle.
 
 > **Try it yourself** (macOS / Linux): list the status files and read one:
@@ -272,12 +304,14 @@ On the way up it also notes:
 - **tmux**: the tmux server runs on its own, detached from the terminal that
   started it, so the chain ends at tmux. The program asks tmux which pane
   (`session:window.pane`, e.g. `main:1.0`) the session is in and shows
-  "tmux main:1.0".
+  "tmux main:1.0". That works too when the session is the pane's own
+  program (`tmux new -s work claude`, with no shell in between).
 - **ssh**: a chain through `sshd` means you're logged in from another
   machine; it shows "ssh".
 
 Two guards: it gives up after 64 steps (so a loop can never hang it), and it
-stops if a "parent" is *younger* than its child. That happens on Windows when
+stops if a "parent" is *younger* than the process below it, checked at
+every step. That happens on Windows when
 the real parent has exited and Windows has handed its PID to some unrelated
 program; better to say "unknown" than name the wrong app.
 
@@ -335,18 +369,47 @@ isn't run. A folder outside any repository is its own project. See
   `"Device Utilization %"` for the whole Mac. macOS doesn't split GPU use by
   app, so it's one figure. Local models do most of their work here.
 - **Local model servers** ([`src/models.rs`](../src/models.rs)): LM Studio
-  (its main app process), `ollama serve` and `llama-server` are spotted in
+  (its main app process, or `llmster`, its background server that runs
+  without the app), `ollama serve` and `llama-server` are spotted in
   the process list, and their CPU and memory include all their helper
   processes. If one is running, it's asked over 127.0.0.1 which models it
   has loaded: Ollama `GET /api/ps` (port 11434), LM Studio
   `GET /api/v1/models` (port 1234, needs its server switched on), llama.cpp
   `GET /v1/models` (its `--port`, else 9931 or 8080). Short timeouts, local
-  only, and nothing is ever started.
+  only, and nothing is ever started. Before asking, it checks who is
+  listening on the port (`lsof -nP -iTCP:<port> -sTCP:LISTEN -t` on macOS,
+  `/proc/net/tcp` plus each server process's `/proc/<pid>/fd` on Linux,
+  `netstat -ano` on Windows) and only asks if every listener is the server
+  or one of its helper processes. Otherwise the models show as unknown,
+  with "port held by another program" or "couldn't check who owns the
+  port", so another local program can't pass itself off as the server.
+  There's a gap of a few milliseconds between that check and the request:
+  if the server quit in exactly that moment and another program took the
+  port, that program would be asked instead. The worst it could do is show
+  made-up model names (cleaned of control characters, like everything
+  shown) until the next refresh checks again. If LM Studio is set to
+  require an API token, it refuses the request and shows "models unknown
+  (needs an API token)". For LM Studio, a port held by either the app or `llmster` counts. The
+  name `llmster` comes from LM Studio's own `lms` tool and hasn't been
+  checked against a running copy; if a version runs its server under
+  another name, it shows as "port held by another program".
+- **Model servers in Docker:** on Linux the server inside the container
+  shows in the process list, but the port on your computer is usually
+  held by Docker's `docker-proxy` (run as root), so it either counts as
+  the server (when the server inside also runs as root, by the
+  other-user rule in SECURITY.md) or shows as "port held by another
+  program". With Docker's userland proxy turned off nothing listens on
+  your computer's side, so it shows as "not answering". On macOS and
+  Windows, servers inside Docker run in Docker's own virtual machine and
+  aren't listed at all.
 - **Battery:** macOS's `pmset -g batt` (percentage, charging or not, time
   left); on Linux, `/sys/class/power_supply/BAT*`. Not shown on Windows yet.
+  A reading over 100% (some worn batteries report one) shows as 100%.
 - **Heat:** macOS doesn't publish temperatures to normal programs, but
   `pmset -g therm` reports when it has recorded a thermal warning (it's
-  slowing the chip down to cool it). "Normal" means none.
+  slowing the chip down to cool it). "Normal" means none. If `pmset`
+  fails or prints something unrecognised, the heat is left out rather
+  than shown as normal (and `flockbar doctor` says it couldn't be read).
 - **Memory pressure:** macOS's own measure of whether it's running short of
   memory (`sysctl kern.memorystatus_vm_pressure_level`): normal, warning or
   critical. More useful than "GB used", because macOS deliberately fills
@@ -409,12 +472,14 @@ columns (see [`src/table.rs`](../src/table.rs)):
    ("A long name…") and FOLDER from the start ("…/acme/website", so the end
    of the path stays visible). Lines never wrap. When the output goes to a
    file or another program (e.g. `| grep`), nothing is cut.
-3. **Colour.** Bold header, yellow for busy, green for idle, dim footer. These
+3. **Colour.** Bold header, yellow for busy, green for idle, bold magenta
+   for waiting (it needs you), dim footer. These
    are the terminal's own numbered colours, so they follow *your* theme, and
    the font is whatever your terminal uses. Colour is switched off when
    output isn't going to a terminal, with `--no-color`, or when `NO_COLOR` is
    set.
-4. **Footer.** Totals (sessions, busy, idle) and how many are in each app.
+4. **Footer.** Totals (sessions, busy, idle, and waiting when any session
+   is, with helpers counted separately) and how many are in each app.
 
 Names, folders and app names come from files and programs Flockbar doesn't
 control, so before any of it is shown (here, in the doctor report, the menu
@@ -426,6 +491,10 @@ an escape code can't rewrite your screen or retitle your terminal.
 ("flockbar · ~/code/flockbar · 2 sessions · 1 busy"). Projects appear in
 order of their newest session. The columns are measured across all
 sessions, so they line up from one project to the next.
+
+`--folder <DIR>` (`-f`) keeps only the sessions working in that folder or
+a folder inside it (`flockbar --folder .` for the one you're in); the
+footer then counts only those.
 
 `--watch` redraws the table every 2 seconds on a separate screen (like `top`
 does) and puts your terminal back exactly as it was when you press Ctrl+C.
@@ -441,24 +510,65 @@ what each app lets other programs do:
 |-----|--------------|-----|
 | **iTerm** | Exact tab | AppleScript: find the session whose `tty` is `/dev/ttys004`, select it |
 | **Terminal** | Exact tab | AppleScript: find the tab whose `tty` matches, select it |
-| **Ghostty** | Exact tab when the title matches, otherwise the app | AppleScript: find the one terminal whose title is the session's name |
-| **tmux** | Right pane, then its terminal | `tmux select-window` / `select-pane` |
+| **Ghostty** | Exact tab when the title matches, otherwise the app | AppleScript: first a tab whose title is exactly the session's name (after Ghostty's status mark), otherwise the one tab whose title ends with it; case-sensitive |
+| **tmux** (any system, also over SSH) | Right pane, then its terminal | `tmux select-window` / `select-pane`, and `switch-client` if no terminal shows that tmux session yet |
 | **Any other Mac app** (VS Code, Cursor, Claude desktop...) | The app | `open -a /Applications/That.app` |
 | **Windows** | The app's window | Windows' `AppActivate` for the app's PID |
-| **Linux** | Not yet | — |
-| **Inside a Docker container** | Nothing; it shows the `docker exec` command to open it | — |
+| **Linux, X11 desktop** | The terminal's window | `wmctrl -ia <window>` for a window owned by the terminal's PID (or `xdotool windowactivate`) |
+| **Linux, Wayland desktop** | Only the tmux pane | Nothing: Wayland doesn't let apps bring other windows forward |
+| **Inside a Docker container** | Nothing; it shows the `docker exec` command to open it | Nothing |
 
 Why Ghostty works by title: Ghostty's scripting can list its terminals and
 their titles, but (in version 1.4) asking for a terminal's `tty` fails.
 Claude Code sets the tab title to the session's name (with a status symbol in
-front, like `✳ Add login page`), so a title that ends with the name is a
-match. It only jumps when *exactly one* tab matches, so two similar names
-never send you to the wrong one. Older sessions whose title differs from
-their saved name just bring Ghostty forward.
+front, like `✳ Add login page`). A tab titled exactly with the name wins.
+Only if there's none does a title that *ends* with the name count (some
+shells put the folder or command in front), so a session called "tests"
+goes to its own tab, not to one titled "Fix tests". Either way it only
+jumps when *exactly one* tab matches, so two similar names never send you
+to the wrong one. Older sessions whose title differs from their saved name
+just bring Ghostty forward.
+
+Every program a jump uses (AppleScript, `open`, tmux, wmctrl, xdotool,
+PowerShell) gets a few seconds; AppleScript gets 30, because the first time
+macOS holds it while asking you for permission. If one takes longer, it's
+stopped and the jump says it timed out.
 
 The names and ttys are passed to AppleScript as separate arguments, never
 pasted into the script text, so an unusual session name can't break or
 change the script.
+
+**tmux.** tmux's server runs apart from any terminal, so a session inside
+tmux doesn't know which app it's in. Flockbar asks tmux which terminals are
+attached to it (`tmux list-clients`): if one already shows the session's tmux
+session it uses that one, otherwise it switches the most recently used one
+over. Then it follows that terminal's chain of parent programs (as in step 4)
+to find the app to bring forward. The tmux target (like `work:1.0`) is only
+passed on if it's a plain name, a window number and a pane number; anything
+else (a name with spaces, say) skips the tmux step. Flockbar puts `=` in
+front of the name it passes (`=work:1.0`), so tmux matches it exactly and
+`work` never picks `workshop`. If tmux can't select the pane, the tmux step
+counts as not done. Only tmux's default
+server is looked at, so sessions on a server started with `-L` or `-S` don't
+show a pane.
+
+**Linux.** On an X11 desktop, Flockbar lists the windows with `wmctrl -lp`
+(window id, desktop, owner's PID, machine, title), skips windows shown on
+every desktop (panels and the desktop's own shell), picks one owned by the
+terminal app found in step 4 (or its parent: Ptyxis's windows belong to
+`ptyxis`, not `ptyxis-agent`) and activates it with `wmctrl -ia`. Without
+`wmctrl` it tries `xdotool search --pid` and `xdotool windowactivate`. With
+neither, it says to install wmctrl. On Wayland (`XDG_SESSION_TYPE=wayland`
+or `WAYLAND_DISPLAY` set), only the desktop itself decides which window is in
+front, so Flockbar doesn't try; it picks the tmux pane if there is one and
+says why it can't do more. Over SSH or on a text console (no `DISPLAY`), the
+tmux step is all there is, and it's enough: the attached terminal now shows
+that pane.
+
+> **Try it yourself** (Linux, X11): see what Flockbar reads:
+> ```sh
+> wmctrl -lp
+> ```
 
 **The permission prompt.** The first time it controls iTerm, Terminal or
 Ghostty, macOS asks *"Flockbar wants to control …"*. Click OK. If you
@@ -490,7 +600,8 @@ a hint under anything that needs one:
 - for each session, the app it's in, its tty, and whether jumping to it should
   reach the exact tab, only the app, or nothing on this system. This is a
   prediction from the same rules as step 7 (`focus::likely`); nothing is
-  brought forward;
+  brought forward. On Linux it also says whether the desktop is X11 or
+  Wayland and whether `wmctrl` and `xdotool` are installed;
 - which machine readings work here (CPU, memory, GPU, battery, heat, memory
   pressure), whether tmux and Docker are running (Docker gets the usual
   1.5 seconds and is never started), and whether local model servers answered;
@@ -515,15 +626,23 @@ same code for steps 1–7. What's different is how it runs:
   to happen (a click, a new list of sessions) and reacting to each event.
   The `tao` library provides that loop; `tray-icon` provides the icon and
   menu.
-- **A background thread.** Finding sessions runs `ps`, which takes a moment.
-  It runs on a separate thread every 3 seconds and posts the result to the
+- **A background thread.** Finding sessions reads the process list and runs
+  a few system tools, which takes a moment. It runs on a separate thread every 3 seconds and posts the result to the
   loop, so the menu never freezes.
 - **Only rebuild when something changed.** Each update is compared with what
-  the menu currently shows. If nothing changed, the menu is left alone, so it
-  doesn't flicker or close while you're reading it.
+  the menu currently shows. If only the text changed, the lines are updated
+  in place; the whole menu is rebuilt only when its shape changes (a session
+  comes or goes, a project or setting changes). So it doesn't flicker or
+  close while you're reading it. **Refresh now** asks the background thread
+  to look again straight away.
+- **When a jump doesn't work** (the app can't be found, or on Wayland,
+  say), the app says why: as a notification if **Notify when an agent is
+  waiting** is ticked, otherwise as a greyed note at the top of the menu for
+  a minute.
 - **A simple menu, with details a click away.** The top of the menu is one
   summary line ("3 sessions · 1 busy · 2 idle · CPU 23%") and one short line
-  per session ("●  Add login page — Ghostty"). The full machine readings,
+  per session ("●  Add login page — Ghostty": ● busy, ○ idle, ◐ waiting
+  for your answer, ◌ unknown). The full machine readings,
   each session's folder, CPU, memory and PID, and local model servers are in
   a **Details** submenu. **Settings › Show details in the main menu** puts
   all of that back in the main menu instead. What the menu says is worked
@@ -537,8 +656,8 @@ same code for steps 1–7. What's different is how it runs:
 - **The icon.** It's drawn in code (a little terminal window with `>_`), so
   there's no image file to ship. It's a "template" icon, which macOS colours
   black or white to match the menu bar in light and dark mode. The text
-  next to it is how many Claude sessions are busy (left out when none are),
-  then CPU and GPU, which **Settings › Show CPU and GPU in the menu bar**
+  next to it is how many Claude sessions are waiting for your answer and
+  how many are busy (each left out when none are), then CPU and GPU, which **Settings › Show CPU and GPU in the menu bar**
   turns off. A low battery shows either way.
 - **No Dock icon.** The app tells macOS it's an "accessory" (and its
   Info.plist sets `LSUIElement`), so it lives only in the menu bar.
@@ -546,13 +665,42 @@ same code for steps 1–7. What's different is how it runs:
   Each refresh, every session's status is compared with the last one seen.
   A Claude Code session that was **busy** for at least 20 seconds and is
   now **idle** has just finished and is waiting for you, so a notification
-  is sent. On macOS it uses the system's notifications (UserNotifications):
+  is sent. One that goes **waiting** (blocked on a prompt) is announced
+  straight away, with no minimum, and only once until it goes busy or idle
+  again. On macOS it uses the system's notifications (UserNotifications):
   the notification's id carries the session, so clicking it jumps there. On
   Windows it's a standard toast (see "On Windows" below); on Linux,
   `notify-send`. The on/off switch (like the other tick
   boxes under **Settings**) is saved in a small settings file (`~/Library/Application Support/Flockbar/settings.json`;
   `%APPDATA%\Flockbar\settings.json` on Windows,
   `~/.config/flockbar/settings.json` on Linux).
+- **The optional "today" timeline** ([`src/timeline.rs`](../src/timeline.rs)),
+  off unless you tick **Settings › Keep a timeline of agent activity**. Each
+  refresh already brings the list of sessions, so the app compares it with
+  the last one (a `Recorder`, a sibling of the waiting watcher) and writes a
+  line only when a session started, went busy, went idle, went waiting or
+  ended. No extra
+  looking happens. A line holds the time, the session key, the tool, the
+  session's name and the project folder's name, nothing more. Lines are
+  only ever added to the end of that day's file (`2026-12-30.jsonl`), each
+  in one write: the append-only log of Designing Data-Intensive
+  Applications, chapter 3. So a crash leaves at most one broken last line,
+  which the reader skips. It also skips kinds of line it doesn't know, so
+  a file written by a newer version still reads in an older one;
+  `flockbar doctor` says how many lines were skipped, if any. To show the **Today** submenu, `summarise` folds
+  the day's lines into totals per session: busy time, waiting time (idle
+  after a busy turn, until the next turn or the end, plus time blocked on
+  a prompt; going busy again after a prompt is the same turn), turns, and first and
+  last seen. Sessions still open count up to now; a run that crashed is
+  closed at its last line; a clock that jumps back adds nothing. Today's
+  lines are kept in memory too, so the menu never re-reads the file. Files
+  live in `~/Library/Application Support/Flockbar/timeline/`
+  (`%LOCALAPPDATA%\Flockbar\timeline\` on Windows,
+  `~/.local/share/flockbar/timeline/` on Linux), private to you, for 14
+  days, and stop at about 2 MB a day. `flockbar today` reads the same files
+  and prints a table; the command-line tool never records. Why it's opt-in
+  and what it may store is in
+  [decision 0004](decisions/0004-opt-in-timeline.md).
 - **Open at login.** The tick box uses macOS's own login items
   (`SMAppService`, macOS 13+), the method Apple recommends: nothing is
   installed, it shows under System Settings › General › Login Items, and if
@@ -568,7 +716,8 @@ are the part that works differently:
 
 - **Shown through PowerShell.** The toast is built and shown by a hidden
   Windows PowerShell, with the text passed in environment variables (never
-  pasted into the script).
+  pasted into the script). It runs on a thread of its own and is stopped
+  if it hasn't finished within 10 seconds, so a stuck one can't pile up.
 - **Clickable when installed.** A normal Windows program can't be called
   back when its notification is clicked (only packaged Store-style apps and
   COM servers can). Instead, `install.ps1` registers two things for your
@@ -615,11 +764,13 @@ are the part that works differently:
   quoted as the Desktop Entry spec asks
   ([`src/desktop_entry.rs`](../src/desktop_entry.rs)). Unticking deletes it.
 - **Notifications** go through the desktop's `notify-send` command, run by
-  full path with the text as separate arguments (no shell). If it isn't
+  full path with the text as separate arguments (no shell), stopped if it
+  takes more than 5 seconds (a stuck notification service). If it isn't
   installed, the menu says notifications aren't available.
 - **Settings and lock file** are in `~/.config/flockbar/` (or
   `$XDG_CONFIG_HOME/flockbar/`).
-- **Jumping to a session** isn't supported on Linux yet (see Known limits).
+- **Jumping to a session** works on X11 with `wmctrl` or `xdotool`
+  installed; on Wayland only the tmux pane is picked (see step 7).
 
 The app is packaged by [`scripts/build-macos-app.sh`](../scripts/build-macos-app.sh):
 the program goes in `Flockbar.app/Contents/MacOS/`, an `Info.plist`
@@ -630,7 +781,7 @@ macOS to run it), and it's put in a `.dmg` with an Applications shortcut.
 
 | | macOS / Linux | Windows |
 |---|---|---|
-| **Install** | `install.sh` downloads the build for your processor from GitHub Releases, checks its SHA-256 checksum, and copies it to `~/.local/bin`; on a Linux desktop it also installs the tray app (below) | `install.ps1` does the same into `%LOCALAPPDATA%\Programs\flockbar`, adds that to your user PATH, and adds an entry to Settings › Apps |
+| **Install** | `install.sh` downloads the build for your processor from GitHub Releases, checks its SHA-256 checksum, and puts it in `~/.local/bin` (it swaps the new file into place, so it can update a copy that's running); on a Linux desktop it also installs the tray app (below) | `install.ps1` does the same into `%LOCALAPPDATA%\Programs\flockbar`, adds that to your user PATH, and adds an entry to Settings › Apps |
 | **Uninstall** | `flockbar uninstall` deletes the program (and on Linux the tray app files below, if they belong to that install) | `flockbar uninstall` (or the Uninstall button in Settings › Apps) removes the program, its folder, its PATH entry and its Settings entry |
 | **Menu bar / tray app** | macOS: drag `Flockbar.app` to Applications (or `brew install --cask dcodeaus/tap/flockbar`); to remove, quit it and drag it to the Bin. Linux: `install.sh` (on a desktop, or with `--with-tray`) puts `flockbar-menu` beside the command, a launcher in `~/.local/share/applications` and an icon in `~/.local/share/icons`; `flockbar uninstall` removes them and the autostart file (only ones pointing at that copy) | `install.ps1` installs `flockbar-menu.exe` beside the command, adds a Start menu shortcut, registers the `flockbar:` link type for clickable notifications, and starts it; `flockbar uninstall` removes it too, with its shortcut, startup entry and link type (only ones pointing at that copy) |
 
@@ -645,7 +796,10 @@ in it, and only removes the Settings entry if it points at that same folder.
 
 If you installed with Homebrew or cargo, `uninstall` tells you to use
 `brew uninstall` or `cargo uninstall` instead, so those tools don't lose
-track of what's installed.
+track of what's installed. If the command came with the Mac app (inside
+`Flockbar.app`, from the .dmg or `brew install --cask`), it leaves it alone
+and says to remove the whole app instead: taking one file out of the app
+would break it.
 
 ## Building it yourself
 
@@ -683,31 +837,44 @@ use (`ioreg`), battery and thermal state (`pmset`) and memory pressure
 local model servers that are already running, asked over 127.0.0.1; if
 Docker is installed and running, its list of containers and the programs in
 them (`docker ps`, `docker top`, `docker inspect`);
-Ghostty/iTerm/Terminal tab titles and ttys (only when you ask it to jump);
-with `flockbar doctor`, the menu bar app's settings switches and, on
-Windows, its "start at sign-in" registry entry.
+which process is listening on a local model server's port, before asking
+it anything (`lsof` on macOS, `/proc/net/tcp` on Linux, `netstat` on
+Windows); Ghostty/iTerm/Terminal tab titles and ttys, tmux's attached
+terminals (`tmux list-clients`) and, on Linux, the desktop's window list
+(`wmctrl -lp` or `xdotool`), all only when you ask it to jump;
+with `flockbar doctor`, the menu bar app's settings switches, how many days
+the optional timeline holds and how many of its lines couldn't be read
+(only the counts, not what's in them) and, on Windows, its
+"start at sign-in" registry entry; with `flockbar today`, the optional
+timeline's own files.
 
 **Never:** reads the `.key` files or any conversation content; sends
 anything off your computer (the only connections are to 127.0.0.1); starts
 a model server; changes, stops or types into a session; needs admin rights.
-The only things it changes are bringing a window forward when you ask,
-turning "Open at login" on or off when you tick it, and removing itself when
-you run `uninstall`. System tools are run by full path from the system
+The only things it changes are bringing a window forward when you ask
+(inside tmux, that also selects the pane and may switch a terminal showing
+tmux over to that session), turning "Open at login" on or off when you tick it, writing the optional
+timeline when you've ticked that (on this computer only), and removing
+itself when you run `uninstall`. System tools are run by full path from the system
 folders, so a look-alike program elsewhere on your PATH can't stand in for
 them. See [SECURITY.md](../SECURITY.md) for the full list and how to report
 a vulnerability.
 
 ## Known limits
 
-- **Busy/idle is Claude Code only.** Other tools don't publish their state, so
+- **Busy/idle/waiting is Claude Code only**, and **waiting** only from
+  versions that report it (older ones go straight from busy to idle). Other tools don't publish their state, so
   they show `?`.
 - **Ghostty exact-tab jumping depends on titles** (see step 7).
-- **Jumping on Linux** isn't supported yet; the list works fine.
+- **Jumping on Linux** brings the terminal's window forward, not a
+  particular tab, and needs X11 plus `wmctrl` or `xdotool`. On Wayland it
+  can't bring windows forward at all (only the tmux pane is picked).
 - **Windows has no TTY**, so that column is always `-`, and jumping brings
   the app forward but can't pick a Windows Terminal tab.
 - **The tray app on Linux** needs a panel that shows AppIndicator icons
-  (GNOME needs an extension), has no tooltip, and can't jump to sessions.
-  It's only built in CI on Intel/AMD; the ARM build is made at release time.
+  (GNOME needs an extension) and has no tooltip; jumping from it has the
+  same limits as above. It's only built in CI on Intel/AMD; the ARM build
+  is made at release time.
 - **Sessions in Docker containers show less**: no busy/idle, no CPU or
   memory, and their PID is Docker's, not your computer's (step 5c).
 - **GPU is one figure for the whole Mac.** macOS doesn't report GPU use per
@@ -720,6 +887,12 @@ a vulnerability.
   helper agents); only helpers with a process of their own are.
 - **CPU per session is the session plus everything it started**, measured
   over the last refresh, so a short burst between refreshes can be missed.
+- **A very quick finish can go unnoticed**: "waiting for you" is noticed by
+  looking every few seconds, so a turn that ends and a new one that starts
+  between two looks sends no notification (you were already there).
+- **The today timeline is approximate**: it's only recorded while the menu
+  bar / tray app runs, the app looks every few seconds, other tools than
+  Claude Code show no turns, and a turn past midnight counts in both days.
 - **The status file is Claude Code's internal format**, so a future version
   could change it; the program then shows blanks rather than breaking.
 - **Unsigned app.** Without a paid Apple Developer ID, a downloaded app is
@@ -731,7 +904,8 @@ a vulnerability.
 | File | What it does |
 |------|--------------|
 | [`src/lib.rs`](../src/lib.rs) | Puts steps 1–5 together (`collect`) and defines a `Session` |
-| [`src/procs.rs`](../src/procs.rs) | Step 1: reading the process list on each system |
+| [`src/procs.rs`](../src/procs.rs) | Step 1: reading the process list on each system (the `ps` fallback and Windows), and running other programs safely, with a time limit |
+| [`src/procs/`](../src/procs/) | Step 1: reading the process list directly: `macos.rs` (the system calls `ps` uses), `linux.rs` (`/proc`) |
 | [`src/agents.rs`](../src/agents.rs) | Step 2: the list of AI tools and how to spot them |
 | [`src/helpers.rs`](../src/helpers.rs) | Step 2: helper agents, found from the process tree, and putting them under their parent |
 | [`src/sessions.rs`](../src/sessions.rs) | Step 3: Claude Code's status files and the start-time check |
@@ -741,23 +915,30 @@ a vulnerability.
 | [`src/text.rs`](../src/text.rs) | Step 6: cleaning control characters out of outside text before it's shown |
 | [`src/focus.rs`](../src/focus.rs) | Step 7: jumping to a session |
 | [`src/waiting.rs`](../src/waiting.rs) | Step 8: noticing when an agent finishes and is waiting for you |
-| [`src/menu_layout.rs`](../src/menu_layout.rs) | Step 8: what the menu bar app's menu says (simple, or with details) |
+| [`src/menu_layout.rs`](../src/menu_layout.rs) | Step 8: what the menu bar app's menu says (simple, or with details, and the Today lines) |
+| [`src/timeline.rs`](../src/timeline.rs) | Step 8: the optional "today" timeline: recording changes, its files, and summing up a day |
 | [`src/usage.rs`](../src/usage.rs) | Step 5b: CPU, GPU, memory, battery and heat |
 | [`src/models.rs`](../src/models.rs) | Step 5b: local model servers (LM Studio, Ollama, llama.cpp) |
 | [`src/containers.rs`](../src/containers.rs) | Step 5c: AI tools running inside Docker containers |
-| [`src/main.rs`](../src/main.rs) | The command line: options, `--watch`, `focus`, `doctor`, `uninstall` |
+| [`src/main.rs`](../src/main.rs) | The command line: options, `--watch`, `focus`, `doctor`, `today`, `uninstall` |
 | [`src/doctor.rs`](../src/doctor.rs) | `flockbar doctor`: the health report for bug reports |
 | [`src/uninstall.rs`](../src/uninstall.rs) | Removing the program again |
 | [`src/session_link.rs`](../src/session_link.rs) | `flockbar:session/<pid>` links, which make Windows notifications clickable |
 | [`src/desktop_entry.rs`](../src/desktop_entry.rs) | Linux launcher and autostart files: their `Exec=` quoting, and checking which program they start |
+| [`src/fuzzing.rs`](../src/fuzzing.rs) | The "never crash" checks the fuzz tests in [`fuzz/`](../fuzz/) run on every parser of outside text (see [Fuzz testing](../CONTRIBUTING.md#fuzz-testing)) |
 | [`src/bin/menu/`](../src/bin/menu/) | Step 8: the menu bar app (macOS) and tray app (Windows, Linux): `main.rs` (event loop), `view.rs` (the menu), `icon.rs`, `login.rs`, `settings.rs`, `notify.rs` |
 | [`install.sh`](../install.sh) / [`install.ps1`](../install.ps1) | Installers (twins: keep them in step) |
 | [`tests/`](../tests) | Integration tests: run the real program against stand-in sessions (see [Tests](../CONTRIBUTING.md#tests)) |
+| [`benches/refresh.rs`](../benches/refresh.rs) | Benchmarks of the in-memory steps of a refresh, on made-up process lists (see [Performance](PERFORMANCE.md)) |
 | [`scripts/windows-integration-test.ps1`](../scripts/windows-integration-test.ps1) | Installs a build on Windows and checks clickable notifications end to end, then uninstalls (run by [`windows-integration.yml`](../.github/workflows/windows-integration.yml)) |
 | [`scripts/smoke-test.sh`](../scripts/smoke-test.sh) / [`.ps1`](../scripts/smoke-test.ps1) | End-to-end checks (twins) |
+| [`scripts/linux-test-in-docker.sh`](../scripts/linux-test-in-docker.sh) | Runs the Linux build and checks in a Docker container, from a Mac |
 | [`scripts/build-macos-app.sh`](../scripts/build-macos-app.sh) | Builds the menu bar `.app` and `.dmg` |
 | [`scripts/make-icon.swift`](../scripts/make-icon.swift) / [`make-icon.sh`](../scripts/make-icon.sh) | Draws the app icon and packs `assets/AppIcon.icns` |
-| [`scripts/next-version.sh`](../scripts/next-version.sh) | Picks the next release's version number |
+| [`scripts/next-version.sh`](../scripts/next-version.sh) / [`test-next-version.sh`](../scripts/test-next-version.sh) | Picks the next release's version number, and checks it picks right |
+| [`scripts/check-docs.sh`](../scripts/check-docs.sh) | Checks the docs' links, file paths and `flockbar` options still match the code |
 | [`scripts/make-cask.sh`](../scripts/make-cask.sh) | Writes the Homebrew cask for each release |
 | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | Runs every check on Linux, macOS and Windows for each change |
-| [`.github/workflows/release.yml`](../.github/workflows/release.yml) | After the checks pass on main, builds and publishes a new release (and the Homebrew cask) |
+| [`.github/workflows/release.yml`](../.github/workflows/release.yml) | Once a week, if something changed and the checks passed on main, builds and publishes a new release (and the Homebrew cask) |
+| [`.github/workflows/fuzz.yml`](../.github/workflows/fuzz.yml) | Runs the fuzz tests once a week |
+| [`.github/workflows/pages.yml`](../.github/workflows/pages.yml) / [`scorecard.yml`](../.github/workflows/scorecard.yml) | Publishes the website in `site/`; runs the OpenSSF Scorecard security check |

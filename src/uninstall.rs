@@ -16,6 +16,13 @@
 //! folder, takes that folder off your PATH, and
 //! removes the entry from Settings > Apps > Installed apps.
 //!
+//! The optional timeline (see src/timeline.rs) belongs to the tray app, so
+//! its files are deleted only when this uninstall also removes the tray app
+//! (Linux and Windows, when it's installed beside flockbar), and then only
+//! files named like its day files, and the folder only if nothing else is
+//! left in it. Otherwise (on macOS the menu bar app is a separate app) it
+//! just says where the timeline is.
+//!
 //! It never touches Claude Code or its ~/.claude folder.
 
 use std::io::{BufRead, IsTerminal, Write};
@@ -42,6 +49,15 @@ pub fn run(yes: bool) -> i32 {
     // command instead.
     if let Some(advice) = managed_elsewhere(&exe) {
         eprintln!("{advice}");
+        // Those installs are removed some other way, which won't know about
+        // the timeline, so say where it is.
+        if let Some(dir) = flockbar::timeline::dir().filter(|d| d.is_dir()) {
+            eprintln!(
+                "The menu bar app's timeline is in {}. Choose Clear timeline in its \
+                 Settings first, or delete that folder.",
+                shown(&dir)
+            );
+        }
         return 1;
     }
 
@@ -53,9 +69,27 @@ pub fn run(yes: bool) -> i32 {
     remove(&exe)
 }
 
-/// Is this copy managed by Homebrew, cargo, or is it a development build?
+/// Is this copy managed by Homebrew, cargo, part of the Mac app, or is it
+/// a development build?
+///
+/// `exe` is the real (link-free) location, so a `flockbar` command that
+/// Homebrew's cask links into /opt/homebrew/bin shows up here as the file
+/// inside Flockbar.app.
 fn managed_elsewhere(exe: &Path) -> Option<String> {
     let s = exe.to_string_lossy().replace('\\', "/");
+    // Inside an app bundle (Flockbar.app/Contents/MacOS/flockbar, from the
+    // .dmg or `brew install --cask`). Deleting one file from the bundle
+    // would break the app's signature and leave the app half there, so the
+    // whole app has to go instead. Checked first: a cask's command line
+    // link points here too.
+    if s.contains(".app/Contents/") || s.contains("/Caskroom/") {
+        return Some(
+            "This copy is part of the Flockbar app. Remove the whole app instead:\n  \
+             brew uninstall --cask flockbar   (if you installed it with Homebrew)\n  \
+             or quit Flockbar and drag Flockbar.app from Applications to the Bin."
+                .into(),
+        );
+    }
     if s.contains("/Cellar/") || s.contains("/homebrew/") || s.contains("/linuxbrew/") {
         return Some(
             "This copy was installed with Homebrew. Remove it with:\n  brew uninstall flockbar"
@@ -76,6 +110,27 @@ fn managed_elsewhere(exe: &Path) -> Option<String> {
         );
     }
     None
+}
+
+/// The optional timeline: delete its files (only ours, see
+/// timeline::clear) when the tray app that records it is going too
+/// (`with_tray`); otherwise just say where it is, if there is one.
+fn tidy_timeline(with_tray: bool) {
+    let Some(dir) = flockbar::timeline::dir().filter(|d| d.is_dir()) else {
+        return;
+    };
+    if with_tray {
+        let n = flockbar::timeline::clear(&dir);
+        if n > 0 {
+            println!("Removed the timeline ({n} day files) in {}", shown(&dir));
+        }
+    } else {
+        println!(
+            "The menu bar / tray app's timeline is still in {}. Choose Clear timeline \
+             in its Settings, or delete that folder.",
+            shown(&dir)
+        );
+    }
 }
 
 /// Ask "are you sure?". Without a person at the keyboard to answer, play
@@ -130,6 +185,11 @@ fn remove(exe: &Path) -> i32 {
             {
                 println!("If the tray app is still running, choose Quit in its menu.");
             }
+            tidy_timeline(
+                extras
+                    .iter()
+                    .any(|p| p.file_name() == Some(flockbar::desktop_entry::MENU_PROGRAM.as_ref())),
+            );
             println!("flockbar is uninstalled. (Claude Code itself was not touched.)");
             0
         }
@@ -211,6 +271,10 @@ if ($loc -and ($loc.TrimEnd('\') -eq $dir) -and -not (Test-Path -LiteralPath $di
     Remove-Item -LiteralPath $key -Recurse -Force
 }
 "#;
+
+    // The timeline is only data, so it can go now, from here (only if the
+    // tray app it belongs to is being removed too).
+    tidy_timeline(dir.join("flockbar-menu.exe").is_file());
 
     let spawned = std::process::Command::new(flockbar::procs::system_tool("powershell.exe"))
         .args([
@@ -385,9 +449,31 @@ mod tests {
         ))
         .is_some());
         assert!(managed_elsewhere(Path::new("/home/sam/.local/bin/flockbar")).is_none());
+        assert!(managed_elsewhere(Path::new("/usr/local/bin/flockbar")).is_none());
         assert!(managed_elsewhere(Path::new(
             r"C:\Users\sam\AppData\Local\Programs\flockbar\flockbar.exe"
         ))
         .is_none());
+    }
+
+    #[test]
+    fn spots_the_mac_app() {
+        // The .dmg or cask copy: the command line tool lives inside the app.
+        for p in [
+            "/Applications/Flockbar.app/Contents/MacOS/flockbar",
+            "/Users/sam/Applications/Flockbar.app/Contents/MacOS/flockbar",
+            "/opt/homebrew/Caskroom/flockbar/0.1.1/Flockbar.app/Contents/MacOS/flockbar",
+            "/usr/local/Caskroom/flockbar/0.1.1/flockbar",
+        ] {
+            let advice = managed_elsewhere(Path::new(p)).unwrap_or_default();
+            assert!(advice.contains("--cask"), "{p}: {advice}");
+            assert!(advice.contains("Bin"), "{p}: {advice}");
+        }
+        // A Homebrew formula install still gets the formula command.
+        let advice = managed_elsewhere(Path::new(
+            "/opt/homebrew/Cellar/flockbar/0.1.0/bin/flockbar",
+        ))
+        .unwrap();
+        assert!(advice.contains("brew uninstall flockbar"), "{advice}");
     }
 }

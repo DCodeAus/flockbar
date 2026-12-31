@@ -93,11 +93,12 @@ else
 fi
 FILE="flockbar-$TARGET.tar.gz"
 
-# 2. Download into a temporary folder that is cleaned up afterwards.
+# 2. Download into a temporary folder that is cleaned up afterwards (along
+#    with the half-copied new program, if a later step fails).
 #    ($SRC is the folder the program is copied from: the unpacked download,
 #    or your own build folder with FLOCKBAR_LOCAL_DIR.)
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+trap 'rm -rf "$TMP"; rm -f "${DIR:-}/.flockbar.new" "${DIR:-}/.flockbar-menu.new"' EXIT
 
 if [ -n "$LOCAL_DIR" ]; then
   [ -f "$LOCAL_DIR/flockbar" ] || die "no flockbar in $LOCAL_DIR (FLOCKBAR_LOCAL_DIR)"
@@ -127,9 +128,17 @@ if [ -z "$LOCAL_DIR" ]; then
 fi
 
 # 4. Copy the program into place, marked as runnable.
+#    Copy under a temporary name in the same folder, then rename it into
+#    place: copying straight over a flockbar that's running (say, in
+#    --watch mode in another window) fails on Linux ("text file busy"), and
+#    on macOS changing a running program's file can get it stopped. A
+#    rename swaps the whole file in one step, and the running copy carries
+#    on until it's restarted. (Windows can't replace a running program at
+#    all; install.ps1 says to close it instead.)
 mkdir -p "$DIR"
-cp "$SRC/flockbar" "$DIR/flockbar"
-chmod 755 "$DIR/flockbar"
+cp "$SRC/flockbar" "$DIR/.flockbar.new"
+chmod 755 "$DIR/.flockbar.new"
+mv -f "$DIR/.flockbar.new" "$DIR/flockbar"
 say "Installed: $DIR/flockbar"
 
 # 5. Linux desktops: the tray app too. It's a separate download because,

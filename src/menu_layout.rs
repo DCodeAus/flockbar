@@ -83,28 +83,32 @@ impl Layout {
     /// in, but not their text. While this stays the same, the menu bar app
     /// only changes the text of each line (a rebuilt menu would close if you
     /// had it open); when it changes, the menu is built again.
+    ///
+    /// Keys hold folder paths, which can contain any character, so each key
+    /// is written with its length in front ("12:session:2257") and each
+    /// group with its number of lines. That way no folder name can make two
+    /// different menus come out the same (with plain separators, a folder
+    /// called "a,b" looked like two lines "a" and "b"), and the menu is
+    /// always rebuilt when its structure really changes.
     pub fn shape(&self) -> String {
-        let part = |groups: &[Vec<Line>]| {
-            groups
-                .iter()
-                .map(|g| {
-                    g.iter()
-                        .map(|l| match l.jump {
-                            Some(pid) => format!("{}>{pid}", l.key),
-                            None => l.key.clone(),
-                        })
-                        .collect::<Vec<_>>()
-                        .join(",")
-                })
-                .collect::<Vec<_>>()
-                .join("|")
-        };
-        format!(
-            "{:?}#{}#{}",
-            self.options,
-            part(&self.main),
-            part(&self.details)
-        )
+        use std::fmt::Write;
+        let mut out = format!("{:?}", self.options);
+        for groups in [&self.main, &self.details] {
+            let _ = write!(out, "[{}]", groups.len());
+            for g in groups {
+                let _ = write!(out, "({})", g.len());
+                for l in g {
+                    let _ = write!(out, "{}:{}", l.key.len(), l.key);
+                    match l.jump {
+                        Some(pid) => {
+                            let _ = write!(out, ">{pid};");
+                        }
+                        None => out.push(';'),
+                    }
+                }
+            }
+        }
+        out
     }
 }
 
@@ -162,16 +166,56 @@ pub fn layout(
     out
 }
 
+/// Most sessions the "Today" submenu lists.
+pub const TODAY_MAX: usize = 10;
+
+/// The "Today" submenu's lines, from the optional timeline's totals (see
+/// timeline.rs): the busiest sessions first, up to TODAY_MAX, e.g. "Add
+/// login page: busy 1h 20m, waited 25m, 6 turns". Only sessions that did
+/// at least one turn; a placeholder line when there are none yet. All
+/// greyed out (for reading, not clicking), and cleaned of control
+/// characters like every other line.
+pub fn today_lines(summaries: Vec<crate::timeline::Summary>) -> Vec<Line> {
+    let shown = crate::timeline::worth_showing(summaries);
+    if shown.is_empty() {
+        return vec![Line::info("today:none", "Nothing recorded yet today")];
+    }
+    let more = shown.len().saturating_sub(TODAY_MAX);
+    let mut lines: Vec<Line> = shown
+        .iter()
+        .take(TODAY_MAX)
+        .map(|s| {
+            Line::info(
+                format!("today:{}", s.key),
+                safe_text(&crate::timeline::summary_text(s)).into_owned(),
+            )
+        })
+        .collect();
+    if more > 0 {
+        lines.push(Line::info(
+            "today:more",
+            format!("and {more} more (flockbar today lists them all)"),
+        ));
+    }
+    lines
+}
+
 /// The text next to the icon in the menu bar. With CPU and GPU on, e.g.
 /// "2 busy · CPU 23% · GPU 87%" (see usage::status_line); with them off,
-/// just "2 busy". A low battery ("🪫6%") shows either way. Can be empty
-/// (nothing busy, CPU and GPU off): then only the icon shows.
+/// just "2 busy". Sessions waiting for you (see WAITING) come first, as
+/// they need you: "1 waiting · 2 busy". A low battery ("🪫6%") shows
+/// either way. Can be empty (nothing busy or waiting, CPU and GPU off):
+/// then only the icon shows.
 pub fn title(sessions: &[Session], m: &Machine, opts: Options) -> String {
     let busy = busy_count(sessions);
     if opts.cpu_gpu_in_title {
-        return usage::status_line(busy, m, LOW_BATTERY);
+        return with_waiting(sessions, usage::status_line(busy, m, LOW_BATTERY));
     }
     let mut parts = Vec::new();
+    let waiting = waiting_count(sessions);
+    if waiting > 0 {
+        parts.push(format!("{waiting} waiting"));
+    }
     if busy > 0 {
         parts.push(format!("{busy} busy"));
     }
@@ -188,6 +232,27 @@ pub fn busy_count(sessions: &[Session]) -> usize {
     status_count(sessions, "busy")
 }
 
+/// Claude Code's status while a session is blocked until you answer it
+/// (a permission prompt, say). Newer Claude Code versions report it;
+/// older ones go straight from "busy" to "idle".
+pub const WAITING: &str = "waiting";
+
+/// How many top-level sessions are waiting for you (see WAITING).
+/// Helpers aren't counted, as with busy_count.
+pub fn waiting_count(sessions: &[Session]) -> usize {
+    status_count(sessions, WAITING)
+}
+
+/// `text` with "N waiting · " in front when any session is waiting for
+/// you, e.g. "1 waiting · 2 busy · CPU 23%".
+pub fn with_waiting(sessions: &[Session], text: String) -> String {
+    match waiting_count(sessions) {
+        0 => text,
+        n if text.is_empty() => format!("{n} waiting"),
+        n => format!("{n} waiting · {text}"),
+    }
+}
+
 /// How many top-level sessions have this status.
 fn status_count(sessions: &[Session], status: &str) -> usize {
     sessions
@@ -198,16 +263,21 @@ fn status_count(sessions: &[Session], status: &str) -> usize {
 }
 
 /// "3 sessions · 1 busy · 2 idle", "5 sessions (2 helpers) · 1 busy ·
-/// 2 idle", or "No AI coding sessions running". Busy and idle count
-/// top-level sessions only, like the menu bar title.
+/// 2 idle", "3 sessions · 1 waiting · 1 busy · 1 idle" (waiting only
+/// when there are some), or "No AI coding sessions running". Waiting,
+/// busy and idle count top-level sessions only, like the menu bar title.
 pub fn session_count(sessions: &[Session]) -> String {
     let busy = busy_count(sessions);
     let idle = status_count(sessions, "idle");
     if sessions.is_empty() {
         return "No AI coding sessions running".to_string();
     }
+    let waiting = match waiting_count(sessions) {
+        0 => String::new(),
+        n => format!(" · {n} waiting"),
+    };
     format!(
-        "{} · {busy} busy · {idle} idle",
+        "{}{waiting} · {busy} busy · {idle} idle",
         crate::helpers::session_words(sessions)
     )
 }
@@ -269,6 +339,8 @@ pub fn machine_lines(m: &Machine) -> Vec<String> {
 fn session_lines(sessions: &[Session], full: bool) -> Vec<Line> {
     let mixed = mixed(sessions);
     let groups = project::group(sessions);
+    // Built once for all the sessions (see helpers::Tree).
+    let tree = crate::helpers::Tree::new(sessions);
     let depths: std::collections::HashMap<u32, usize> = sessions
         .iter()
         .map(|s| s.pid)
@@ -293,11 +365,7 @@ fn session_lines(sessions: &[Session], full: bool) -> Vec<Line> {
                 } else {
                     text
                 },
-                jump: s
-                    .host
-                    .container
-                    .is_none()
-                    .then(|| crate::helpers::top_level(sessions, s.pid)),
+                jump: s.host.container.is_none().then(|| tree.top_level(s.pid)),
             });
         }
     }
@@ -327,11 +395,7 @@ fn mixed(sessions: &[Session]) -> bool {
 
 /// A session's short line, e.g. "●  Add login page — Ghostty".
 pub fn short_text(s: &Session, mixed: bool) -> String {
-    let dot = match s.status.as_str() {
-        "busy" => "●",
-        "idle" => "○",
-        _ => "◌",
-    };
+    let dot = status_dot(&s.status);
     let title = if s.name.is_empty() {
         s.agent_name.clone()
     } else if mixed {
@@ -346,6 +410,18 @@ pub fn short_text(s: &Session, mixed: bool) -> String {
         format!("{dot}  {title}")
     } else {
         format!("{dot}  {title} — {app}")
+    }
+}
+
+/// The mark in front of a session in the menu: ● busy, ○ idle, ◐ waiting
+/// for you (see WAITING), ◌ not known (or a status Flockbar doesn't know
+/// yet, which the command-line table still shows as it is).
+pub fn status_dot(status: &str) -> &'static str {
+    match status {
+        "busy" => "●",
+        "idle" => "○",
+        WAITING => "◐",
+        _ => "◌",
     }
 }
 
@@ -547,6 +623,37 @@ mod tests {
     }
 
     #[test]
+    fn waiting_sessions_have_their_own_mark_and_lead_the_title() {
+        let s = [
+            session(1, "waiting", "a"),
+            session(2, "busy", "a"),
+            session(3, "busy", "a"),
+        ];
+        let m = machine();
+        let hide = Options {
+            cpu_gpu_in_title: false,
+            ..SIMPLE
+        };
+        assert_eq!(title(&s, &m, hide), "1 waiting · 2 busy");
+        assert_eq!(
+            title(&s, &m, SIMPLE),
+            "1 waiting · 2 busy · CPU 23% · GPU 11%"
+        );
+        assert_eq!(title(&s[..1], &m, hide), "1 waiting");
+        assert_eq!(
+            session_count(&s),
+            "3 sessions · 1 waiting · 2 busy · 0 idle"
+        );
+        assert!(short_text(&s[0], false).starts_with("◐  "));
+        // A status Flockbar doesn't know yet gets the "not known" mark.
+        assert_eq!(status_dot("thinking"), "◌");
+        // A waiting helper isn't counted (it waits on its parent, not you).
+        let mut helper = session(4, "waiting", "a");
+        helper.parent_pid = Some(2);
+        assert_eq!(waiting_count(&[s[1].clone(), helper]), 0);
+    }
+
+    #[test]
     fn simple_layout_has_summary_short_lines_and_details() {
         let s = [session(1, "busy", "a"), session(2, "idle", "a")];
         let l = layout(&s, &[server(9)], Some(&machine()), SIMPLE);
@@ -659,6 +766,88 @@ mod tests {
         let l = layout(&[], &[], None, SIMPLE);
         assert_eq!(texts(&l.main), vec![vec!["No AI coding sessions running"]]);
         assert!(l.details.is_empty());
+    }
+
+    #[test]
+    fn today_lines_list_the_busiest_and_clean_names() {
+        use crate::timeline::Summary;
+        let sum = |key: &str, busy: u64, turns: u32| Summary {
+            key: key.into(),
+            agent: "Claude Code".into(),
+            name: format!("task {key}\u{1b}[2J"),
+            project: String::new(),
+            busy_secs: busy,
+            waiting_secs: 60,
+            turns,
+            first_seen: 0,
+            last_seen: 0,
+        };
+        assert_eq!(today_lines(vec![])[0].text, "Nothing recorded yet today");
+        // A session with no turns (a tool that doesn't report busy) is
+        // left out.
+        assert_eq!(today_lines(vec![sum("q", 0, 0)])[0].key, "today:none");
+        let many: Vec<Summary> = (0..12).map(|i| sum(&i.to_string(), 600, 1)).collect();
+        let l = today_lines(many);
+        assert_eq!(l.len(), TODAY_MAX + 1);
+        assert_eq!(l[0].text, "task 0?[2J: busy 10m, waited 1m, 1 turn");
+        assert!(l[TODAY_MAX].text.starts_with("and 2 more"));
+        assert!(l.iter().all(|x| x.jump.is_none()));
+    }
+
+    /// Folder names can hold the characters a simpler shape used as
+    /// separators. Menus that differ must still have different shapes.
+    #[test]
+    fn shape_cant_be_fooled_by_folder_names() {
+        let line = |key: &str, jump: Option<u32>| Line {
+            key: key.into(),
+            text: String::new(),
+            jump,
+        };
+        let menu = |main: Vec<Vec<Line>>, details: Vec<Vec<Line>>| Layout {
+            main,
+            details,
+            options: Some(SIMPLE),
+        };
+        let pairs = [
+            // One line for a folder called "a,project:/b" vs two lines.
+            (
+                menu(vec![vec![line("project:/a,project:/b", None)]], vec![]),
+                menu(
+                    vec![vec![line("project:/a", None), line("project:/b", None)]],
+                    vec![],
+                ),
+            ),
+            // A '|' in a folder name vs two groups.
+            (
+                menu(vec![vec![line("project:/a|project:/b", None)]], vec![]),
+                menu(
+                    vec![
+                        vec![line("project:/a", None)],
+                        vec![line("project:/b", None)],
+                    ],
+                    vec![],
+                ),
+            ),
+            // A '#' in a folder name vs a line in Details.
+            (
+                menu(vec![vec![line("project:/a#project:/b", None)]], vec![]),
+                menu(
+                    vec![vec![line("project:/a", None)]],
+                    vec![vec![line("project:/b", None)]],
+                ),
+            ),
+            // A '>' in a folder name vs a line you can click.
+            (
+                menu(vec![vec![line("project:/a>7", None)]], vec![]),
+                menu(vec![vec![line("project:/a", Some(7))]], vec![]),
+            ),
+        ];
+        for (a, b) in &pairs {
+            assert_ne!(a, b);
+            assert_ne!(a.shape(), b.shape(), "{a:?} vs {b:?}");
+            // The same menu always has the same shape.
+            assert_eq!(a.shape(), a.clone().shape());
+        }
     }
 
     #[test]

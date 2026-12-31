@@ -402,7 +402,7 @@ pub fn classify(f: &FileFacts, by_pid: &HashMap<u32, &Proc>, now_secs: u64) -> F
 /// many other values it holds (not shown; there shouldn't be any). None if
 /// it isn't a JSON object.
 pub fn settings_switches(text: &str) -> Option<(Vec<(String, bool)>, usize)> {
-    let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let v: serde_json::Value = serde_json::from_str(crate::text::strip_bom(text)).ok()?;
     let obj = v.as_object()?;
     let mut switches = Vec::new();
     let mut other = 0;
@@ -425,6 +425,36 @@ pub fn count_by_tool(sessions: &[Session]) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// A line about timeline lines the reader skipped, if there were any. The
+/// totals in the menu and `flockbar today` leave those lines out, so this
+/// explains a total that looks short.
+fn timeline_skipped(s: crate::timeline::Skipped) -> Option<Line> {
+    if s.total() == 0 {
+        return None;
+    }
+    let mut why = Vec::new();
+    if s.newer > 0 {
+        why.push(format!("{} from a newer version of Flockbar", s.newer));
+    }
+    if s.unreadable > 0 {
+        why.push(format!("{} unreadable", s.unreadable));
+    }
+    Some(
+        Line::new(
+            Level::Info,
+            format!(
+                "Timeline: skipped {} ({})",
+                plural(s.total(), "line", "lines"),
+                why.join(", ")
+            ),
+        )
+        .hint(
+            "Their time isn't counted. Newer lines are expected after going back to an older version; \
+             an unreadable line is usually one cut short when the app was stopped suddenly",
+        ),
+    )
 }
 
 /// "1 process" / "3 processes".
@@ -456,9 +486,12 @@ pub fn gather(version: &str, redact: bool) -> Report {
     report
         .sections
         .push(status_files(&by_pid, &snap.sessions, &r));
-    report
-        .sections
-        .push(each_session(&snap.sessions, os, &mut r));
+    report.sections.push(each_session(
+        &snap.sessions,
+        os,
+        focus::Desktop::current(),
+        &mut r,
+    ));
     report.sections.push(machine(&snap.machine, os));
     report.sections.push(other_programs(&snap.models));
     report.sections.push(app(&procs, os, &r));
@@ -518,7 +551,7 @@ fn finding(procs: &[Proc], found: &[Session]) -> Section {
                 if cfg!(windows) {
                     "Windows didn't answer; try again, or from a new terminal window"
                 } else {
-                    "Flockbar runs the system's `ps` command; check /bin/ps works"
+                    "Flockbar asks the system, then falls back to the `ps` command; check /bin/ps works"
                 },
             ),
         );
@@ -576,7 +609,9 @@ fn scan(dir: &Path) -> Vec<FileFacts> {
         let pid = path
             .file_stem()
             .and_then(|s| s.to_str())
-            .and_then(|s| s.parse().ok());
+            // The same strict rule as the session list ("42", not "0042" or
+            // "+42"), so the doctor and the list agree on which files count.
+            .and_then(sessions::pid_from_stem);
         let oversized = entry
             .metadata()
             .map(|m| m.len() > sessions::MAX_FILE_BYTES)
@@ -584,7 +619,7 @@ fn scan(dir: &Path) -> Vec<FileFacts> {
         let parsed = if pid.is_some() && !oversized {
             std::fs::read_to_string(&path)
                 .ok()
-                .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok())
+                .and_then(|t| sessions::parse(&t))
         } else {
             None
         };
@@ -675,6 +710,9 @@ fn status_files(by_pid: &HashMap<u32, &Proc>, found: &[Session], r: &Redactor) -
         }
     }
     lines.push(summary);
+    if let Some(text) = status_counts(found) {
+        lines.push(Line::new(Level::Ok, text));
+    }
     if counts
         .iter()
         .any(|(s, _)| matches!(s, FileState::Oversized | FileState::Unparsable))
@@ -715,12 +753,32 @@ fn status_files(by_pid: &HashMap<u32, &Proc>, found: &[Session], r: &Redactor) -
     }
 }
 
+/// What the running Claude Code sessions' status files say, e.g.
+/// "Sessions: 1 busy, 2 idle, 1 waiting for you". Counts only, never
+/// names. A status this version doesn't know is counted as "other" (the
+/// table still shows it as it is). None when no Claude Code session is
+/// running.
+fn status_counts(found: &[Session]) -> Option<String> {
+    let claude: Vec<&Session> = found.iter().filter(|s| s.agent == "claude").collect();
+    if claude.is_empty() {
+        return None;
+    }
+    let n = |status: &str| claude.iter().filter(|s| s.status == status).count();
+    let (busy, idle, waiting) = (n("busy"), n("idle"), n(crate::menu_layout::WAITING));
+    let mut text = format!("Sessions: {busy} busy, {idle} idle, {waiting} waiting for you");
+    let other = claude.len() - busy - idle - waiting;
+    if other > 0 {
+        text.push_str(&format!(", {other} other or unknown"));
+    }
+    Some(text)
+}
+
 /// One entry per session: tool, app, terminal, folder, and whether jumping
 /// to it should work here.
-fn each_session(found: &[Session], os: &str, r: &mut Redactor) -> Section {
+fn each_session(found: &[Session], os: &str, desktop: focus::Desktop, r: &mut Redactor) -> Section {
     let mut lines = Vec::new();
     for s in found {
-        let (likely, why) = focus::likely(s, os);
+        let (likely, why) = focus::likely(s, os, desktop);
         let jump = match likely {
             Likely::ExactTab => "exact tab",
             Likely::AppOnly => "app only",
@@ -768,6 +826,13 @@ fn each_session(found: &[Session], os: &str, r: &mut Redactor) -> Section {
              matches the session's name",
         ));
     }
+    if os == "linux" {
+        lines.extend(linux_jumping(
+            desktop.display,
+            procs::find_tool("wmctrl").is_some(),
+            procs::find_tool("xdotool").is_some(),
+        ));
+    }
     if os == "macos" && !found.is_empty() {
         lines.push(Line::new(
             Level::Info,
@@ -779,6 +844,37 @@ fn each_session(found: &[Session], os: &str, r: &mut Redactor) -> Section {
         title: "Sessions".into(),
         lines,
     }
+}
+
+/// On Linux, what jumping to a session can use: the kind of desktop
+/// (X11, Wayland or none) and whether the window tools are installed.
+fn linux_jumping(display: focus::Display, wmctrl: bool, xdotool: bool) -> Vec<Line> {
+    use focus::Display;
+    let found = |yes: bool| if yes { "found" } else { "not installed" };
+    let mut desk = Line::new(
+        Level::Info,
+        format!("Desktop: {} (for jumping to sessions)", display.name()),
+    );
+    desk = match display {
+        Display::X11 => desk,
+        Display::Wayland => desk.hint(
+            "Wayland doesn't let apps bring other windows forward; jumping can only pick the \
+             tmux pane",
+        ),
+        Display::None => desk.hint("No desktop: jumping can only pick the tmux pane"),
+    };
+    let mut tools = Line::new(
+        if display == Display::X11 && !wmctrl && !xdotool {
+            Level::Warn
+        } else {
+            Level::Info
+        },
+        format!("wmctrl: {} · xdotool: {}", found(wmctrl), found(xdotool)),
+    );
+    if display == Display::X11 && !wmctrl && !xdotool {
+        tools = tools.hint(focus::INSTALL_WMCTRL);
+    }
+    vec![desk, tools]
 }
 
 /// Which machine readings work on this computer.
@@ -839,7 +935,7 @@ fn other_programs(models: &[ModelServer]) -> Section {
     let mut lines = Vec::new();
 
     let panes = host::tmux_panes().len();
-    let tmux_installed = Path::new(&procs::system_tool("tmux")).is_absolute();
+    let tmux_installed = procs::find_tool("tmux").is_some();
     lines.push(if panes > 0 {
         Line::new(
             Level::Ok,
@@ -907,8 +1003,9 @@ fn other_programs(models: &[ModelServer]) -> Section {
 }
 
 /// Where the menu bar app keeps its settings. Must match `settings::path`
-/// in src/bin/menu.rs.
-fn settings_path() -> Option<PathBuf> {
+/// in src/bin/menu/settings.rs. (`flockbar today` uses it too, to tell
+/// whether the timeline is switched on.)
+pub fn settings_path() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     let dir = std::env::var_os("HOME")
         .map(|h| PathBuf::from(h).join("Library/Application Support/Flockbar"));
@@ -926,7 +1023,7 @@ fn settings_path() -> Option<PathBuf> {
 /// The menu bar app's lock file (so only one copy runs). Must match
 /// `single_instance` in src/bin/menu/main.rs. Note it isn't the same
 /// folder as the settings on Windows (LOCALAPPDATA, not APPDATA).
-fn lock_path() -> Option<PathBuf> {
+pub fn lock_path() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     let dir = std::env::var_os("HOME")
         .map(|h| PathBuf::from(h).join("Library/Application Support/Flockbar"));
@@ -1026,7 +1123,7 @@ fn app(procs: &[Proc], os: &str, r: &Redactor) -> Section {
     }
     if os == "windows" {
         // The "start at sign-in" entry the tray app adds (see `login` in
-        // src/bin/menu.rs). `reg query` prints the entry only if it exists.
+        // src/bin/menu/login.rs). `reg query` prints the entry only if it exists.
         let out = procs::run(
             "reg.exe",
             &[
@@ -1065,12 +1162,12 @@ fn app(procs: &[Proc], os: &str, r: &Redactor) -> Section {
                     .hint("Tick Open at login in the tray menu to have it start by itself"),
             });
         }
-        let notify_send = procs::system_tool("notify-send");
-        lines.push(if Path::new(&notify_send).is_absolute() {
-            Line::new(Level::Ok, format!("Notifications: {notify_send} found"))
-        } else {
-            Line::new(Level::Info, "Notifications: notify-send isn't installed")
-                .hint("On Debian or Ubuntu: sudo apt install libnotify-bin")
+        lines.push(match procs::find_tool("notify-send") {
+            Some(notify_send) => {
+                Line::new(Level::Ok, format!("Notifications: {notify_send} found"))
+            }
+            None => Line::new(Level::Info, "Notifications: notify-send isn't installed")
+                .hint("On Debian or Ubuntu: sudo apt install libnotify-bin"),
         });
     }
 
@@ -1109,6 +1206,30 @@ fn app(procs: &[Proc], os: &str, r: &Redactor) -> Section {
             "Settings: no home folder to keep them in",
         )),
     }
+    // The optional timeline: on or off, how many days are stored and how
+    // many of their lines couldn't be read. Never what's in them.
+    if let Some(dir) = crate::timeline::dir() {
+        let days = crate::timeline::days_stored(&dir);
+        let stored = plural(days, "day", "days");
+        let shown = r.path(&plain(&dir));
+        lines.push(if crate::timeline::setting_on() {
+            Line::new(
+                Level::Info,
+                format!("Timeline: on, {stored} stored ({shown})"),
+            )
+        } else if days > 0 {
+            Line::new(
+                Level::Info,
+                format!("Timeline: off, {stored} still stored ({shown})"),
+            )
+            .hint("Clear timeline in the app's Settings deletes them")
+        } else {
+            Line::new(Level::Info, "Timeline: off (the default)")
+        });
+        if let Some(l) = timeline_skipped(crate::timeline::skipped_lines(&dir)) {
+            lines.push(l);
+        }
+    }
     if let Some(p) = lock_path() {
         let shown = r.path(&plain(&p));
         lines.push(if p.is_file() {
@@ -1132,6 +1253,52 @@ fn app(procs: &[Proc], os: &str, r: &Redactor) -> Section {
 mod tests {
     use super::*;
     use crate::procs::fake;
+
+    #[test]
+    fn skipped_timeline_lines_are_reported_only_when_there_are_some() {
+        use crate::timeline::Skipped;
+        assert!(timeline_skipped(Skipped::default()).is_none());
+        let l = timeline_skipped(Skipped {
+            newer: 3,
+            unreadable: 1,
+        })
+        .unwrap();
+        assert_eq!(
+            l.text,
+            "Timeline: skipped 4 lines (3 from a newer version of Flockbar, 1 unreadable)"
+        );
+        assert!(l.hint.is_some());
+        let l = timeline_skipped(Skipped {
+            newer: 0,
+            unreadable: 2,
+        })
+        .unwrap();
+        assert_eq!(l.text, "Timeline: skipped 2 lines (2 unreadable)");
+    }
+
+    #[test]
+    fn linux_jumping_lines() {
+        use focus::Display;
+        let text = |d, w, x| {
+            render(
+                &Report {
+                    sections: vec![Section {
+                        title: "t".into(),
+                        lines: linux_jumping(d, w, x),
+                    }],
+                    essential_failed: false,
+                    redacted: false,
+                },
+                false,
+            )
+        };
+        let none = text(Display::X11, false, false);
+        assert!(none.contains("Desktop: X11") && none.contains("sudo apt install wmctrl"));
+        let ok = text(Display::X11, true, false);
+        assert!(ok.contains("wmctrl: found · xdotool: not installed"));
+        assert!(!ok.contains("apt install"));
+        assert!(text(Display::Wayland, false, false).contains("Wayland doesn't let"));
+    }
 
     fn report(redact: bool) -> Report {
         Report {
@@ -1256,7 +1423,11 @@ mod tests {
                 ..Default::default()
             },
         };
-        let section = each_session(&[s], "macos", &mut r);
+        let desktop = focus::Desktop {
+            display: focus::Display::X11,
+            window_tool: true,
+        };
+        let section = each_session(&[s], "macos", desktop, &mut r);
         let text = render(
             &Report {
                 sections: vec![section],
@@ -1303,6 +1474,42 @@ mod tests {
             Some("install script (install.ps1)")
         );
         assert_eq!(same("/srv/tools/flockbar"), None);
+    }
+
+    #[test]
+    fn status_counts_include_waiting_and_unknown() {
+        let claude = |status: &str| Session {
+            pid: 1,
+            parent_pid: None,
+            agent: "claude".into(),
+            agent_name: "Claude Code".into(),
+            app: String::new(),
+            tty: None,
+            status: status.into(),
+            name: String::new(),
+            cwd: String::new(),
+            project: String::new(),
+            project_dir: String::new(),
+            uptime_secs: 0,
+            version: String::new(),
+            kind: String::new(),
+            entrypoint: String::new(),
+            session_id: String::new(),
+            usage: Default::default(),
+            host: Default::default(),
+        };
+        assert_eq!(status_counts(&[]), None);
+        let found = [
+            claude("busy"),
+            claude("waiting"),
+            claude("idle"),
+            claude("idle"),
+            claude("thinking"),
+        ];
+        assert_eq!(
+            status_counts(&found).as_deref(),
+            Some("Sessions: 1 busy, 2 idle, 1 waiting for you, 1 other or unknown")
+        );
     }
 
     #[test]

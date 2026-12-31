@@ -1,9 +1,9 @@
 # Publishes the website in site/ to GitHub Pages.
 #
 # BEFORE IT CAN WORK
-#   Pages must be turned on: Settings > Pages > Source: GitHub Actions.
-#   GitHub Pages only works on a public repository (or a paid plan); while
-#   the repository is private the deploy step is skipped.
+#   Pages must be turned on (it is): Settings > Pages > Source: GitHub
+#   Actions. GitHub Pages only works on a public repository (or a paid
+#   plan), so the deploy step is skipped if the repository is ever private.
 #
 # WHEN IT RUNS
 #   On every push to main that changes something in site/ (or this file),

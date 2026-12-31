@@ -17,8 +17,11 @@
 //! Linux: the desktop's own notifications, through the standard
 //! `notify-send` command (package libnotify-bin on Debian and Ubuntu,
 //! libnotify elsewhere). If it isn't installed, notifications are off and
-//! the menu says so. Clicking one doesn't jump to the session (jumping
-//! isn't available on Linux yet).
+//! the menu says so. Clicking one doesn't jump to the session yet.
+//!
+//! The same notifications also say when jumping to a session didn't work
+//! (for example "Install wmctrl ..." on Linux), while the Notify setting is
+//! ticked; with it off, that message shows at the top of the menu instead.
 
 use super::AppEvent;
 use flockbar::Session;
@@ -63,10 +66,19 @@ mod mac {
         #[name = "FlockbarNotificationDelegate"]
         struct Delegate;
 
+        // SAFETY: NSObjectProtocol adds no requirements of its own; the
+        // class inherits NSObject's implementation of every method in it.
         unsafe impl NSObjectProtocol for Delegate {}
 
+        // SAFETY: every method of this protocol is optional, and the two
+        // below are declared with exactly the argument and return types
+        // Apple's UNUserNotificationCenterDelegate gives them, so macOS
+        // calls them correctly.
         unsafe impl UNUserNotificationCenterDelegate for Delegate {
             /// A notification was clicked: report which session.
+            // SAFETY: the selector and signature match Apple's
+            // userNotificationCenter:didReceiveNotificationResponse:
+            // withCompletionHandler: (the handler takes no arguments).
             #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
             fn did_receive(
                 &self,
@@ -88,6 +100,9 @@ mod mac {
 
             /// Show notifications as banners even while Flockbar is the
             /// active app.
+            // SAFETY: the selector and signature match Apple's
+            // userNotificationCenter:willPresentNotification:
+            // withCompletionHandler: (the handler takes the options).
             #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
             fn will_present(
                 &self,
@@ -210,6 +225,11 @@ if (-not $app) { $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShel
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show($toast)
 "#;
 
+    /// How long PowerShell may take to show a toast. Starting it and
+    /// loading Windows' notification library can take a few seconds on
+    /// a busy or slow computer, so this is longer than notify-send's.
+    const TOAST_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
     pub struct Notifier {
         /// Whether install.ps1 registered Flockbar's notification identity
         /// and link type, so toasts can be shown as Flockbar and clicked.
@@ -249,8 +269,6 @@ if (-not $app) { $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShel
         }
 
         pub fn send(&self, title: &str, body: &str, pid: u32) {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             let mut cmd =
                 std::process::Command::new(flockbar::procs::system_tool("powershell.exe"));
             cmd.args([
@@ -260,16 +278,28 @@ if (-not $app) { $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShel
                 &flockbar::procs::encode_powershell(SCRIPT),
             ])
             .env("FB_TITLE", title)
-            .env("FB_BODY", body)
-            .creation_flags(CREATE_NO_WINDOW);
+            .env("FB_BODY", body);
+            // (procs::run_command_for hides the console window.)
             if self.clickable {
-                cmd.env("FB_APP", session_link::APP_ID)
-                    .env("FB_LAUNCH", session_link::link(pid));
+                cmd.env("FB_APP", session_link::APP_ID);
+                // A note that isn't about a session (id 0) gets no link,
+                // so clicking it does nothing.
+                if pid != 0 {
+                    cmd.env("FB_LAUNCH", session_link::link(pid));
+                } else {
+                    cmd.env_remove("FB_LAUNCH");
+                }
             } else {
                 // Not inherited from anywhere by accident.
                 cmd.env_remove("FB_APP").env_remove("FB_LAUNCH");
             }
-            let _ = cmd.spawn();
+            // On a short-lived thread, so the menu never waits for it, and
+            // with a time limit: PowerShell normally shows the toast and
+            // exits within a second or two, but a stuck one is stopped
+            // rather than left running with every notification.
+            std::thread::spawn(move || {
+                let _ = flockbar::procs::run_command_for(cmd, TOAST_LIMIT);
+            });
         }
     }
 }
@@ -280,42 +310,44 @@ if (-not $app) { $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShel
 // Windows build still checks it compiles.
 #[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
 mod other {
-    pub struct Notifier {
-        /// Full path of `notify-send`.
-        tool: String,
-    }
+    /// How long `notify-send` may take. It normally hands the message to
+    /// the desktop's notification service and exits at once; if that
+    /// service is stuck, it's stopped after this long, so a waiting
+    /// program (and the thread waiting for it) can't pile up with every
+    /// notification.
+    const NOTIFY_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    pub struct Notifier;
 
     impl Notifier {
         /// Returns None if `notify-send` isn't installed in a system
-        /// folder. (system_tool falls back to the bare name when it finds
-        /// nothing; that would search PATH, so it's not accepted here.)
+        /// folder (PATH is never searched; see procs::find_tool).
         pub fn start() -> Option<Self> {
-            let tool = flockbar::procs::system_tool("notify-send");
-            let path = std::path::Path::new(&tool);
-            (path.is_absolute() && path.is_file()).then_some(Notifier { tool })
+            flockbar::procs::find_tool("notify-send").map(|_| Notifier)
         }
 
         pub fn send(&self, title: &str, body: &str, _pid: u32) {
-            let tool = self.tool.clone();
             let (title, body) = (title.to_string(), body.to_string());
-            // Run it on a short-lived thread that waits for it to finish:
-            // on Linux a finished program that nobody waits for lingers in
-            // the process list (a "zombie"). The text goes in as separate
-            // arguments, never through a shell, and after "--" so a session
-            // name starting with "-" can't be read as an option.
+            // Run it on a short-lived thread that waits for it to finish
+            // (on Linux a finished program that nobody waits for lingers in
+            // the process list, a "zombie"), for at most NOTIFY_LIMIT
+            // (procs::run_for stops it after that). It's found by name in
+            // the system folders, like every other tool. The text goes in
+            // as separate arguments, never through a shell, and after "--"
+            // so a session name starting with "-" can't be read as an
+            // option.
             std::thread::spawn(move || {
-                let _ = std::process::Command::new(tool)
-                    .args([
+                let _ = flockbar::procs::run_for(
+                    "notify-send",
+                    &[
                         "--app-name=Flockbar",
                         "--icon=flockbar",
                         "--",
                         &title,
                         &body,
-                    ])
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
+                    ],
+                    NOTIFY_LIMIT,
+                );
             });
         }
     }
@@ -340,5 +372,11 @@ impl Notifier {
     pub fn send(&self, s: &Session) {
         let (title, body) = flockbar::waiting::message(s);
         self.0.send(&title, &body, s.pid);
+    }
+
+    /// Any other message, e.g. why jumping to a session didn't work. It
+    /// isn't tied to a session (id 0), so clicking it does nothing.
+    pub fn send_note(&self, title: &str, body: &str) {
+        self.0.send(title, body, 0);
     }
 }

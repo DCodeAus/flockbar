@@ -129,21 +129,34 @@ pub fn identify(p: &Proc) -> Option<&'static Agent> {
     {
         return Some(a);
     }
-    // 2. A script run by an interpreter: check the package path anywhere in
-    //    the command line, then the name of the script being run.
+    // 2. A script run by an interpreter. What it is running decides: first
+    //    a package path in the script itself, then the script's name. Only
+    //    if neither matches do we look for a package path anywhere in the
+    //    command line (for `node --require x .../cli.js` style starts).
+    //    So a Codex session given a Claude Code folder as an argument is
+    //    still Codex.
     if !is_interpreter(&p.name) {
         return None;
     }
     // Windows paths use "\", npm package names use "/": compare with "/".
-    let args = p.args.replace('\\', "/");
-    if let Some(a) = AGENTS
-        .iter()
-        .find(|a| a.packages.iter().any(|pkg| args.contains(pkg)))
-    {
+    // (Only after the line is split into words: a "\" before a quote is
+    // part of Windows' quoting rules, see `words`.)
+    let has_package = |text: &str| {
+        let text = text.replace('\\', "/");
+        AGENTS
+            .iter()
+            .find(|a| a.packages.iter().any(|pkg| text.contains(pkg)))
+    };
+    let script = script_path(&p.exe, &p.args);
+    if let Some(a) = script.as_deref().and_then(has_package) {
         return Some(a);
     }
-    let script = script_name(&args)?;
-    AGENTS.iter().find(|a| a.scripts.contains(&script.as_str()))
+    if let Some(name) = script.as_deref().map(stem) {
+        if let Some(a) = AGENTS.iter().find(|a| a.scripts.contains(&name)) {
+            return Some(a);
+        }
+    }
+    has_package(&p.args)
 }
 
 /// Programs that run scripts: node (and bun/deno) for npm tools, python for
@@ -153,20 +166,96 @@ fn is_interpreter(name: &str) -> bool {
     n.starts_with("node") || n == "bun" || n == "deno" || n.starts_with("python")
 }
 
-/// The script an interpreter is running: the first argument after the
-/// interpreter that isn't an option, without folders or ".js" / ".py" etc.
-/// `node --no-warnings /usr/local/bin/gemini -p hi` -> "gemini".
-fn script_name(args: &str) -> Option<String> {
-    let arg = args
-        .split_whitespace()
-        .skip(1)
-        .find(|a| !a.starts_with('-'))?;
-    let base = arg.rsplit(['/', '\\']).next()?;
-    let stem = [".js", ".mjs", ".cjs", ".ts", ".py", ".exe"]
+/// The script an interpreter is running, as a full path: the first
+/// argument after the interpreter that isn't an option.
+/// `node --no-warnings /usr/local/bin/gemini -p hi` -> "/usr/local/bin/gemini".
+///
+/// Paths with spaces are common on Windows ("C:\Program Files\..."). A
+/// quoted word counts as one word. If the interpreter's own path has a
+/// space and isn't quoted, it's recognised by matching `exe` (the
+/// program's full path) at the start, so its second half isn't taken for
+/// the script.
+fn script_path(exe: &str, args: &str) -> Option<String> {
+    let rest = args
+        .strip_prefix(exe)
+        .filter(|r| !exe.is_empty() && exe.contains(' ') && (r.is_empty() || r.starts_with(' ')));
+    let mut words = match rest {
+        Some(r) => words(r),
+        None => {
+            let mut w = words(args);
+            if !w.is_empty() {
+                w.remove(0);
+            }
+            w
+        }
+    };
+    let i = words.iter().position(|a| !a.starts_with('-'))?;
+    Some(words.swap_remove(i))
+}
+
+/// The words of a command line, split at spaces except inside double
+/// quotes, with the quotes taken off: `"C:\Program Files\a.js" -p` ->
+/// ["C:\Program Files\a.js", "-p"].
+///
+/// Backslashes follow Windows' rules, the ones `procs::join_args` writes
+/// by: backslashes are ordinary characters except just before a `"`,
+/// where each pair stands for one backslash and an odd one left over
+/// makes the `"` an ordinary character rather than a quote. Paths
+/// ("C:\Users\sam") are unaffected, as they have no `"` in them.
+pub(crate) fn words(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let (mut quoted, mut in_word) = (false, false);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                let mut n = 1;
+                while chars.peek() == Some(&'\\') {
+                    chars.next();
+                    n += 1;
+                }
+                in_word = true;
+                if chars.peek() == Some(&'"') {
+                    word.extend(std::iter::repeat_n('\\', n / 2));
+                    if n % 2 == 1 {
+                        chars.next();
+                        word.push('"');
+                    }
+                } else {
+                    word.extend(std::iter::repeat_n('\\', n));
+                }
+            }
+            '"' => {
+                quoted = !quoted;
+                in_word = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if in_word {
+                    out.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            c => {
+                word.push(c);
+                in_word = true;
+            }
+        }
+    }
+    if in_word {
+        out.push(word);
+    }
+    out
+}
+
+/// A script's name without its folders or its ending (".js", ".py" etc.):
+/// "/usr/local/lib/codex.js" -> "codex".
+fn stem(path: &str) -> &str {
+    let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    [".js", ".mjs", ".cjs", ".ts", ".py", ".exe"]
         .iter()
         .find_map(|ext| base.strip_suffix(ext))
-        .unwrap_or(base);
-    Some(stem.to_string())
+        .unwrap_or(base)
 }
 
 #[cfg(test)]
@@ -262,6 +351,141 @@ mod tests {
     }
 
     #[test]
+    fn the_script_being_run_decides() {
+        // Codex, given a Claude Code folder as an argument, is still Codex.
+        assert_eq!(
+            id(
+                "node",
+                "node /usr/local/lib/node_modules/@openai/codex/bin/codex.js --cd /src/@anthropic-ai/claude-code"
+            ),
+            Some("codex")
+        );
+        assert_eq!(
+            id(
+                "node",
+                "node /usr/local/bin/codex exec --add-dir /x/node_modules/@anthropic-ai/claude-code"
+            ),
+            Some("codex")
+        );
+        // And the other way round.
+        assert_eq!(
+            id(
+                "node",
+                "node /x/node_modules/@anthropic-ai/claude-code/cli.js --add-dir /x/@openai/codex"
+            ),
+            Some("claude")
+        );
+        // When the script isn't one we know, a package anywhere still
+        // counts (here after an option that takes a value).
+        assert_eq!(
+            id(
+                "node",
+                "node --require /x/preload.js /x/node_modules/@openai/codex/dist/main.js"
+            ),
+            Some("codex")
+        );
+        assert_eq!(
+            id(
+                "node",
+                "node -r /x/node_modules/@google/gemini-cli/hook.js app.js"
+            ),
+            Some("gemini")
+        );
+    }
+
+    /// Windows paths with spaces, quoted (as Flockbar writes Windows
+    /// command lines) or not.
+    #[test]
+    fn windows_paths_with_spaces() {
+        let win = |exe: &str, args: &str| identify(&fake(2, 1, exe, args)).map(|a| a.id);
+        let node = r"C:\Program Files\nodejs\node.exe";
+        assert_eq!(
+            win(
+                node,
+                r#""C:\Program Files\nodejs\node.exe" "C:\Users\Sam Lee\AppData\Roaming\npm\gemini" -p hi"#
+            ),
+            Some("gemini")
+        );
+        assert_eq!(
+            win(
+                node,
+                r#""C:\Program Files\nodejs\node.exe" "C:\Users\Sam Lee\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js" --cd "D:\src\@anthropic-ai\claude-code""#
+            ),
+            Some("codex")
+        );
+        // Not quoted: the interpreter's own path is recognised by its
+        // full path, so "Files\nodejs\node.exe" isn't taken for the script.
+        assert_eq!(
+            win(
+                node,
+                r"C:\Program Files\nodejs\node.exe C:\Tools\npm\claude --resume"
+            ),
+            Some("claude")
+        );
+        assert_eq!(
+            win(
+                node,
+                r"C:\Program Files\nodejs\node.exe C:\Tools\app\server.js"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn crush_from_its_npm_package() {
+        assert_eq!(
+            id(
+                "node",
+                "node /usr/local/lib/node_modules/@charmland/crush/bin/crush.js"
+            ),
+            Some("crush")
+        );
+        assert_eq!(
+            id(
+                "node",
+                r"node C:\Users\sam\AppData\Roaming\npm\node_modules\@charmland\crush\run.js"
+            ),
+            Some("crush")
+        );
+        // Its own program, too.
+        assert_eq!(id("/opt/homebrew/bin/crush", "crush"), Some("crush"));
+    }
+
+    #[test]
+    fn windows_quoting_rules() {
+        assert_eq!(words(r#"a\"b"#), [r#"a"b"#]);
+        assert_eq!(words(r#""a\\" b"#), [r"a\", "b"]);
+        assert_eq!(words(r#""say \"hi\"" x"#), [r#"say "hi""#, "x"]);
+        assert_eq!(words(r"C:\Users\sam\x.js"), [r"C:\Users\sam\x.js"]);
+        assert_eq!(words(r"a\\b"), [r"a\\b"]);
+    }
+
+    #[test]
+    fn script_paths_and_words() {
+        assert_eq!(
+            words(r#"node "C:/Program Files/a.js" -p "two words" x"#),
+            ["node", "C:/Program Files/a.js", "-p", "two words", "x"]
+        );
+        assert_eq!(words(r#"a "" b"#), ["a", "", "b"]);
+        assert!(words("   ").is_empty());
+        assert_eq!(
+            script_path("node", "node --no-warnings /usr/local/bin/gemini -p hi").as_deref(),
+            Some("/usr/local/bin/gemini")
+        );
+        assert_eq!(
+            script_path(
+                "C:/Program Files/nodejs/node.exe",
+                "C:/Program Files/nodejs/node.exe C:/x/cli.js"
+            )
+            .as_deref(),
+            Some("C:/x/cli.js")
+        );
+        assert_eq!(script_path("node", "node --version"), None);
+        assert_eq!(stem("C:/x/codex.js"), "codex");
+        assert_eq!(stem("aider"), "aider");
+    }
+
+    #[test]
     fn ordinary_programs_are_ignored() {
         assert_eq!(id("node", "node server.js"), None);
         assert_eq!(id("node", "node /srv/app/index.js --port 3000"), None);
@@ -300,7 +524,8 @@ mod props {
             let mut p = fake(2, 1, "x", &args);
             p.name = name;
             let _ = identify(&p);
-            let _ = script_name(&args);
+            let _ = script_path("x", &args);
+            let _ = words(&args);
         }
 
         /// A tool's own program is found by its name, wherever it lives.

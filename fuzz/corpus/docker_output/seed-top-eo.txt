@@ -1,0 +1,3 @@
+PID                 PPID                ELAPSED             COMMAND
+42                  1                   01:02:03            claude --resume
+43                  42                  59:59               /usr/bin/python3 /home/dev/.local/bin/aider --model x

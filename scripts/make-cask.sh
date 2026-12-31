@@ -7,7 +7,7 @@
 #   Homebrew can check the download), the app to copy into Applications, and
 #   the `flockbar` command to put on your PATH (it lives inside the app).
 #   The release workflow runs this for every release and attaches the result
-#   (and, if a tap is set up, publishes it there; see README "Homebrew").
+#   (and, if a tap is set up, publishes it there; see CONTRIBUTING.md, "Maintainer notes" > "Homebrew").
 #
 # WHAT YOU NEED FIRST
 #   The .dmg for the release, already built.

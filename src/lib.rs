@@ -19,14 +19,21 @@
 //!   menu_layout.rs  what the menu bar app's menu says (simple or detailed)
 //!   table.rs     drawing the table for the command-line tool
 //!   text.rs      cleaning control characters out of text before it's shown
+//!   timeline.rs  the optional "today" timeline (menu app records, `flockbar today` reads)
 //!   doctor.rs    `flockbar doctor`: a health report for bug reports
 //!   desktop_entry.rs  Linux launcher and autostart files (tray app, uninstall)
+//!   fuzzing.rs   checks run on random input by the fuzz tests (fuzz/) and `cargo test`
 
 pub mod agents;
 pub mod containers;
 pub mod desktop_entry;
 pub mod doctor;
 pub mod focus;
+// Entry points for the fuzz tests in fuzz/. Only built for them (the
+// `fuzzing` feature) and for `cargo test`, so it isn't part of the API.
+#[cfg(any(test, feature = "fuzzing"))]
+#[doc(hidden)]
+pub mod fuzzing;
 pub mod helpers;
 pub mod host;
 pub mod menu_layout;
@@ -37,6 +44,7 @@ pub mod session_link;
 pub mod sessions;
 pub mod table;
 pub mod text;
+pub mod timeline;
 pub mod usage;
 pub mod waiting;
 
@@ -59,8 +67,10 @@ pub struct Session {
     pub agent_name: String,
     pub app: String,
     pub tty: Option<String>,
-    /// "busy" / "idle" for Claude Code. Other tools don't publish this, so
-    /// it's "?" for them rather than a guess.
+    /// "busy" / "idle" for Claude Code, or "waiting" (newer versions: blocked
+    /// until you answer, at a permission prompt, say), passed on as Claude
+    /// Code wrote it, so a status added later still shows. Other tools
+    /// don't publish this, so it's "?" for them rather than a guess.
     pub status: String,
     pub name: String,
     pub cwd: String,
@@ -204,9 +214,10 @@ pub fn snapshot(only: Option<&str>, sampler: &mut usage::Sampler) -> Snapshot {
     // session already found above (same process id, same tool) is
     // left out rather than listed twice.
     out.extend(containers::sessions(only).into_iter().filter(|c| {
-        !by_pid
+        let already_listed = by_pid
             .get(&c.pid)
-            .is_some_and(|p| agents::identify(p).is_some_and(|a| a.id == c.agent))
+            .is_some_and(|p| agents::identify(p).is_some_and(|a| a.id == c.agent));
+        !already_listed
     }));
     // Each helper straight after its parent (see helpers.rs).
     let out = helpers::order(out);

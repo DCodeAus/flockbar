@@ -1,7 +1,10 @@
 //! Reading the process list: which programs are running, who started them,
 //! and which of them are Claude Code.
 //!
-//! macOS and Linux: we run the built-in `ps` command.
+//! macOS: we ask the system directly (procs/macos.rs), the same way `ps`
+//! does, without starting `ps`.
+//! Linux: we read /proc directly (procs/linux.rs).
+//! On either, if that fails we fall back to running the built-in `ps`.
 //! Windows: there is no `ps`, so we ask Windows directly through the
 //! `sysinfo` library.
 
@@ -31,29 +34,69 @@ pub struct Proc {
     pub args: String,
 }
 
-/// Run `ps` and return every process on the machine.
+// Its parsing is plain text handling, so it's also built for tests on
+// every system.
+#[cfg(any(target_os = "linux", test))]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+
+/// Every process on the machine.
 ///
-/// We use `ps` (on every Mac and Linux box) rather than a library because it
-/// sees every app's processes and also gives us the terminal (tty).
+/// On macOS and Linux this asks the system directly: starting `ps` twice
+/// every refresh used more CPU than everything else Flockbar does (see
+/// docs/PERFORMANCE.md). If that comes back empty (it shouldn't), `ps` is
+/// run instead, so the list is never lost.
 #[cfg(unix)]
 pub fn read_process_table() -> Vec<Proc> {
+    #[cfg(target_os = "macos")]
+    let direct = macos::read();
+    #[cfg(target_os = "linux")]
+    let direct = linux::read();
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let direct = Vec::new();
+    if !direct.is_empty() {
+        return direct;
+    }
+    read_with_ps()
+}
+
+/// How long each `ps` call in the fallback may take. Listing every
+/// process normally takes a few hundredths of a second.
+#[cfg(unix)]
+const PS_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Run `ps` and return every process on the machine. The fallback when the
+/// system can't be asked directly. We use `ps` (on every Mac and Linux box)
+/// because it sees every app's processes and also gives us the terminal
+/// (tty).
+#[cfg(unix)]
+pub(crate) fn read_with_ps() -> Vec<Proc> {
     // First call: the short columns, with the program last because its path
     // can contain spaces ("Visual Studio Code.app"). `-A` = all processes,
     // `-ww` = don't cut long lines short.
-    let main = run("ps", &["-A", "-ww", "-o", "pid=,ppid=,tty=,etime=,comm="]);
+    // Each call gets `PS_LIMIT`, so a stuck `ps` costs one refresh at
+    // most a few seconds instead of hanging it.
+    let ps = |cols: &str| run_for("ps", &["-A", "-ww", "-o", cols], PS_LIMIT).unwrap_or_default();
+    let main = ps("pid=,ppid=,tty=,etime=,comm=");
     // Second call: full command lines, to recognise npm installs of Claude
     // that run as `node .../@anthropic-ai/claude-code/cli.js`.
-    let full = run("ps", &["-A", "-ww", "-o", "pid=,args="]);
-    let args: HashMap<u32, String> = full
-        .lines()
+    let args = parse_ps_args(&ps("pid=,args="));
+
+    main.lines()
+        .filter_map(|line| parse_ps_line(line, &args))
+        .collect()
+}
+
+/// Read `ps -o pid=,args=` output ("<pid> <whole command line>" per line)
+/// into a lookup from process id to command line.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn parse_ps_args(full: &str) -> HashMap<u32, String> {
+    full.lines()
         .filter_map(|l| {
             let (pid, rest) = l.trim_start().split_once(char::is_whitespace)?;
             Some((pid.parse().ok()?, rest.trim().to_string()))
         })
-        .collect();
-
-    main.lines()
-        .filter_map(|line| parse_ps_line(line, &args))
         .collect()
 }
 
@@ -91,15 +134,61 @@ pub fn read_process_table() -> Vec<Proc> {
                 elapsed: p.run_time(),
                 name: strip_exe(&p.name().to_string_lossy()),
                 exe,
-                args: p
-                    .cmd()
-                    .iter()
-                    .map(|a| a.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join(" "),
+                args: join_args(p.cmd().iter().map(|a| a.to_string_lossy())),
             }
         })
         .collect()
+}
+
+/// Join a process's arguments into one command line, the way Windows
+/// itself writes them, so agents.rs can split it back into the same
+/// arguments (`agents::words`): `C:\Program Files\nodejs\node.exe`
+/// stays one word. Windows only hands us the arguments as a list, so this
+/// is where the line is made.
+///
+/// An argument that is empty or has a space or a `"` in it goes in double
+/// quotes. Inside, a `"` is written `\"`, and backslashes just before a
+/// `"` (or before the closing quote) are doubled, so they aren't read as
+/// escaping it. Other backslashes, as in paths, are left as they are.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn join_args<S: AsRef<str>>(args: impl IntoIterator<Item = S>) -> String {
+    args.into_iter()
+        .map(|a| quote_arg(a.as_ref()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// One argument, quoted if it needs to be (see `join_args`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn quote_arg(a: &str) -> String {
+    if !a.is_empty() && !a.contains(|c: char| c.is_whitespace() || c == '"') {
+        return a.to_string();
+    }
+    let mut out = String::with_capacity(a.len() + 2);
+    out.push('"');
+    let mut slashes = 0;
+    for c in a.chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                // Each backslash before it doubled, then one more to make
+                // the quote an ordinary character.
+                out.extend(std::iter::repeat_n('\\', slashes * 2 + 1));
+                slashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat_n('\\', slashes));
+                slashes = 0;
+            }
+        }
+        if c != '\\' {
+            out.push(c);
+        }
+    }
+    // Backslashes before the closing quote are doubled too.
+    out.extend(std::iter::repeat_n('\\', slashes * 2));
+    out.push('"');
+    out
 }
 
 /// "claude.exe" -> "claude", "WindowsTerminal.exe" -> "WindowsTerminal".
@@ -114,7 +203,7 @@ pub fn strip_exe(name: &str) -> String {
 }
 
 #[cfg_attr(windows, allow(dead_code))]
-fn parse_ps_line(line: &str, args: &HashMap<u32, String>) -> Option<Proc> {
+pub(crate) fn parse_ps_line(line: &str, args: &HashMap<u32, String>) -> Option<Proc> {
     let mut it = line.split_whitespace();
     let pid: u32 = it.next()?.parse().ok()?;
     let ppid: u32 = it.next()?.parse().ok()?;
@@ -124,16 +213,32 @@ fn parse_ps_line(line: &str, args: &HashMap<u32, String>) -> Option<Proc> {
     };
     let elapsed = parse_etime(it.next()?)?;
     let comm = it.collect::<Vec<_>>().join(" ");
-    let name = comm.rsplit('/').next().unwrap_or(&comm).to_string();
-    Some(Proc {
+    let args = args.get(&pid).cloned().unwrap_or_default();
+    Some(from_parts(pid, ppid, tty, elapsed, &comm, args))
+}
+
+/// Build a Proc on macOS or Linux, the same way whether the details came
+/// from `ps` or straight from the system. `comm` is the program as `ps -o
+/// comm` shows it: on macOS the first word of its command line ("claude",
+/// "-/bin/zsh", or a full path), on Linux a short name ("claude").
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn from_parts(
+    pid: u32,
+    ppid: u32,
+    tty: Option<String>,
+    elapsed: u64,
+    comm: &str,
+    args: String,
+) -> Proc {
+    Proc {
         pid,
         ppid,
         tty,
         elapsed,
-        exe: full_exe(pid, &comm),
-        name,
-        args: args.get(&pid).cloned().unwrap_or_default(),
-    })
+        exe: full_exe(pid, comm),
+        name: comm.rsplit('/').next().unwrap_or(comm).to_string(),
+        args,
+    }
 }
 
 /// The program's full path. macOS `ps` already gives it; Linux `ps` only
@@ -205,63 +310,205 @@ pub fn parse_etime(s: &str) -> Option<u64> {
         .checked_add(sec)
 }
 
-/// The full path of a system tool, e.g. "ps" -> "/bin/ps".
+/// How many seconds a parent may seem to have started after its child and
+/// still count as its parent. Run times are whole seconds, and on Windows
+/// each process's run time is worked out separately, so a parent and child
+/// started in the same instant can come out a second apart. A reused id
+/// belongs to a program started long after the child, so this slack
+/// doesn't let one through in practice.
+const START_SLACK_SECS: u64 = 1;
+
+/// Could `parent` really be the parent of a process that has been running
+/// for `child_elapsed` seconds? A parent must have started no later than
+/// its child. If it seems to have started after, the real parent has
+/// exited and the system handed its process id to an unrelated program,
+/// so callers stop following the chain rather than guess.
+///
+/// Used at every step up a chain of parents (host::find_host,
+/// helpers::find_parents), so both apply the same rule.
+pub fn could_be_parent(parent: &Proc, child_elapsed: u64) -> bool {
+    parent.elapsed.saturating_add(START_SLACK_SECS) >= child_elapsed
+}
+
+/// The folders searched for system tools, in order: the system's own
+/// folders first, then where Homebrew (Mac and Linux) and Snap put
+/// programs. Apps opened from Finder get a minimal PATH without the
+/// Homebrew folders, so they're listed here instead of read from PATH.
+#[cfg(unix)]
+const TOOL_DIRS: &[&str] = &[
+    "/bin",
+    "/usr/bin",
+    "/usr/sbin",
+    "/sbin",
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/home/linuxbrew/.linuxbrew/bin",
+    "/snap/bin",
+];
+
+/// The full path of a system tool, e.g. "ps" -> Some("/bin/ps"), or None
+/// if it isn't in any of the known folders.
 ///
 /// Running tools by bare name would use the first match on PATH, so a
 /// same-named program planted earlier on PATH could run instead (and feed
-/// us false information). Built-in tools are always taken from the system
-/// folders. Tools that aren't built in (tmux) are also looked for where
-/// Homebrew puts them, because apps opened from Finder get a minimal PATH
-/// without those folders. Only if none exists is the bare name used.
-pub fn system_tool(name: &str) -> String {
+/// us false information). So PATH is never used: a tool that isn't in one
+/// of the known folders (`TOOL_DIRS`; on Windows, the Windows folder) is
+/// treated as not installed, and whatever needed it is simply skipped.
+pub fn find_tool(name: &str) -> Option<String> {
     #[cfg(unix)]
     {
-        const DIRS: &[&str] = &[
-            "/bin",
-            "/usr/bin",
-            "/usr/sbin",
-            "/sbin",
-            "/opt/homebrew/bin",
-            "/usr/local/bin",
-            "/home/linuxbrew/.linuxbrew/bin",
-        ];
-        for dir in DIRS {
-            let path = format!("{dir}/{name}");
-            if std::path::Path::new(&path).is_file() {
-                return path;
-            }
-        }
+        find_in(TOOL_DIRS, name)
     }
     #[cfg(windows)]
-    if name.eq_ignore_ascii_case("powershell.exe") {
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            return format!(
-                "{}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-                root.to_string_lossy()
-            );
-        }
+    {
+        // Windows' own tools: PowerShell (window focus, uninstall,
+        // notifications) and the registry tool, used by `flockbar doctor`
+        // to check the tray app's "start at sign-in" entry.
+        let sub = if name.eq_ignore_ascii_case("powershell.exe") {
+            "System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+        } else if name.eq_ignore_ascii_case("reg.exe") {
+            "System32\\reg.exe"
+        } else if name.eq_ignore_ascii_case("netstat.exe") {
+            // Used to check which program is listening on a local model
+            // server's port (models.rs).
+            "System32\\netstat.exe"
+        } else {
+            return None;
+        };
+        let root = std::env::var_os("SystemRoot")?;
+        Some(format!("{}\\{sub}", root.to_string_lossy()))
     }
-    // Windows' own registry tool, used by `flockbar doctor` to check the
-    // tray app's "start at sign-in" entry.
-    #[cfg(windows)]
-    if name.eq_ignore_ascii_case("reg.exe") {
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            return format!("{}\\System32\\reg.exe", root.to_string_lossy());
-        }
-    }
-    name.to_string()
 }
 
+/// The first `dir/name` that is a file, as a full path. A name with a
+/// slash in it is refused, so it can't reach outside those folders.
+#[cfg(unix)]
+fn find_in(dirs: &[&str], name: &str) -> Option<String> {
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    dirs.iter()
+        .map(|dir| format!("{dir}/{name}"))
+        .find(|path| std::path::Path::new(path).is_file())
+}
+
+/// Like `find_tool`, for passing straight to `Command::new`: the full path,
+/// or "" when the tool isn't installed. Starting "" always fails (it's
+/// never looked up on PATH), so the caller sees an ordinary "couldn't run
+/// it" error and carries on without that tool.
+pub fn system_tool(name: &str) -> String {
+    find_tool(name).unwrap_or_default()
+}
+
+/// How long `run` lets a tool take before giving up on it. The tools run
+/// this way (ps, lsof, tmux, ioreg, pmset, sysctl, reg) answer in well
+/// under a second; a stuck one (tmux waiting on a dead server, say) must
+/// not freeze the refresh, so after this long we stop it and carry on as
+/// if it printed nothing.
+pub const RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Run a system tool and return what it printed, or "" if it isn't
-/// installed. Arguments are passed directly (no shell), so nothing in them
-/// can be interpreted as extra commands.
+/// installed or takes longer than `RUN_LIMIT`. Arguments are passed
+/// directly (no shell), so nothing in them can be interpreted as extra
+/// commands.
 pub fn run(cmd: &str, args: &[&str]) -> String {
-    Command::new(system_tool(cmd))
-        .args(args)
-        .stderr(std::process::Stdio::null())
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+    run_for(cmd, args, RUN_LIMIT).unwrap_or_default()
+}
+
+/// The least time we wait for the rest of a tool's output once it has
+/// exited (otherwise we wait until its time limit runs out). Normally the
+/// pipe closes the moment the tool ends and the output is there at once.
+/// It only stays open if the tool left a program of its own running in
+/// the background, holding the pipe; then we stop waiting instead of
+/// waiting for that program to finish.
+const DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Like `run`, but gives up after `limit`: the tool is stopped and None
+/// is returned, so a stuck tool can't hold up the refresh. Also None if it
+/// couldn't be started, or if it exited but something it started in the
+/// background kept its output open. Its output is returned whatever its
+/// exit code (lsof, for one, exits with 1 when it finds nothing).
+/// (containers.rs has its own version for Docker, which shares one
+/// deadline across several calls.)
+pub fn run_for(cmd: &str, args: &[&str], limit: std::time::Duration) -> Option<String> {
+    run_status_for(cmd, args, limit).map(|(_, out)| out)
+}
+
+/// Like `run_for`, but also says whether the tool succeeded (exit code
+/// 0), for tools whose answer is in their exit code rather than their
+/// output: `reg query` for a missing value, say, prints nothing and exits
+/// with 1. None in the same cases as `run_for`.
+pub fn run_status_for(
+    cmd: &str,
+    args: &[&str],
+    limit: std::time::Duration,
+) -> Option<(bool, String)> {
+    let mut command = Command::new(system_tool(cmd));
+    command.args(args);
+    run_command_for(command, limit)
+}
+
+/// Like `run_status_for`, but takes a ready-made command (its program
+/// already found by full path, through `system_tool`), for callers that
+/// also set environment variables: the Windows notifications pass their
+/// text to PowerShell that way, never in the script. Its input is
+/// nothing, its errors are thrown away, and on Windows no console window
+/// shows.
+pub fn run_command_for(mut command: Command, limit: std::time::Duration) -> Option<(bool, String)> {
+    use std::io::Read;
+    use std::process::Stdio;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        // No console window flashing up when this runs from the tray app.
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command.spawn().ok()?;
+    // Read what it prints on a helper thread. A tool with a lot to say
+    // would otherwise fill the pipe and stall, waiting for us to read,
+    // while we wait for it to finish. The helper hands the output back
+    // through a channel, so we can stop waiting for it (see DRAIN_LIMIT).
+    let mut stdout = child.stdout.take()?;
+    let (send, output) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        let _ = send.send(buf);
+    });
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            // Too slow (or we lost track of it): stop it. Its pipe then
+            // usually closes and the helper thread finishes by itself; if
+            // something it started still holds the pipe, the helper is
+            // left to finish whenever that program does.
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    // It has exited. Its output is normally complete at once, but a
+    // program it left running in the background could hold the pipe open
+    // for ever, so wait only until the time limit (or at least
+    // DRAIN_LIMIT, so a busy computer that is slow to run the helper
+    // thread doesn't lose a tool's answer). If that happens the output may
+    // be incomplete, so we give nothing rather than half an answer; the
+    // helper thread is left behind and ends when the pipe finally closes.
+    let wait = deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .max(DRAIN_LIMIT);
+    let out = output.recv_timeout(wait).ok()?;
+    Some((status.success(), String::from_utf8_lossy(&out).into_owned()))
 }
 
 /// PowerShell's -EncodedCommand format: the script as UTF-16 (little
@@ -325,11 +572,145 @@ mod tests {
     }
 
     #[test]
+    fn parents_start_no_later_than_their_children() {
+        let parent = |elapsed| Proc {
+            elapsed,
+            ..fake(10, 1, "zsh", "")
+        };
+        // Started earlier, or in the same second: a parent.
+        assert!(could_be_parent(&parent(500), 100));
+        assert!(could_be_parent(&parent(100), 100));
+        // A second "later" is only rounding, not a different program.
+        assert!(could_be_parent(&parent(99), 100));
+        // Clearly started after the child: a reused id.
+        assert!(!could_be_parent(&parent(98), 100));
+        assert!(!could_be_parent(&parent(5), 500));
+        // No overflow at the extremes.
+        assert!(could_be_parent(&parent(u64::MAX), u64::MAX));
+    }
+
+    #[test]
     #[cfg(unix)]
     fn system_tools_use_full_paths() {
         let ps = system_tool("ps");
         assert!(ps.starts_with('/') && ps.ends_with("/ps"), "got {ps}");
-        assert_eq!(system_tool("no-such-tool-here"), "no-such-tool-here");
+        // Not installed: no path at all, never the bare name (which would
+        // be looked up on PATH).
+        assert_eq!(find_tool("no-such-tool-here"), None);
+        assert_eq!(system_tool("no-such-tool-here"), "");
+        assert_eq!(run("no-such-tool-here", &[]), "");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn tools_come_only_from_the_given_folders() {
+        let root = std::env::temp_dir().join(format!("fb-tools-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(b.join("tool"), "").unwrap();
+        std::fs::write(a.join("tool"), "").unwrap();
+        let (a_s, b_s) = (a.to_string_lossy(), b.to_string_lossy());
+        // The first folder that has it wins.
+        assert_eq!(find_in(&[&a_s, &b_s], "tool"), Some(format!("{a_s}/tool")));
+        std::fs::remove_file(a.join("tool")).unwrap();
+        assert_eq!(find_in(&[&a_s, &b_s], "tool"), Some(format!("{b_s}/tool")));
+        // Not there, a folder rather than a file, or a name that tries to
+        // reach elsewhere: not found.
+        assert_eq!(find_in(&[&a_s], "tool"), None);
+        assert_eq!(find_in(&[&root.to_string_lossy()], "a"), None);
+        assert_eq!(find_in(&[&a_s], "../b/tool"), None);
+        assert_eq!(find_in(&[&a_s], ""), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn tools_with_a_time_limit() {
+        use std::time::{Duration, Instant};
+        let limit = Duration::from_secs(5);
+        assert_eq!(run_for("echo", &["hi"], limit).as_deref(), Some("hi\n"));
+        // A non-zero exit still gives the output (here, none).
+        assert_eq!(run_for("false", &[], limit).as_deref(), Some(""));
+        assert_eq!(run_for("no-such-tool-here", &[], limit), None);
+        // run_status_for also says whether it succeeded.
+        assert_eq!(
+            run_status_for("echo", &["hi"], limit),
+            Some((true, "hi\n".to_string()))
+        );
+        assert_eq!(
+            run_status_for("false", &[], limit),
+            Some((false, String::new()))
+        );
+        assert_eq!(run_status_for("no-such-tool-here", &[], limit), None);
+        // A tool that takes too long is stopped and gives nothing.
+        let started = Instant::now();
+        assert_eq!(run_for("sleep", &["10"], Duration::from_millis(200)), None);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn tools_that_leave_a_background_program_holding_the_output() {
+        use std::time::{Duration, Instant};
+        // `sh` exits at once, but the `sleep` it started keeps the output
+        // pipe open. We must not wait the 30 seconds for it, only until
+        // the time limit.
+        let started = Instant::now();
+        let out = run_for("sh", &["-c", "sleep 30 & echo hi"], Duration::from_secs(1));
+        assert_eq!(out, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        // The same when it's stopped for taking too long.
+        let started = Instant::now();
+        let out = run_for(
+            "sh",
+            &["-c", "sleep 10 & sleep 10"],
+            Duration::from_millis(200),
+        );
+        assert_eq!(out, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        // `run` has a limit too, and gives "" for a tool it gave up on.
+        let started = Instant::now();
+        assert_eq!(run("sh", &["-c", "sleep 30 & echo hi"]), "");
+        assert!(
+            started.elapsed() < RUN_LIMIT + Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        // An ordinary tool still gives its whole output.
+        assert_eq!(run("sh", &["-c", "echo one; echo two"]), "one\ntwo\n");
+    }
+
+    #[test]
+    fn arguments_with_spaces_are_quoted() {
+        assert_eq!(
+            join_args([
+                r"C:\Program Files\nodejs\node.exe",
+                r"C:\Users\Sam Lee\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js",
+                "--model",
+                "o3",
+            ]),
+            r#""C:\Program Files\nodejs\node.exe" "C:\Users\Sam Lee\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js" --model o3"#
+        );
+        assert_eq!(join_args(["claude", "--resume"]), "claude --resume");
+        assert_eq!(join_args(Vec::<String>::new()), "");
+        // Quotes and the backslashes before them, the Windows way.
+        assert_eq!(join_args([r#"say "hi""#]), r#""say \"hi\"""#);
+        assert_eq!(join_args([r"C:\My Dir\"]), r#""C:\My Dir\\""#);
+        assert_eq!(join_args([r#"a\"b"#]), r#""a\\\"b""#);
+        assert_eq!(join_args(["", "x"]), r#""" x"#);
     }
 
     #[test]
@@ -443,6 +824,18 @@ mod props {
             prop_assert_eq!(p.elapsed, secs);
             prop_assert_eq!(p.name.as_str(), comm.rsplit('/').next().unwrap());
             prop_assert_eq!(p.args.as_str(), "the command line");
+        }
+
+        /// A command line made by join_args splits back into exactly the
+        /// same arguments, whatever is in them.
+        #[test]
+        fn joined_arguments_split_back_the_same(
+            args in prop::collection::vec(
+                prop_oneof![any::<String>(), r#"[a-z \\"]{0,8}"#],
+                0..6,
+            ),
+        ) {
+            prop_assert_eq!(crate::agents::words(&join_args(&args)), args);
         }
 
         /// Only a real ".exe" ending is taken off, and never more than that.

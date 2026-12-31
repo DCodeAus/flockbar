@@ -120,7 +120,16 @@ try {
     Get-Process -Name 'flockbar-menu' -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -eq $TrayExe } |
         ForEach-Object { $_.Kill(); $_.WaitForExit(10000) | Out-Null }
-    Copy-Item (Join-Path $Src 'flockbar.exe') $Exe -Force
+    # The command-line tool can't be closed for you the same way (it may be
+    # running in --watch mode in another window), and Windows can't replace
+    # a running program's file. (install.sh swaps the file in place instead;
+    # macOS and Linux allow that.) So if it's in use, say what to do rather
+    # than stop with Windows' own error.
+    try {
+        Copy-Item (Join-Path $Src 'flockbar.exe') $Exe -Force
+    } catch {
+        throw "Couldn't replace $Exe; flockbar may be running in another window. Close it (Ctrl+C) and run this installer again. ($($_.Exception.Message))"
+    }
     # Clear the "downloaded from the internet" flag so Windows doesn't block it.
     Unblock-File $Exe
     if ($HasTray) {

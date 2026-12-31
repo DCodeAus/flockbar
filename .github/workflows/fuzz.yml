@@ -1,0 +1,81 @@
+# Fuzz testing: throws millions of generated inputs at every parser of text
+# that other programs control, looking for any input that crashes it.
+#
+# WHEN IT RUNS
+#   Once a week (01:00 UTC on Monday, which is Monday midday in Canberra),
+#   and whenever you start it by hand: Actions > fuzz > Run workflow.
+#
+# WHAT IT DOES
+#   Runs each fuzz target in fuzz/ for 60 seconds with cargo-fuzz
+#   (libFuzzer), which needs nightly Rust. The targets cover Claude Code's
+#   status files, local model servers' replies, `docker` and `ps` output,
+#   `.git` files, macOS tools' output and the cleaner that makes outside
+#   text safe to show. Each starts from the seed inputs in fuzz/corpus/ and
+#   keeps changing them, guided by which code each new input reaches.
+#   If a target finds a crash, the run fails and the input that caused it
+#   is kept as a downloadable artifact ("fuzz-artifacts"). To reproduce it
+#   locally, see CONTRIBUTING.md ("Fuzz testing").
+#
+# WHY
+#   Session names, folders, model lists and container details all come
+#   from outside flockbar. The property tests in `cargo test` check the same
+#   rules on every pull request with random input; fuzzing searches far
+#   longer and more cleverly, so it finds the odd input they'd miss.
+#
+# Changing this file counts as a code change, so it goes out with the next
+# weekly app release (see release.yml).
+name: fuzz
+
+on:
+  schedule:
+    - cron: '0 1 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # A fixed nightly, so a change in nightly Rust can't break the run
+      # from one week to the next. Bump the date now and then (Dependabot
+      # doesn't update Rust toolchains).
+      FUZZ_TOOLCHAIN: nightly-2026-12-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # cargo-fuzz needs nightly Rust (for its sanitizer and coverage
+      # options). The pinned version of cargo-fuzz is built from source.
+      - name: Rust toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+          cargo install cargo-fuzz --locked --version 0.13.2
+
+      # Every target runs even if an earlier one fails, so one crash
+      # doesn't hide another; the step fails at the end if any did.
+      - name: Fuzz each target for 60 seconds
+        run: |
+          failed=""
+          for target in $(cargo "+$FUZZ_TOOLCHAIN" fuzz list); do
+            echo "::group::$target"
+            if ! cargo "+$FUZZ_TOOLCHAIN" fuzz run "$target" -- -max_total_time=60; then
+              failed="$failed $target"
+            fi
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::Crash found in:$failed (see the fuzz-artifacts download)"
+            exit 1
+          fi
+
+      - name: Keep the crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore

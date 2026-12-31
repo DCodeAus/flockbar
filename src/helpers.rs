@@ -61,10 +61,10 @@ pub fn find_parents(sessions: &[u32], by_pid: &HashMap<u32, &Proc>) -> HashMap<u
                 break;
             }
             // A parent must have started before its child, at every step
-            // up the chain. If it didn't, the real parent has exited and
-            // its id was given to an unrelated program, so stop rather
-            // than guess.
-            if q.elapsed < below {
+            // up the chain (the same rule as host::find_host). If it didn't,
+            // the real parent has exited and its id was given to an
+            // unrelated program, so stop rather than guess.
+            if !crate::procs::could_be_parent(q, below) {
                 break;
             }
             below = q.elapsed;
@@ -148,17 +148,46 @@ pub fn depths(sessions: &[Session]) -> Vec<usize> {
 
 /// The top-level session above `pid` in this list: the one whose window a
 /// helper lives in. A session that isn't a helper is its own top level.
+///
+/// This builds a lookup table of the whole list each time, so code that
+/// asks for every session's top level should build a `Tree` once instead.
 pub fn top_level(sessions: &[Session], pid: u32) -> u32 {
-    let parent: HashMap<u32, Option<u32>> =
-        sessions.iter().map(|s| (s.pid, s.parent_pid)).collect();
-    let mut cur = pid;
-    for _ in 0..sessions.len() {
-        match parent.get(&cur).copied().flatten() {
-            Some(p) if parent.contains_key(&p) && p != cur => cur = p,
-            _ => break,
+    Tree::new(sessions).top_level(pid)
+}
+
+/// Which session started which, for one list of sessions, built once so
+/// that asking for each session's top level stays quick however many
+/// sessions there are. (Rebuilding the table for every session made
+/// grouping and the menu slow down with the square of the session count.)
+pub struct Tree {
+    /// Each session's parent, by process id. If a process id appears twice
+    /// (it can't on a real machine), the later session wins.
+    parent: HashMap<u32, Option<u32>>,
+    /// How many sessions the list had: the most steps a walk up can take,
+    /// so a loop of parents can't keep it going forever.
+    len: usize,
+}
+
+impl Tree {
+    pub fn new(sessions: &[Session]) -> Tree {
+        Tree {
+            parent: sessions.iter().map(|s| (s.pid, s.parent_pid)).collect(),
+            len: sessions.len(),
         }
     }
-    cur
+
+    /// The top-level session above `pid`: see the free function
+    /// `top_level`, which gives the same answer.
+    pub fn top_level(&self, pid: u32) -> u32 {
+        let mut cur = pid;
+        for _ in 0..self.len {
+            match self.parent.get(&cur).copied().flatten() {
+                Some(p) if self.parent.contains_key(&p) && p != cur => cur = p,
+                _ => break,
+            }
+        }
+        cur
+    }
 }
 
 /// How many of these sessions are helpers drawn under a parent.

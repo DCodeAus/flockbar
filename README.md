@@ -139,21 +139,32 @@ flockbar                  # list every session once
 flockbar --watch          # live view, refreshes every 2 seconds (-n 5 for every 5)
 flockbar --by-project     # group sessions by git repository (also -p)
 flockbar --agent codex    # only one tool's sessions
+flockbar --folder .       # only sessions working in this folder or inside it (also -f)
 flockbar --json           # output for scripts
 flockbar focus 51234      # jump to that session's window and tab
 flockbar doctor           # health report for bug reports (--redact hides names)
+flockbar today            # today's busy and waiting times (needs the timeline, below)
 flockbar uninstall        # remove Flockbar
 flockbar --help           # everything else
 ```
 
 `focus` finds the exact tab in iTerm, Terminal, Ghostty and tmux. For other
-apps, and on Windows, it brings the window forward. It doesn't work on Linux
-yet.
+apps, and on Windows, it brings the window forward.
+
+On Linux, it brings the terminal's window forward on an X11 desktop. That
+needs `wmctrl` (or `xdotool`), which most systems don't have yet: install
+it with `sudo apt install wmctrl` (Fedora: `sudo dnf install wmctrl`).
+Wayland desktops (the default on recent GNOME and KDE) don't let one app
+bring another app's window to the front, on purpose, so there `focus` can
+only pick the right tmux pane. Run your sessions inside tmux to jump to
+them anywhere, including over SSH. `flockbar doctor` says which kind of
+desktop you have and whether `wmctrl` is installed.
 
 ### The menu bar app
 
 The readout next to the `>_` icon shows how many Claude Code sessions are
-busy, plus CPU and GPU use. A low battery shows up too when you're unplugged.
+busy, plus CPU and GPU use. Sessions stuck waiting for you to answer (a
+permission prompt, say) come first: `1 waiting · 2 busy · CPU 23%`. A low battery shows up too when you're unplugged.
 A high GPU figure with low CPU usually means a local model is answering.
 
 Click the icon and you get a short menu:
@@ -172,10 +183,13 @@ Refresh now
 Quit menu bar app (sessions keep running)
 ```
 
-Each line is one session (● busy, ○ idle, ◌ unknown) and the app it's in.
+Each line is one session (● busy, ○ idle, ◐ waiting for your answer,
+◌ unknown) and the app it's in.
 Click one to jump to it. The first time, macOS asks if Flockbar may control
 iTerm, Terminal or Ghostty. Click OK, or it can only bring the app forward.
-Sessions in different projects are grouped under the project's name.
+If a jump doesn't work, Flockbar says why: in a notification if those are
+on, otherwise in a note at the top of the menu for a minute. Sessions in
+different projects are grouped under the project's name.
 
 **Details** has the numbers: the machine's CPU, GPU, memory, battery and
 heat, each session's folder, CPU, memory and process ID, and any local model
@@ -189,21 +203,60 @@ servers.
   count next to the icon.
 - **Show details in the main menu**: tick it to get the full view in the
   main menu instead of the Details submenu.
+- **Keep a timeline of agent activity** (off unless you tick it) and
+  **Clear timeline**: see below.
 
 **Quit** closes only Flockbar; your sessions keep running.
 
 When a Claude Code session finishes a turn that took 20 seconds or more, you
 get a "waiting for you" notification. Click it to jump to that session.
-Short turns don't notify, and a mid-turn permission prompt may not either.
+Short turns don't notify. Newer Claude Code versions also say when a
+session is blocked mid-turn waiting for you (a permission prompt, say);
+that notifies straight away, once, however long the turn has run.
 Turn it off with **Notify when an agent is waiting** under **Settings**.
 
 On Windows the icon sits in the system tray by the clock, with the same menu
 (minus the menu bar setting: hover over the icon for the busy count and CPU).
 If you can't see it, it may be hidden under the **^** arrow; drag it onto the
-taskbar. Clicking a notification jumps to the session's window when the tray
-app was installed with `install.ps1` (it registers a `flockbar:` link for
-that; see [SECURITY.md](SECURITY.md)). Battery, GPU and heat aren't shown
-on Windows yet.
+taskbar. Clicking a "waiting for you" notification jumps to that session's
+window, as on a Mac, when the tray app was installed with `install.ps1`
+(it registers Flockbar's notification identity and a `flockbar:` link for
+that; see [SECURITY.md](SECURITY.md)). Windows sometimes won't let the
+window come forward; then the app flashes in the taskbar instead. A copy
+started without installing still shows notifications, under Windows
+PowerShell's name, but clicking them does nothing. Battery, GPU and heat
+aren't shown on Windows yet.
+
+### Today timeline (optional)
+
+Tick **Settings › Keep a timeline of agent activity** and the menu bar /
+tray app keeps a short record of your day. A **Today** submenu appears after
+**Details**, with a line per session, busiest first:
+
+```
+Add login page: busy 1h 20m, waited 25m, 6 turns
+```
+
+"Busy" is time the agent spent working. "Waited" is time it sat idle after
+a turn, or blocked mid-turn on a prompt, waiting for you. `flockbar today` prints the same as a table
+(`flockbar today --json` for scripts). It only reads; only the menu bar /
+tray app records, while it's running. Times are approximate: the app looks
+every few seconds, and only Claude Code reports busy and idle. A session
+that's busy while the app restarts counts one extra turn, and waiting time
+starts again at midnight and after the app restarts.
+
+What's kept: each session's key (Claude Code's session id, or the process
+ID), its name, its tool, its project folder's name and the times it started,
+went busy, went idle, waited for you and ended. Never what you or the agent wrote. Claude
+Code may make up a session's name from the conversation, so a stored name
+can hint at what that session was about; the timeline stores the same names
+the menu shows, and **Clear timeline** removes them. It stays on this
+computer, in one file per day
+(`~/Library/Application Support/Flockbar/timeline/` on a Mac,
+`%LOCALAPPDATA%\Flockbar\timeline\` on Windows,
+`~/.local/share/flockbar/timeline/` on Linux), and files older than 14 days
+are deleted. Unticking stops recording but keeps the files;
+**Clear timeline** deletes them.
 
 ### Linux tray app
 
@@ -225,7 +278,9 @@ at login** to have it start by itself (that writes
 - Tray icons on Linux don't show a tooltip. Panels that support labels show
   the "2 busy · CPU 23%" readout beside the icon instead; others show only
   the icon, and the menu's first line has the same figures.
-- Clicking a session doesn't jump to it on Linux yet.
+- Clicking a session jumps to it on an X11 desktop with `wmctrl` installed,
+  and picks the right tmux pane anywhere (see `focus` above). On Wayland it
+  can't bring the window forward.
 
 Agents running inside Docker containers (for example a sandbox container for an agent) are
 listed too while Docker is running. You can't jump to those ones.
@@ -233,8 +288,8 @@ listed too while Docker is running. You can't jump to those ones.
 ## What it finds
 
 AI tools: Claude Code, Codex CLI, Gemini CLI, Copilot CLI, Cursor Agent,
-opencode, Aider, Mistral Vibe, Qwen Code, Amp and Crush. Busy or idle is only
-shown for Claude Code, because the others don't report it. A tool started by
+opencode, Aider, Mistral Vibe, Qwen Code, Amp and Crush. Busy, idle or
+waiting is only shown for Claude Code, because the others don't report it. A tool started by
 another session (say `claude -p` or `codex exec` run from a Claude Code
 session's shell) is listed as a helper, indented under that session.
 
@@ -252,7 +307,7 @@ What the columns mean:
 | AGENT | Which tool. Only shown when more than one kind is running |
 | APP | Where it's running: Ghostty, iTerm, VS Code, tmux, ssh, Windows Terminal… |
 | TTY | The terminal tab. `-` means none (always `-` on Windows) |
-| STATUS | `busy` = working, `idle` = waiting for you, `?` = unknown |
+| STATUS | `busy` = working, `idle` = its turn is done, waiting for you, `waiting` = blocked mid-turn until you answer (a permission prompt, say; newer Claude Code versions), `?` = unknown. Any other state Claude Code reports is shown as it is |
 | CPU, MEM | Use by the session and everything it started, like builds and tests, except helpers listed under it. 100% CPU is one full core |
 | UPTIME, VERSION, FOLDER, NAME | How long it's been open, its Claude Code version, its folder and its title |
 
@@ -261,7 +316,9 @@ What the columns mean:
 Flockbar only reads. It never starts, stops or types into a session, and
 never reads Claude Code's key files or conversations. Nothing leaves your
 computer. The only network traffic is asking local model servers that are
-already running what they've loaded, at 127.0.0.1 (your own machine).
+already running what they've loaded, at 127.0.0.1 (your own machine). The
+optional [Today timeline](#today-timeline-optional) is off unless you turn
+it on, and stays on your computer.
 [SECURITY.md](SECURITY.md) lists exactly what it touches and how to report a
 problem privately.
 
@@ -286,21 +343,34 @@ problem privately.
 ## Uninstall
 
 Run `flockbar uninstall`. It asks first, then removes the program (on Windows
-also its folder, PATH entry and Installed apps entry; on Linux also the tray
-app, its app-list entry, icon and autostart file). If you installed with
+also the tray app, its Start menu shortcut, startup entry and notification
+entries, the folder, its PATH entry, the Installed apps entry and the
+optional timeline's files; on Linux also the tray
+app, its app-list entry, icon and autostart file, and the optional
+timeline's files when the tray app goes too). If you installed with
 Homebrew or cargo it tells you to use `brew uninstall flockbar` or
 `cargo uninstall flockbar` instead. Claude Code and your `~/.claude` folder
 are never touched.
 
-For the Mac app on its own, untick **Open at login**, choose **Quit**, and
-drag Flockbar from Applications to the Bin.
+If the `flockbar` command came with the Mac app (the .dmg or
+`brew install --cask`), it lives inside `Flockbar.app`, so `flockbar
+uninstall` leaves it alone and tells you to remove the whole app instead:
+`brew uninstall --cask flockbar`, or the steps below.
+
+For the Mac app on its own, untick **Open at login**, choose **Settings ›
+Clear timeline** if you kept one, choose **Quit**, and drag Flockbar from
+Applications to the Bin.
 
 ## Contributing
 
-Help is welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), and see
-[How it works](docs/HOW-IT-WORKS.md) for a plain-English tour of the code.
-[Decision records](docs/decisions/README.md) explain the big choices, like
-why it's written in Rust and why it never reads conversations.
+Help is welcome. Pick the guide that fits:
+
+- [CONTRIBUTING.md](CONTRIBUTING.md): setting up, the checks to run, and the house rules.
+- [Onboarding](docs/ONBOARDING.md): new to Rust or this codebase? From clone to your first change, fast.
+- [Architecture](docs/ARCHITECTURE.md): the engineer's deep dive into how every part fits together.
+- [How it works](docs/HOW-IT-WORKS.md): a plain-English tour for anyone curious.
+- [Decision records](docs/decisions/README.md): why it's written in Rust, why it never reads conversations, and other big choices.
+- [Performance](docs/PERFORMANCE.md): measurements, benchmarks and what the cost depends on.
 
 ## For maintainers
 
