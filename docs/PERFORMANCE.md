@@ -13,7 +13,7 @@ Three numbers decide how much work a refresh is:
 |-----------|------------|---------|--------------|
 | **N** | processes on the machine | 400 to 1,000 on a Mac in daily use | 5,000 |
 | **S** | AI coding sessions among them (helpers included) | 1 to 10 | 200 |
-| **Refresh interval** | how often the work is repeated | `flockbar`: once; `--watch`: every 2 seconds (`-n` changes it); the menu bar / tray app: every 3 seconds (`REFRESH` in `src/bin/menu/main.rs`) | |
+| **Refresh interval** | how often the work is repeated | `flockbar`: once; `--watch`: every 2 seconds (`-n` changes it); the menu bar / tray app: every 3 seconds (`REFRESH` in `src/bin/menu/main.rs`). Since v0.2.0 only sessions follow this; the slower readings have their own schedules (`src/schedule.rs`, see step 5 below) | |
 
 Other things add fixed costs: whether Docker is installed (Flockbar asks it
 for containers), and how many sessions have no Claude Code status file
@@ -42,6 +42,14 @@ From `snapshot` in `src/lib.rs`:
 5. **Machine readings** (GPU, battery, heat, memory pressure: `ioreg`,
    `pmset`, `sysctl` on macOS), local model servers (a quick request to
    127.0.0.1) and Docker containers (`docker ps`, if Docker is installed).
+   A one-off run takes all of these fresh. The menu bar app and `--watch`
+   (through `Refresher` in `src/lib.rs`) take them on their own schedules
+   (`src/schedule.rs`) and show the last values in between: machine
+   readings every 15 seconds, or every 60 while no AI session is running;
+   Docker every 30 seconds; and which models each server has loaded every
+   15 seconds, asked on a background thread so a slow server never holds
+   up the session list. Model servers' CPU and memory, like every
+   session's, are fresh on every refresh.
 6. **Show it:** the table (`table::render`), or the menu
    (`menu_layout::layout`), or JSON.
 
@@ -87,8 +95,9 @@ so the numbers are what a busy laptop sees, not a quiet one.
 **At a glance (v0.2.0, this Mac):** a one-off `flockbar --json` takes about
 0.47 s and 0.11 s of CPU, most of it the 200 ms CPU-sampling wait and
 `docker ps`; the menu bar app and the commands it runs use about 3.5% of
-one core, in about 79 MB of memory; the in-memory work for a typical
-machine is about 0.1 ms. The details follow. The tables under
+one core, in about 79 MB of memory (about 3% after the reading schedules,
+see "Before and after: reading schedules"); the in-memory work for a
+typical machine is about 0.1 ms. The details follow. The tables under
 "`flockbar --json` end to end" and "Menu bar app at rest" are the first
 measurements, from before v0.2.0, when the process list still came from
 `ps`; "Before and after" has the current numbers next to them.
@@ -257,6 +266,44 @@ options differed. (One more small difference: `ps` writes control
 characters in a command line as `\012` and so on; the direct listing keeps
 them as they are. Command lines are never shown.)
 
+### Before and after: reading schedules
+
+The menu bar app used to run every outside command on every refresh.
+Now only the session readings do (see step 5 under "What a refresh
+does"). Measured the same way as above: both builds side by side for 122
+s under `/usr/bin/time -l` with `caffeinate -i`, with status files for the
+3 sessions (copies of the real ones), about 660 processes, Docker running
+with 1 to 3 containers. The Mac was much busier than for the earlier
+measurements (load average 20 to 40, from builds in other windows), which
+makes every figure higher, so compare the two columns with each other
+rather than with the tables above. Run twice:
+
+| | Before (every refresh) | After (own schedules) |
+|---|---:|---:|
+| First run: the app and its commands | 5.05 s of CPU: **4.1% of one core** | 3.53 s: **2.9%** |
+| Second run: the app and its commands | 6.39 s: **5.2%** | 3.75 s: **3.1%** |
+| The app's own CPU (both runs) | 2.1 s: 1.7% | 2.3 to 2.4 s: 1.9% |
+| The commands it starts (the difference) | 3.0 to 4.3 s | 1.2 to 1.5 s |
+| Resident memory (RSS) at the end | 72 to 78 MB | 76 to 80 MB |
+
+The commands the app starts use about 60% less CPU, and the app as a
+whole about a third less. The app's own CPU and memory are a little
+higher (it keeps the last readings, and the side-by-side runs differ by
+about this much anyway).
+
+Model servers: before, a refresh waited for every server in turn, up to
+2 seconds for `lsof` and about 2.3 seconds for the server's reply, so a
+slow or stuck server could hold the session list back by several
+seconds. Now the menu bar app and `--watch` never wait for them, and a
+one-off run asks them all at once, so it waits only for the slowest.
+(No model server was running for these measurements, so this isn't in
+the table; the `model_servers_are_asked_in_the_background_on_schedule`
+test checks a refresh returns at once.)
+
+**`flockbar --json`** is unchanged, as it should be (it still takes every
+reading fresh): 10 runs each, alternating, median 0.40 s before and 0.39
+s after (0.34 to 0.52 s and 0.34 to 0.44 s), 0.11 s of CPU both.
+
 ## What dominates
 
 **The operating system, not Flockbar's own code.** On this Mac a one-off
@@ -266,17 +313,20 @@ is installed (about 135 ms), the machine readings, and reading the process
 list (about 15 ms, down from about 115 ms for the two `ps` runs it
 replaced).
 
-The menu bar app skips the wait but runs the remaining commands every 3
-seconds. With the process list read directly, the app and its commands
-use about 3.5% of one core in normal use, down from about 6%.
+The menu bar app skips the wait. With the process list read directly,
+the app and its commands used about 3.5% of one core in normal use, down
+from about 6%; taking the machine readings, Docker and model servers on
+their own schedules cut the commands it starts by about 60% more.
 
 Ways to make it cheaper still, roughly in order of payoff:
 
 - Remember each session's folder instead of running `lsof` for it on
   every refresh (a process's folder rarely changes).
-- Ask Docker less often than every refresh, or only when Docker Desktop
-  is running.
-- Read machine readings (GPU, battery, heat) less often than sessions.
+- Read the GPU, battery and heat through the system's own interfaces
+  instead of running `ioreg` and `pmset`.
+
+(Done in v0.2.0: asking Docker every 30 seconds instead of every refresh,
+and taking machine readings less often than sessions.)
 
 ## How it scales
 
@@ -356,3 +406,7 @@ too noisy for timings.
   profile of one run.
 - Only 3 sessions were running. Each extra session without a Claude Code
   status file adds one `lsof` run (macOS) to every refresh.
+- The reading-schedule measurements were taken on a much busier Mac than
+  the others, and with other people's Docker containers starting and
+  stopping, so their two columns are fair to compare with each other but
+  not with the earlier tables.
