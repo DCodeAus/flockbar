@@ -829,7 +829,9 @@ files reduce their case counts (`ProptestConfig::with_cases`).
 `fuzz/` is a separate Cargo project (kept out of the main workspace and
 build) with one target per kind of outside input in `fuzz/fuzz_targets/`:
 `ps_output`, `status_file`, `model_replies`, `docker_output`, `git_file`,
-`system_tools` and `text_sanitiser`. Each is a one-line call into
+`system_tools`, `text_sanitiser`, `mac_records`, `mac_procargs`,
+`linux_proc`, `timeline_file` and `session_link` (the two `mac_` ones
+check nothing off macOS, so fuzz.yml runs them in a macOS job). Each is a one-line call into
 `src/fuzzing.rs`, which the main crate exposes only with the `fuzzing`
 feature. The checks assert the same invariants as the property tests (no
 panic, no control characters left by `safe_text`, percentages in 0 to 100),

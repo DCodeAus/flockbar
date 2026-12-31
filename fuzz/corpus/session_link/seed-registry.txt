@@ -1,0 +1,2 @@
+HKEY_CURRENT_USER\Software\Classes\flockbar\shell\open\command
+    (Default)    REG_SZ    "C:\Users\sam\AppData\Local\Flockbar\flockbar-menu.exe" --open-session "%1"

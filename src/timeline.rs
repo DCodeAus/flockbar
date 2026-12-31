@@ -477,12 +477,16 @@ struct Open {
 
 impl Open {
     /// Add the time since the last change to the right total. A negative
-    /// interval (the clock went backwards) adds nothing.
+    /// interval (the clock went backwards) adds nothing. Times from a
+    /// hand-edited file can be absurd, so the sums stop at their limits
+    /// instead of overflowing.
     fn close_at(&mut self, t: i64) {
-        let d = u64::try_from(t - self.since).unwrap_or(0);
+        let d = u64::try_from(t.saturating_sub(self.since)).unwrap_or(0);
         match self.state {
-            State::Busy => self.summary.busy_secs += d,
-            State::Idle { after_busy: true } | State::Waiting => self.summary.waiting_secs += d,
+            State::Busy => self.summary.busy_secs = self.summary.busy_secs.saturating_add(d),
+            State::Idle { after_busy: true } | State::Waiting => {
+                self.summary.waiting_secs = self.summary.waiting_secs.saturating_add(d);
+            }
             _ => {}
         }
         if self.state != State::Closed {

@@ -250,7 +250,8 @@ match `rustc -vV`'s LLVM version.
 
 ### Fuzz testing
 
-Optional locally; CI runs every target for a minute each week. It needs
+Optional locally; CI runs every target for a minute each week (the two
+`mac_` ones on a macOS runner, the rest on Linux). It needs
 nightly Rust through rustup (Homebrew's Rust can't do it) and runs on macOS
 and Linux:
 
@@ -261,6 +262,25 @@ cargo +nightly fuzz list                            # the targets
 cargo +nightly fuzz run ps_output                   # runs until stopped (Ctrl-C) or a crash
 cargo +nightly fuzz run ps_output -- -max_total_time=60   # one minute, as CI does
 ```
+
+The targets, one per kind of outside input:
+
+| Target | What it feeds |
+|---|---|
+| `status_file` | Claude Code's status files (`~/.claude/sessions/<pid>.json`) |
+| `model_replies` | local model servers' replies, and a server's `--port` |
+| `docker_output` | `docker ps`, `docker top` and `docker inspect` output |
+| `ps_output` | `ps` output and its elapsed-time format |
+| `text_sanitiser` | `safe_text`, the cleaner for anything shown |
+| `git_file` | a worktree's `.git` file |
+| `system_tools` | `ioreg` and `pmset` output (macOS) |
+| `mac_records`, `mac_procargs` | the process list and command lines macOS hands over (built only on macOS: elsewhere they check nothing, so CI runs them in a separate macOS job) |
+| `linux_proc` | Linux's `/proc/<pid>/stat` (and the terminal number in it), `uptime` and `cmdline` |
+| `timeline_file` | a day's timeline file, including lines cut short and kinds of event from a newer version |
+| `session_link` | `flockbar:session/<pid>` links and the registry's link command (Windows) |
+
+The menu app's settings file isn't fuzzed: its parser is in the app
+(`src/bin/menu/settings.rs`), which the fuzz project can't reach.
 
 Each target is a one-line file in `fuzz/fuzz_targets/` that calls a check
 in [src/fuzzing.rs](src/fuzzing.rs); the checks run the parsers and assert

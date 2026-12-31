@@ -44,7 +44,7 @@ extern "C" {
 /// crate doesn't describe this struct, so the bytes are read at these
 /// places directly, with no `unsafe`. A test checks them against
 /// `proc_pidinfo` for this test's own process.
-mod kinfo {
+pub(crate) mod kinfo {
     /// Size of one record.
     pub const SIZE: usize = 648;
     /// kp_proc.p_starttime.tv_sec: when it started, seconds since 1970.

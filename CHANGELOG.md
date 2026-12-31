@@ -55,8 +55,10 @@ release on GitHub also lists the pull requests it includes.
   as success (exit code 0) and prints why the window didn't come forward
   as a note.
 - For contributors: fuzz testing of the parsers of status files, model
-  server replies, `ps` and `docker` output, `.git` files and macOS tools'
-  output (run weekly in CI, and on random input in `cargo test`),
+  server replies, `ps` and `docker` output, `.git` files, macOS tools'
+  output, the process lists read straight from macOS and Linux, timeline
+  files and Windows' `flockbar:` links (run weekly in CI, and on random
+  input in `cargo test`),
   benchmarks of a refresh (`cargo bench`, see
   [docs/PERFORMANCE.md](docs/PERFORMANCE.md)),
   `scripts/linux-test-in-docker.sh` to run the Linux checks from a Mac,

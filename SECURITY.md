@@ -209,12 +209,14 @@ PowerShell's name and clicking them does nothing.
   the downloads with its version and licence, so you can check a release
   against new advisories yourself. A release can't go out without it.
 - The parsers of Claude Code's status files, model servers' replies,
-  `ps` and `docker` output, `.git` files and macOS tools' output (`ioreg`,
-  `pmset`), and the cleaner for shown text, are fuzz tested weekly
-  ([.github/workflows/fuzz.yml](.github/workflows/fuzz.yml)) and property
-  tested on every change. The direct process-list readers (macOS and
-  Linux), the timeline reader and the tmux, `wmctrl` and port-check parsers
-  are property tested on every change but not fuzzed.
+  `ps` and `docker` output, `.git` files, macOS tools' output (`ioreg`,
+  `pmset`), the direct process-list readers (macOS and Linux), timeline
+  files and `flockbar:` links, and the cleaner for shown text, are fuzz
+  tested weekly ([.github/workflows/fuzz.yml](.github/workflows/fuzz.yml),
+  the macOS process-list targets on a macOS runner) and property tested
+  on every change. The tmux,
+  `wmctrl` and port-check parsers are property tested on every change but
+  not fuzzed, and neither is the menu app's settings file.
 - GitHub Actions are pinned to exact versions (commit hashes), and
   Dependabot proposes updates to them and to the Rust libraries.
 - The Linux command-line tool is a static build; the Linux tray app is
