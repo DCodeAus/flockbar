@@ -27,14 +27,15 @@
 #   Intel), also with a .sha256; the Linux tray app as
 #   flockbar-menu-<x86_64|aarch64>-linux.tar.gz (the program, a
 #   flockbar.desktop launcher and the icon), also with a .sha256, which
-#   install.sh picks up on a Linux desktop; and flockbar.rb, the Homebrew cask for that
-#   .dmg. The cask is also published to the DCodeAus/homebrew-tap repo,
+#   install.sh picks up on a Linux desktop; flockbar-<version>.cdx.json, the
+#   software bill of materials (SBOM: every library in the downloads, in
+#   CycloneDX JSON); and flockbar.rb, the Homebrew cask for that .dmg. The cask is also published to the DCodeAus/homebrew-tap repo,
 #   so `brew upgrade` picks up each release. That job uses the
 #   HOMEBREW_TAP_TOKEN secret (see CONTRIBUTING.md, "Homebrew") and skips
 #   itself, without failing, when the secret is missing (in a fork, say).
 #
 # PROVENANCE
-#   Each download gets a signed build record (GitHub artifact attestation)
+#   Each download (and the SBOM) gets a signed build record (GitHub artifact attestation)
 #   saying which commit and workflow built it. Anyone can check one with:
 #     gh attestation verify <file> --repo DCodeAus/flockbar
 name: release
@@ -292,9 +293,57 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # A software bill of materials (SBOM): the list of every library, with
+  # its version and licence, that goes into this release's downloads (the
+  # command-line tool and the menu bar / tray app, for every system), in
+  # the standard CycloneDX JSON format that security scanners read. If it
+  # can't be made, the release stops: it should never quietly go out
+  # without one.
+  sbom:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    env:
+      FLOCKBAR_VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Install cargo-cyclonedx
+        run: cargo install --locked cargo-cyclonedx --version 0.5.10
+
+      # The downloads are stamped with the release number rather than
+      # Cargo.toml's version (they differ after the first release of a
+      # series), so the SBOM is too: Cargo.toml's version is changed here,
+      # in this job's copy only. The date in it is the commit's, not
+      # today's (SOURCE_DATE_EPOCH).
+      - name: Make the SBOM
+        run: |
+          sed -i '1,/^version = /s/^version = ".*"/version = "'"$FLOCKBAR_VERSION"'"/' Cargo.toml
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) cargo cyclonedx --format json \
+            --all-features --target all --spec-version 1.5 \
+            --override-filename "flockbar-$FLOCKBAR_VERSION.cdx"
+          mkdir -p dist
+          mv "flockbar-$FLOCKBAR_VERSION.cdx.json" dist/
+          # Stop if it's missing or doesn't name this version.
+          test "$(jq -r .metadata.component.version "dist/flockbar-$FLOCKBAR_VERSION.cdx.json")" = "$FLOCKBAR_VERSION"
+          echo "SBOM lists $(jq '.components | length' "dist/flockbar-$FLOCKBAR_VERSION.cdx.json") libraries."
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: dist/*.cdx.json
+          if-no-files-found: error
+
   # Only this job can write to the repo, and it runs no build code.
   publish:
-    needs: [plan, build, menubar, linux-tray]
+    needs: [plan, build, menubar, linux-tray, sbom]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -316,6 +365,7 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/*.dmg
+            dist/*.cdx.json
 
       # The release notes start with this version's section of CHANGELOG.md
       # (from its "## [X.Y.Z]" heading up to the next "## [" heading), read

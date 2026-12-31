@@ -115,8 +115,11 @@ locally (each needs a tool installed), but CI will fail if they complain:
   `Install-Module PSScriptAnalyzer -Scope CurrentUser`):
   `Invoke-ScriptAnalyzer -Path install.ps1 -ExcludeRule PSAvoidUsingWriteHost`
   (and the same for `scripts/smoke-test.ps1`)
-- **cargo audit** for libraries with known vulnerabilities:
-  `cargo install --locked cargo-audit`, then `cargo audit`
+- **cargo-deny** for libraries with known vulnerabilities, licences
+  that aren't on the allow list, or a source other than crates.io (the
+  rules, and why each exception exists, are in `deny.toml`):
+  `cargo install --locked cargo-deny`, then `cargo deny check`. Run it
+  if you add or update a library.
 - **actionlint** for the workflow files in `.github/workflows/`: `actionlint`
   (CI runs it in Docker)
 - **The release version rules**, if you changed `scripts/next-version.sh`:
@@ -339,6 +342,31 @@ skipped. For an urgent fix, release straight away by hand: Actions › release
 
 Every download carries a signed build record (provenance). To check one:
 `gh attestation verify <file> --repo DCodeAus/flockbar`.
+
+Each release also attaches `flockbar-<version>.cdx.json`, a software bill
+of materials (SBOM): every library in the downloads, with its version and
+licence, in CycloneDX JSON. It has a build record too. If it can't be made,
+the release fails rather than going out without one. To make one locally:
+`cargo install --locked cargo-cyclonedx`, then
+`cargo cyclonedx --format json --all-features --target all`.
+
+### Reproducible builds
+
+Releases aren't promised to be bit-for-bit reproducible, but most of what
+goes into them is fixed:
+
+- **Pinned:** every library's exact version (`Cargo.lock`, and every build
+  uses `--locked`, so a build fails rather than picking a newer one); every
+  GitHub Action, by full commit hash; and the build tools CI installs
+  (cargo-deny, cargo-cyclonedx, cargo-llvm-cov) by version.
+- **Not pinned:** the Rust compiler (CI and releases use the latest stable
+  release on the day, so two builds weeks apart can differ); the build
+  machines' images; and timestamps, such as the file dates inside the
+  `.dmg`, `.tar.gz` and `.zip` files, so their checksums change from one
+  build to the next even from the same commit.
+
+So rebuilding a release's commit gives a program that behaves the same,
+from the same library versions, but not necessarily identical files.
 
 Each release's notes on GitHub list its merged pull requests automatically.
 [CHANGELOG.md](CHANGELOG.md) is the human-written summary: from time to time,

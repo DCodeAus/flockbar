@@ -198,8 +198,16 @@ PowerShell's name and clicking them does nothing.
 - Every release is built by GitHub Actions from a commit on `main` that has
   already passed all checks; nothing is built on a personal machine.
 - The checks include unit and end-to-end tests on macOS, Linux and Windows,
-  linting, and `cargo audit` against the RustSec database of known
-  vulnerabilities in the libraries used.
+  linting, and supply-chain checks on every library used, with cargo-deny
+  ([deny.toml](deny.toml)): known vulnerabilities and unsound code (the
+  RustSec database), licences (only permissive ones on an allow list, plus
+  one MPL-2.0 library deep in the tray app's dependencies), and source
+  (crates.io only, no git repositories). Any exception is listed in
+  `deny.toml` with the reason.
+- Each release includes a software bill of materials,
+  `flockbar-<version>.cdx.json` (CycloneDX JSON), listing every library in
+  the downloads with its version and licence, so you can check a release
+  against new advisories yourself. A release can't go out without it.
 - The parsers of Claude Code's status files, model servers' replies,
   `ps` and `docker` output, `.git` files and macOS tools' output (`ioreg`,
   `pmset`), and the cleaner for shown text, are fuzz tested weekly
@@ -214,8 +222,8 @@ PowerShell's name and clicking them does nothing.
   so it uses whatever versions your distribution has installed.
 - Each download is published with a SHA-256 checksum, which `install.sh` and
   `install.ps1` verify before installing anything.
-- Each download also gets a signed build record (GitHub artifact
-  attestation) saying which commit and workflow built it. Check one with
+- Each download, and the SBOM, also gets a signed build record (GitHub
+  artifact attestation) saying which commit and workflow built it. Check one with
   `gh attestation verify <file> --repo DCodeAus/flockbar`.
 - The [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/DCodeAus/flockbar)
   checks the repository's security habits every week and on every change to
@@ -233,3 +241,9 @@ PowerShell's name and clicking them does nothing.
   (System Settings › Privacy & Security › Open Anyway). Developer ID signing
   and notarisation are planned.
 - Windows binaries aren't code-signed.
+- The supply-chain checks ignore one advisory: unsound code in `glib`
+  (RUSTSEC-2024-0429), which the Linux tray app's GTK libraries pull in.
+  Flockbar doesn't use the affected part, and there's no fixed version it
+  can move to yet. Notices that a library is no longer maintained are only
+  checked for the libraries Flockbar chooses directly, not for the ones
+  those bring in.
