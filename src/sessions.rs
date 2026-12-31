@@ -85,21 +85,27 @@ pub fn read_all() -> HashMap<u32, SessionFile> {
         else {
             continue;
         };
-        // The debug log (see debug.rs) names the file, never what's in it.
+        // The debug log (see debug.rs) names the file, never what's in it,
+        // and mentions each skip once, not on every refresh.
         let name = || path.file_name().unwrap_or_default().to_string_lossy();
+        let first = |reason| crate::debug::enabled() && crate::debug::first_time(pid, reason);
         // Skip anything too big (see MAX_FILE_BYTES).
         match entry.metadata() {
             Ok(m) if m.len() > MAX_FILE_BYTES => {
-                crate::debug::log!(
-                    "status files: skipped {}: too big ({} bytes, limit {MAX_FILE_BYTES})",
-                    name(),
-                    m.len()
-                );
+                if first("too big") {
+                    crate::debug::log!(
+                        "status files: skipped {}: too big ({} bytes, limit {MAX_FILE_BYTES})",
+                        name(),
+                        m.len()
+                    );
+                }
                 continue;
             }
             Ok(_) => {}
             Err(e) => {
-                crate::debug::log!("status files: skipped {}: can't look at it ({e})", name());
+                if first("metadata") {
+                    crate::debug::log!("status files: skipped {}: can't look at it ({e})", name());
+                }
                 continue;
             }
         }
@@ -108,12 +114,20 @@ pub fn read_all() -> HashMap<u32, SessionFile> {
                 Some(file) => {
                     map.insert(pid, file);
                 }
-                None => crate::debug::log!(
-                    "status files: skipped {}: not a JSON object (half-written?)",
-                    name()
-                ),
+                None => {
+                    if first("not an object") {
+                        crate::debug::log!(
+                            "status files: skipped {}: not a JSON object (half-written?)",
+                            name()
+                        );
+                    }
+                }
             },
-            Err(e) => crate::debug::log!("status files: skipped {}: unreadable ({e})", name()),
+            Err(e) => {
+                if first("unreadable") {
+                    crate::debug::log!("status files: skipped {}: unreadable ({e})", name());
+                }
+            }
         }
     }
     map

@@ -1225,7 +1225,11 @@ examples, and CI runs it.
   the terminal on Linux if started from one.
 - **The debug log** (`src/debug.rs`). `FLOCKBAR_DEBUG=1` writes timestamped
   lines to stderr; any other value that isn't off (`0`, `false`, `no`,
-  `off`, empty) is a file path, opened for appending with mode 0600. The
+  `off`, empty) is a file path, opened for appending with mode 0600 and
+  `O_NOFOLLOW` on Unix (a symlink there is refused). Writing stops at
+  `MAX_BYTES` (10 MiB, counting the file's existing size) after one "log
+  limit reached" line, and status-file skips go through
+  `debug::first_time(pid, reason)` so each is logged once. The
   setting is read once into a `OnceLock`; `debug::log!` checks it before
   formatting, so a disabled log costs one load. It records
   `procs::run_command_for` (program file name, argument count, duration,

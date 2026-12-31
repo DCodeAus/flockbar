@@ -11,9 +11,16 @@
 //!
 //! HOW TO TURN IT ON
 //!   FLOCKBAR_DEBUG=1 flockbar               lines go to stderr
-//!   FLOCKBAR_DEBUG=/tmp/fb.log flockbar     lines are added to that file
+//!   FLOCKBAR_DEBUG=~/flockbar-debug.log flockbar
+//!                                           lines are added to that file
 //!   (Unset, empty, "0", "false", "no" or "off" means off. The file is
-//!   created private to you on macOS and Linux.)
+//!   created private to you on macOS and Linux, and a symbolic link in its
+//!   place is refused, so the log can't be pointed at another file.)
+//!
+//! HOW BIG IT GETS
+//!   It stops, with a last line saying so, after about 10 MB (MAX_BYTES,
+//!   counting what was already in the file), and a status file skipped
+//!   for the same reason is mentioned once, not on every refresh.
 //!
 //! WHAT IT NEVER CONTAINS
 //!   Tokens, environment variables, conversation content, session names,
@@ -27,9 +34,11 @@
 //!   `debug::log!(...)` checks one already-worked-out flag and stops: the
 //!   message isn't even formatted.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -59,10 +68,16 @@ enum Sink {
     File(Mutex<std::fs::File>),
 }
 
+/// The most the log writes (including what an existing file already
+/// held) before it stops: enough for hours of a busy menu bar app.
+pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
+
 struct Log {
     sink: Sink,
     started: Instant,
     home: Option<String>,
+    /// Bytes written so far (an existing file's size to start with).
+    written: AtomicU64,
 }
 
 /// Worked out once, the first time anything asks. None means off.
@@ -84,7 +99,9 @@ fn open(mode: Mode) -> Option<Log> {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
+                // A new file is readable only by you, and a symbolic link
+                // in the file's place is refused rather than followed.
+                options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
             }
             match options.open(&path) {
                 Ok(f) => (Sink::File(Mutex::new(f)), None),
@@ -99,10 +116,19 @@ fn open(mode: Mode) -> Option<Log> {
             }
         }
     };
+    let already = match &sink {
+        Sink::File(f) => f
+            .lock()
+            .ok()
+            .and_then(|f| f.metadata().ok())
+            .map_or(0, |m| m.len()),
+        Sink::Stderr => 0,
+    };
     let log = Log {
         sink,
         started: Instant::now(),
         home,
+        written: AtomicU64::new(already),
     };
     // An opening line, so the log always says what wrote it, even when
     // nothing else happens (a plain `flockbar` on macOS may run no
@@ -126,11 +152,24 @@ fn open(mode: Mode) -> Option<Log> {
 
 impl Log {
     fn write_line(&self, message: &str) {
-        let line = format!(
+        let mut line = format!(
             "flockbar debug +{:.3}s {}\n",
             self.started.elapsed().as_secs_f64(),
             redact_with(message, self.home.as_deref())
         );
+        let len = line.len() as u64;
+        let before = self.written.fetch_add(len, Ordering::Relaxed);
+        match limit_state(before, len) {
+            Limit::Under => {}
+            Limit::Reached => {
+                line = format!(
+                    "flockbar debug +{:.3}s log limit reached ({} MB), nothing more is written\n",
+                    self.started.elapsed().as_secs_f64(),
+                    MAX_BYTES / (1024 * 1024)
+                );
+            }
+            Limit::Over => return,
+        }
         // A log that can't be written is dropped: it must never stop
         // Flockbar working.
         match &self.sink {
@@ -144,6 +183,44 @@ impl Log {
             }
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Limit {
+    /// Write the line.
+    Under,
+    /// This line would cross MAX_BYTES: write the "limit reached" line
+    /// instead, once.
+    Reached,
+    /// Already stopped.
+    Over,
+}
+
+/// Where a line of `len` bytes, written after `before` bytes, falls
+/// against MAX_BYTES.
+fn limit_state(before: u64, len: u64) -> Limit {
+    if before >= MAX_BYTES {
+        Limit::Over
+    } else if before + len > MAX_BYTES {
+        Limit::Reached
+    } else {
+        Limit::Under
+    }
+}
+
+/// True the first time it's asked about this process id and reason, false
+/// after that, so a status file skipped on every refresh is logged once.
+/// (Remembers up to 10,000; past that it starts again.)
+pub fn first_time(pid: u32, reason: &'static str) -> bool {
+    static SEEN: Mutex<Option<HashSet<(u32, &'static str)>>> = Mutex::new(None);
+    let Ok(mut seen) = SEEN.lock() else {
+        return true;
+    };
+    let seen = seen.get_or_insert_with(HashSet::new);
+    if seen.len() >= 10_000 {
+        seen.clear();
+    }
+    seen.insert((pid, reason))
 }
 
 /// Is the debug log on? Cheap after the first call.
@@ -210,6 +287,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_log_stops_once_at_its_size_limit() {
+        assert_eq!(limit_state(0, 100), Limit::Under);
+        assert_eq!(limit_state(MAX_BYTES - 100, 100), Limit::Under);
+        assert_eq!(limit_state(MAX_BYTES - 50, 100), Limit::Reached);
+        assert_eq!(limit_state(MAX_BYTES, 100), Limit::Over);
+        assert_eq!(limit_state(MAX_BYTES + 50, 100), Limit::Over);
+    }
+
+    #[test]
+    fn a_skip_is_reported_once_per_process_and_reason() {
+        // A pid no real test uses, so other tests can't have asked first.
+        assert!(first_time(4_000_000_001, "too big"));
+        assert!(!first_time(4_000_000_001, "too big"));
+        assert!(first_time(4_000_000_001, "unreadable"));
+        assert!(first_time(4_000_000_002, "too big"));
+    }
+
+    #[test]
     fn the_setting_is_read_strictly() {
         for off in [
             None,
@@ -225,8 +320,8 @@ mod tests {
             assert_eq!(mode_from(Some(OsStr::new(on))), Mode::Stderr, "{on}");
         }
         assert_eq!(
-            mode_from(Some(OsStr::new("/tmp/fb.log"))),
-            Mode::File(PathBuf::from("/tmp/fb.log"))
+            mode_from(Some(OsStr::new("/home/sam/flockbar-debug.log"))),
+            Mode::File(PathBuf::from("/home/sam/flockbar-debug.log"))
         );
     }
 

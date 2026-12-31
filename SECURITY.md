@@ -180,7 +180,10 @@ the files; **Clear timeline** deletes them (only files named like
 **What the debug log contains** (off unless you set `FLOCKBAR_DEBUG`):
 with `FLOCKBAR_DEBUG=1` both programs write extra lines to stderr, and with
 `FLOCKBAR_DEBUG=/path/to/file.log` they add them to that file instead
-(created readable only by you on macOS and Linux). Each line is one of:
+(created readable only by you on macOS and Linux; if a symbolic link is in
+the file's place, it's refused rather than followed). It stops after about
+10 MB, with a last line saying so, and a status file skipped for the same
+reason is mentioned once rather than on every refresh. Each line is one of:
 an outside tool Flockbar ran (its program name, how many arguments it was
 given, how long it took and its exit status, or that it timed out or isn't
 installed; for Docker, which `docker` subcommand, never its arguments,

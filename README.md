@@ -343,7 +343,7 @@ problem privately.
 - **Still stuck**: run it again with the debug log on and attach what it
   prints: `FLOCKBAR_DEBUG=1 flockbar` (PowerShell:
   `$env:FLOCKBAR_DEBUG=1; flockbar`). For the menu bar / tray app, give a
-  file instead, e.g. `FLOCKBAR_DEBUG=/tmp/flockbar.log`, and start the app
+  file instead, e.g. `FLOCKBAR_DEBUG=~/flockbar-debug.log`, and start the app
   from a terminal. It lists the tools Flockbar ran and the files it skipped,
   never conversation content; see [SECURITY.md](SECURITY.md) for exactly
   what's in it. Unset it when you're done: the app adds to the file on

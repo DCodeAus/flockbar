@@ -275,9 +275,9 @@ fn take(
         let file = if agent.id == "claude" {
             files.get(&p.pid).filter(|f| {
                 let ok = sessions::belongs_to(f, now_secs, p.elapsed);
-                if !ok {
-                    // For the debug log (see debug.rs): the file name
-                    // is the process id, so it's no secret.
+                if !ok && crate::debug::enabled() && crate::debug::first_time(p.pid, "reused") {
+                    // For the debug log (see debug.rs), once per process:
+                    // the file name is the process id, so it's no secret.
                     crate::debug::log!(
                         "status files: ignored {}.json: it says its session started {} s \
                              away from when its process did, so the process id was reused",
