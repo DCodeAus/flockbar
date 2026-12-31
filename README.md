@@ -377,6 +377,7 @@ Applications to the Bin.
 Help is welcome. Pick the guide that fits:
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): setting up, the checks to run, and the house rules.
+- [AGENTS.md](AGENTS.md): the rules, commands and pitfalls in brief, for anyone working with an AI coding agent.
 - [Onboarding](docs/ONBOARDING.md): new to Rust or this codebase? From clone to your first change, fast.
 - [Architecture](docs/ARCHITECTURE.md): the engineer's deep dive into how every part fits together.
 - [How it works](docs/HOW-IT-WORKS.md): a plain-English tour for anyone curious.

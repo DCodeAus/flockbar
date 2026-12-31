@@ -12,6 +12,8 @@ release on GitHub also lists the pull requests it includes.
 
 ### Added
 
+- `AGENTS.md`: the project's rules, commands and pitfalls in one short
+  file that AI coding agents read before working on Flockbar.
 - Claude Code's newer `waiting` status (a session blocked until you
   answer, at a permission prompt, say) is shown as its own state: bold
   magenta in the table and counted in its footer ("1 waiting"), marked ◐

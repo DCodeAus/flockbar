@@ -20,6 +20,9 @@ a choice like that yourself.
 
 For engineers: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+Working with an AI coding agent? It will read [AGENTS.md](AGENTS.md); keep
+it in step with this file.
+
 How fast it is, what the cost depends on and how to measure it
 (`cargo bench`) are in **[Performance](docs/PERFORMANCE.md)**.
 
