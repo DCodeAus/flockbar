@@ -12,6 +12,7 @@
 //!   usage.rs     CPU, GPU and memory per session and for the machine, battery, heat
 //!   models.rs    local model servers (LM Studio, Ollama, llama.cpp)
 //!   containers.rs  sessions inside Docker containers, if Docker is running
+//!   schedule.rs  how often the menu app and --watch take each kind of reading
 //!   project.rs   which project (git repository) each session is working in
 //!   helpers.rs   helper agents: sessions started by another session
 //!   waiting.rs   noticing when an agent finishes and is waiting for you
@@ -48,6 +49,7 @@ pub mod models;
 pub mod paths;
 pub mod procs;
 pub mod project;
+pub mod schedule;
 pub mod session_link;
 pub mod sessions;
 pub mod table;
@@ -58,7 +60,7 @@ pub mod waiting;
 
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// One running session.
 #[derive(Serialize, Clone, Debug)]
@@ -107,8 +109,9 @@ pub struct Session {
 /// `only` limits it to one tool, e.g. Some("claude").
 ///
 /// This takes a fresh CPU reading (a fifth of a second). Programs that
-/// refresh repeatedly should keep a `usage::Sampler` and use
-/// `collect_with` instead, so CPU is measured over the time between calls.
+/// refresh repeatedly should keep a `Refresher` (or at least a
+/// `usage::Sampler` for `collect_with`) instead, so CPU is measured over the
+/// time between calls.
 pub fn collect(only: Option<&str>) -> Vec<Session> {
     collect_with(only, &mut usage::Sampler::new())
 }
@@ -126,8 +129,115 @@ pub struct Snapshot {
     pub machine: usage::Machine,
 }
 
-/// Take a full snapshot, using (and updating) the given sampler.
+/// Take a full snapshot, using (and updating) the given sampler. Every
+/// reading is taken fresh, which suits a one-off run (`flockbar`,
+/// `--json`, `doctor`). Programs that refresh over and over use a
+/// `Refresher`, which takes the slower readings less often.
 pub fn snapshot(only: Option<&str>, sampler: &mut usage::Sampler) -> Snapshot {
+    take(only, sampler, None, Instant::now())
+}
+
+/// Keeps everything needed between refreshes for programs that refresh
+/// over and over (the menu bar app and `flockbar --watch`): the CPU
+/// sampler, and the slower readings with when they were taken. Sessions
+/// are found afresh every time; the rest follows schedule.rs.
+#[derive(Default)]
+pub struct Refresher {
+    sampler: usage::Sampler,
+    kept: Kept,
+}
+
+impl Refresher {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Make every reading due, so the next snapshot takes them all again
+    /// (the menu's "Refresh now"). Model servers are still asked in the
+    /// background: a new round starts at once, unless one is under way.
+    pub fn take_all_next(&mut self) {
+        self.kept.slow.expire();
+        self.kept.docker.expire();
+        self.kept.models.last = None;
+    }
+
+    /// Take a snapshot: sessions fresh, other readings when they're due.
+    /// Never waits for a model server (see `ModelAnswers`).
+    pub fn snapshot(&mut self, only: Option<&str>) -> Snapshot {
+        take(
+            only,
+            &mut self.sampler,
+            Some(&mut self.kept),
+            Instant::now(),
+        )
+    }
+}
+
+/// The readings a `Refresher` keeps between refreshes.
+#[derive(Default)]
+struct Kept {
+    slow: schedule::Cached<usage::SlowReadings>,
+    /// Every session in Docker containers, whatever `only` says (it's
+    /// applied each time they're used).
+    docker: schedule::Cached<Vec<Session>>,
+    models: ModelAnswers,
+}
+
+/// Local model servers' answers, asked on a background thread so a slow or
+/// stuck server never holds up a refresh. Each refresh shows the latest
+/// answers; a server seen for the first time shows "checking" until its
+/// answer arrives (normally by the next refresh).
+#[derive(Default)]
+struct ModelAnswers {
+    answers: HashMap<models::Key, models::Answer>,
+    /// The round of asks under way, if any: which servers, and the thread.
+    asking: Option<(
+        Vec<models::Key>,
+        std::thread::JoinHandle<Vec<models::Answer>>,
+    )>,
+    /// When the last round started.
+    last: Option<Instant>,
+}
+
+impl ModelAnswers {
+    /// Pick up finished answers, start a new round if one is due (or a new
+    /// server has appeared), and forget servers that have gone. Returns
+    /// each server's answer, in the same order as `found`.
+    fn update(&mut self, found: &[models::Found], now: Instant) -> Vec<Option<models::Answer>> {
+        if self.asking.as_ref().is_some_and(|(_, t)| t.is_finished()) {
+            if let Some((keys, thread)) = self.asking.take() {
+                let answers = thread
+                    .join()
+                    .unwrap_or_else(|_| vec![Err("couldn't ask".into()); keys.len()]);
+                self.answers = keys.into_iter().zip(answers).collect();
+            }
+        }
+        let keys: Vec<models::Key> = found.iter().map(models::Found::key).collect();
+        let new_server = keys.iter().any(|k| !self.answers.contains_key(k));
+        // Only one round at a time: if a server is stuck, its thread ends
+        // at its time limits, and no more pile up meanwhile.
+        if self.asking.is_none()
+            && !found.is_empty()
+            && (new_server || schedule::due(self.last, schedule::MODELS_EVERY, now))
+        {
+            let list = found.to_vec();
+            let thread = std::thread::spawn(move || models::ask_all(&list));
+            self.asking = Some((keys.clone(), thread));
+            self.last = Some(now);
+        }
+        self.answers.retain(|k, _| keys.contains(k));
+        keys.iter().map(|k| self.answers.get(k).cloned()).collect()
+    }
+}
+
+/// A snapshot, with every reading fresh (`kept` None) or the slower ones
+/// taken from `kept` when they aren't due (see schedule.rs).
+fn take(
+    only: Option<&str>,
+    sampler: &mut usage::Sampler,
+    mut kept: Option<&mut Kept>,
+    now: Instant,
+) -> Snapshot {
     sampler.sample();
     let procs = procs::read_process_table();
     // Who started whom, for adding up each session's child processes.
@@ -138,7 +248,7 @@ pub fn snapshot(only: Option<&str>, sampler: &mut usage::Sampler) -> Snapshot {
     let by_pid: HashMap<u32, &procs::Proc> = procs.iter().map(|p| (p.pid, p)).collect();
     let files = sessions::read_all();
     let tmux = host::tmux_panes();
-    let now = SystemTime::now()
+    let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
@@ -156,7 +266,7 @@ pub fn snapshot(only: Option<&str>, sampler: &mut usage::Sampler) -> Snapshot {
         let file = if agent.id == "claude" {
             files
                 .get(&p.pid)
-                .filter(|f| sessions::belongs_to(f, now, p.elapsed))
+                .filter(|f| sessions::belongs_to(f, now_secs, p.elapsed))
         } else {
             None
         };
@@ -175,6 +285,9 @@ pub fn snapshot(only: Option<&str>, sampler: &mut usage::Sampler) -> Snapshot {
         found.push((p, agent, file));
     }
 
+    // Any AI session at all on this computer, before `--agent` narrows
+    // it: with none, the machine readings can wait longer.
+    let mut session_count = found.len();
     // Which sessions were started by another one (see helpers.rs).
     let pids: Vec<u32> = found.iter().map(|(p, _, _)| p.pid).collect();
     let parents = helpers::find_parents(&pids, &by_pid);
@@ -218,21 +331,174 @@ pub fn snapshot(only: Option<&str>, sampler: &mut usage::Sampler) -> Snapshot {
     // Then sessions inside Docker containers, which this computer's own
     // process list can't see on macOS and Windows (Docker runs them in a
     // Linux virtual machine). Nothing is added if Docker isn't running.
+    // A Refresher asks Docker every 30 seconds and keeps the list between.
+    let in_docker = match kept.as_deref_mut() {
+        Some(k) => {
+            let list = k
+                .docker
+                .get(schedule::DOCKER_EVERY, now, || containers::sessions(None))
+                .clone();
+            aged(list, k.docker.age(now))
+        }
+        None => containers::sessions(None),
+    };
+    session_count += in_docker.len();
     // On Linux, Docker's containers are ordinary processes here too, so a
     // session already found above (same process id, same tool) is
     // left out rather than listed twice.
-    out.extend(containers::sessions(only).into_iter().filter(|c| {
+    out.extend(in_docker.into_iter().filter(|c| {
+        let wanted = only.is_none_or(|o| o.eq_ignore_ascii_case(&c.agent));
         let already_listed = by_pid
             .get(&c.pid)
             .is_some_and(|p| agents::identify(p).is_some_and(|a| a.id == c.agent));
-        !already_listed
+        wanted && !already_listed
     }));
     // Each helper straight after its parent (see helpers.rs).
     let out = helpers::order(out);
 
+    // Local model servers: found in the process list every time, with fresh
+    // CPU and memory. A Refresher takes their loaded models from its
+    // background asks; a one-off run asks them now.
+    let servers = models::servers(&procs, &by_pid, &children);
+    let answers = match kept.as_deref_mut() {
+        Some(k) => k.models.update(&servers, now),
+        None => models::ask_all(&servers).into_iter().map(Some).collect(),
+    };
+    let models = models::rows(&servers, answers, &children, sampler);
+
+    // GPU, battery, heat and memory pressure: every 15 seconds for a
+    // Refresher (60 with no sessions), fresh for a one-off run.
+    let slow = match kept {
+        Some(k) => k
+            .slow
+            .get(
+                schedule::machine_every(session_count),
+                now,
+                usage::SlowReadings::read,
+            )
+            .clone(),
+        None => usage::SlowReadings::read(),
+    };
+
     Snapshot {
-        models: models::find(&procs, &by_pid, &children, sampler),
-        machine: sampler.machine(),
+        models,
+        machine: sampler.machine_with(slow),
         sessions: out,
+    }
+}
+
+/// Sessions kept from an earlier refresh, with their running time moved on
+/// by `age` (how long ago they were read). A running time of 0 means Docker
+/// didn't say, so it's left at 0.
+fn aged(list: Vec<Session>, age: Duration) -> Vec<Session> {
+    list.into_iter()
+        .map(|mut s| {
+            if s.uptime_secs > 0 {
+                s.uptime_secs += age.as_secs();
+            }
+            s
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found_none() -> Vec<models::Found> {
+        Vec::new()
+    }
+
+    #[test]
+    fn kept_container_sessions_age() {
+        let mut s = helpers::tests::session(7, None);
+        s.uptime_secs = 100;
+        let mut unknown = s.clone();
+        unknown.uptime_secs = 0;
+        let aged = aged(vec![s, unknown], Duration::from_secs(12));
+        assert_eq!(aged[0].uptime_secs, 112);
+        assert_eq!(aged[1].uptime_secs, 0);
+    }
+
+    /// A llama.cpp server on a port nothing listens on: asking it is quick
+    /// and gives a reason ("not answering") rather than models.
+    fn quiet_server() -> Vec<models::Found> {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .map(|a| a.port())
+            .unwrap_or(9);
+        let procs = vec![procs::Proc {
+            pid: u32::MAX - 7,
+            ppid: 1,
+            tty: None,
+            elapsed: 60,
+            name: "llama-server".into(),
+            exe: "/usr/local/bin/llama-server".into(),
+            args: format!("llama-server --port {port}"),
+        }];
+        let by_pid = procs.iter().map(|p| (p.pid, p)).collect();
+        models::servers(&procs, &by_pid, &HashMap::new())
+    }
+
+    fn wait_for_round(m: &ModelAnswers) {
+        for _ in 0..200 {
+            if m.asking.as_ref().is_none_or(|(_, t)| t.is_finished()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the model servers were never answered");
+    }
+
+    #[test]
+    fn model_servers_are_asked_in_the_background_on_schedule() {
+        let found = quiet_server();
+        assert_eq!(found.len(), 1);
+        let mut m = ModelAnswers::default();
+        let t0 = Instant::now();
+
+        // A new server: asked straight away, on another thread, so the
+        // refresh doesn't wait and shows it as not yet answered.
+        let started = Instant::now();
+        assert!(matches!(m.update(&found, t0)[..], [None]));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(m.asking.is_some());
+
+        // Once the answer is in, later refreshes show it without asking
+        // again until MODELS_EVERY has passed.
+        wait_for_round(&m);
+        let t1 = t0 + Duration::from_secs(3);
+        assert!(matches!(m.update(&found, t1)[..], [Some(Err(_))]));
+        assert!(m.asking.is_none());
+        assert!(matches!(m.update(&found, t1)[..], [Some(Err(_))]));
+        assert!(m.asking.is_none());
+
+        // Due again: a new round starts, and the last answer is shown
+        // meanwhile.
+        let t2 = t0 + schedule::MODELS_EVERY;
+        assert!(matches!(m.update(&found, t2)[..], [Some(Err(_))]));
+        assert!(m.asking.is_some());
+
+        // "Refresh now": asked again straight away once the round is in.
+        wait_for_round(&m);
+        let t3 = t2 + Duration::from_secs(3);
+        assert!(matches!(m.update(&found, t3)[..], [Some(Err(_))]));
+        assert!(m.asking.is_none());
+        m.last = None;
+        assert!(matches!(m.update(&found, t3)[..], [Some(Err(_))]));
+        assert!(m.asking.is_some());
+
+        // The server goes away: its answer is forgotten.
+        wait_for_round(&m);
+        assert!(m.update(&[], t2).is_empty());
+        assert!(m.answers.is_empty());
+    }
+
+    #[test]
+    fn no_model_servers_means_no_asking() {
+        let mut m = ModelAnswers::default();
+        assert!(m.update(&found_none(), Instant::now()).is_empty());
+        assert!(m.asking.is_none());
+        assert!(m.last.is_none());
     }
 }

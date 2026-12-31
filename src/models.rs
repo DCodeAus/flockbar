@@ -125,15 +125,55 @@ fn classify(p: &Proc) -> Option<Kind> {
 }
 
 /// Find every running model server, with its usage and loaded models.
+/// The servers are asked at the same time, each on its own short-lived
+/// thread, so the slowest one (not the total) decides how long this takes.
 pub fn find(
     procs: &[Proc],
     by_pid: &HashMap<u32, &Proc>,
     children: &HashMap<u32, Vec<u32>>,
     sampler: &Sampler,
 ) -> Vec<ModelServer> {
+    let found = servers(procs, by_pid, children);
+    let answers = ask_all(&found).into_iter().map(Some).collect();
+    rows(&found, answers, children, sampler)
+}
+
+/// A model server found in the process list, with what's needed to ask it
+/// which models it has loaded. Everything is owned, so the asking can
+/// happen on another thread (see lib.rs's `Refresher`).
+#[derive(Clone, Debug)]
+pub(crate) struct Found {
+    kind: Kind,
+    proc: Proc,
+    /// The server and every process it started: the only processes
+    /// allowed to be listening on the port we ask.
+    tree: HashSet<u32>,
+}
+
+/// What asking a server gives: its loaded models, or why they're unknown.
+pub(crate) type Answer = Result<Vec<LoadedModel>, String>;
+
+/// Which server a `Found` is, for keeping its answer between refreshes:
+/// its process id and kind.
+pub(crate) type Key = (u32, &'static str);
+
+impl Found {
+    pub(crate) fn key(&self) -> Key {
+        (self.proc.pid, self.kind.id())
+    }
+}
+
+/// Why the models are unknown while a new server is still being asked
+/// (menu bar app and `--watch` only; a one-off run waits for the answer).
+pub(crate) const CHECKING: &str = "checking";
+
+/// Every running model server in the process list. Quick: nothing is asked.
+pub(crate) fn servers(
+    procs: &[Proc],
+    by_pid: &HashMap<u32, &Proc>,
+    children: &HashMap<u32, Vec<u32>>,
+) -> Vec<Found> {
     let mut out = Vec::new();
-    // Who listens on which port, looked up at most once per refresh.
-    let ports = Ports::default();
     for p in procs {
         let Some(kind) = classify(p) else { continue };
         // A llama-server started by Ollama or LM Studio is part of that
@@ -142,30 +182,79 @@ pub fn find(
         if (kind == Kind::LlamaCpp || p.name == "llmster") && has_server_ancestor(p, by_pid) {
             continue;
         }
-        // The server and every process it started: the only processes
-        // allowed to be listening on the port we ask. LM Studio's app and
-        // its background server (llmster) share port 1234, and either may
-        // be the one holding it, so for LM Studio all of its processes
-        // count.
+        // LM Studio's app and its background server (llmster) share port
+        // 1234, and either may be the one holding it, so for LM Studio all
+        // of its processes count.
         let mut tree: HashSet<u32> = HashSet::new();
         for q in procs {
             if q.pid == p.pid || (kind == Kind::LmStudio && classify(q) == Some(Kind::LmStudio)) {
                 tree.extend(crate::usage::tree_pids(q.pid, children, &HashSet::new()));
             }
         }
-        let (models, note) = match ask(kind, p, &tree, &ports) {
-            Ok(m) => (Some(m), None),
-            Err(why) => (None, Some(why)),
-        };
-        out.push(ModelServer {
-            kind: kind.id().into(),
-            name: kind.name().into(),
-            pid: p.pid,
-            usage: sampler.tree(p.pid, children),
-            models,
-            note,
+        out.push(Found {
+            kind,
+            proc: p.clone(),
+            tree,
         });
     }
+    out
+}
+
+/// Ask each server which models it has loaded, all at once (one thread
+/// per server). Each ask is bounded by its own time limits (`get` and
+/// TOOL_LIMIT), so this takes as long as the slowest server, at most a
+/// few seconds. The answers are in the same order as `found`.
+pub(crate) fn ask_all(found: &[Found]) -> Vec<Answer> {
+    // Who listens on which port, looked up at most once for all of them.
+    let ports = Ports::default();
+    if found.len() <= 1 {
+        return found
+            .iter()
+            .map(|f| ask(f.kind, &f.proc, &f.tree, &ports))
+            .collect();
+    }
+    std::thread::scope(|scope| {
+        let asks: Vec<_> = found
+            .iter()
+            .map(|f| {
+                let ports = &ports;
+                scope.spawn(move || ask(f.kind, &f.proc, &f.tree, ports))
+            })
+            .collect();
+        asks.into_iter()
+            .map(|a| a.join().unwrap_or_else(|_| Err("couldn't ask".into())))
+            .collect()
+    })
+}
+
+/// The rows to show: each server's usage, fresh from `sampler`, and its
+/// answer (None: not asked yet, shown as "checking"). `answers` is in the
+/// same order as `found`.
+pub(crate) fn rows(
+    found: &[Found],
+    answers: Vec<Option<Answer>>,
+    children: &HashMap<u32, Vec<u32>>,
+    sampler: &Sampler,
+) -> Vec<ModelServer> {
+    let mut out: Vec<ModelServer> = found
+        .iter()
+        .zip(answers)
+        .map(|(f, answer)| {
+            let (models, note) = match answer {
+                Some(Ok(m)) => (Some(m), None),
+                Some(Err(why)) => (None, Some(why)),
+                None => (None, Some(CHECKING.into())),
+            };
+            ModelServer {
+                kind: f.kind.id().into(),
+                name: f.kind.name().into(),
+                pid: f.proc.pid,
+                usage: sampler.tree(f.proc.pid, children),
+                models,
+                note,
+            }
+        })
+        .collect();
     out.sort_by_key(|s| (s.name.clone(), s.pid));
     out
 }
@@ -199,8 +288,9 @@ const UNCHECKED: &str = "couldn't check who owns the port";
 /// requests). If the server quit in exactly that gap and another program
 /// grabbed the port, that program would be asked instead. The worst it
 /// could do is show made-up model names (every reply is cleaned before
-/// it's shown, and nothing is sent but a plain GET), and the next refresh
-/// checks again. Closing the gap completely would mean asking the
+/// it's shown, and nothing is sent but a plain GET), and the next ask
+/// checks again (the next one-off run, or within 15 seconds in the menu
+/// bar app and `--watch`; see schedule.rs). Closing the gap completely would mean asking the
 /// operating system who owns the very connection we opened, which needs a
 /// different tool on each system, so it's left as is.
 fn ask(
@@ -299,7 +389,8 @@ fn lmstudio_models(
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 const TOOL_LIMIT: Duration = Duration::from_secs(2);
 
-/// Looks up who is listening on local ports. Made once per refresh:
+/// Looks up who is listening on local ports. Made once per round of asks
+/// and shared by the servers' threads (hence the OnceLock):
 /// Windows' netstat lists every port in one go, and Linux's socket tables
 /// are read once, so several ports cost the same as one. (macOS asks
 /// lsof about each port, which is quick.)
@@ -308,7 +399,7 @@ struct Ports {
     /// netstat's output (Windows) or the socket tables (Linux), once
     /// read. None inside means they couldn't be read.
     #[cfg(any(windows, target_os = "linux"))]
-    table: std::cell::OnceCell<Option<String>>,
+    table: std::sync::OnceLock<Option<String>>,
 }
 
 impl Ports {
@@ -785,6 +876,7 @@ pub fn describe(s: &ModelServer) -> String {
             })
             .collect::<Vec<_>>()
             .join(", "),
+        (None, Some(why)) if why == CHECKING => "checking models".to_string(),
         (None, Some(why)) => format!("models unknown ({})", safe_text(why)),
         (None, None) => "models unknown".to_string(),
     };
@@ -1035,6 +1127,11 @@ mod tests {
         assert_eq!(
             describe(&s),
             "LM Studio · models unknown (server off) · CPU 4% · 21.3 GB"
+        );
+        s.note = Some(CHECKING.into());
+        assert_eq!(
+            describe(&s),
+            "LM Studio · checking models · CPU 4% · 21.3 GB"
         );
         s.models = Some(vec![]);
         assert!(describe(&s).contains("no model loaded"));

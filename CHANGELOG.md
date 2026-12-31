@@ -89,6 +89,16 @@ release on GitHub also lists the pull requests it includes.
   `flockbar`. Grouping sessions by project and laying out the menu no
   longer slow down sharply with many sessions (the menu is about 7 times
   faster with 200).
+- The menu bar / tray app and `flockbar --watch` take each kind of
+  reading on its own schedule. Sessions still refresh every 3 seconds (2
+  for `--watch`), but the GPU, battery, heat and memory pressure are read
+  every 15 seconds (60 when no AI session is running), Docker's containers
+  every 30 seconds, and local model servers are asked on a background
+  thread every 15 seconds, so a slow model server no longer holds up the
+  session list. That cuts the CPU used by the commands the menu bar app
+  starts by about 60%. **Refresh now** still takes every reading again,
+  and a one-off `flockbar`, `--json` or `doctor` still takes every reading
+  fresh (and now asks model servers all at once).
 - The command-line table's "busy" and "idle" counts (in the footer and the
   `--by-project` headings) now count only sessions you started, like the
   menu bar; helper agents are shown separately as "(N helpers)".
