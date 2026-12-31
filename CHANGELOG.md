@@ -83,6 +83,14 @@ release on GitHub also lists the pull requests it includes.
   the menu instead.
 - CI reports one "CI passed" result for each pull request, and a pull
   request that only changes documentation skips the build and tests.
+- New icon: a kelpie (the Australian working sheepdog) herding three
+  terminal windows, with a simpler version for small sizes so it stays
+  clear at 16 to 64 pixels. It's used for the Mac app, the Linux app list,
+  the website and the social preview. The menu bar / tray glyph is
+  unchanged. The icon is now drawn by `scripts/make-icon.py`.
+- New tagline in the README, on the website and in the Homebrew cask:
+  "Flockbar herds your AI coding agents: who's busy, who's waiting on you,
+  and how hard your computer is working."
 
 ### Fixed
 
@@ -142,6 +150,20 @@ release on GitHub also lists the pull requests it includes.
 - The menu bar / tray app no longer closes its open menu when a "couldn't
   jump" note expires, and its "Open at login" check, Linux notifications
   and Windows notifications can no longer hang: each has a time limit.
+- `flockbar --help` (and each command's help) is up to date: it explains
+  the `waiting` status, what the footer and `--by-project` headings count,
+  `--folder`, that `--interval` is at least half a second, what `focus`
+  does with tmux and helper agents, that `today` only reads the tray app's
+  timeline, and what `uninstall` removes.
+- `flockbar today` lines up its columns when a session or project name has
+  Chinese, Japanese or Korean characters or emoji, and shortens long names
+  with "…".
+- The `--by-project` headings count sessions waiting for you ("1 waiting"),
+  like the footer.
+- The Today timeline no longer hides a session whose first state of the day
+  was `waiting` (the app was opened, or midnight passed, while it sat at a
+  prompt): its waiting time counts, that prompt counts as a turn, and any
+  session that was busy or waited is shown.
 
 ### Security
 

@@ -171,8 +171,8 @@ pub const TODAY_MAX: usize = 10;
 
 /// The "Today" submenu's lines, from the optional timeline's totals (see
 /// timeline.rs): the busiest sessions first, up to TODAY_MAX, e.g. "Add
-/// login page: busy 1h 20m, waited 25m, 6 turns". Only sessions that did
-/// at least one turn; a placeholder line when there are none yet. All
+/// login page: busy 1h 20m, waited 25m, 6 turns". Only sessions that took
+/// a turn, were busy or waited (see timeline::worth_showing); a placeholder line when there are none yet. All
 /// greyed out (for reading, not clicking), and cleaned of control
 /// characters like every other line.
 pub fn today_lines(summaries: Vec<crate::timeline::Summary>) -> Vec<Line> {
@@ -783,9 +783,13 @@ mod tests {
             last_seen: 0,
         };
         assert_eq!(today_lines(vec![])[0].text, "Nothing recorded yet today");
-        // A session with no turns (a tool that doesn't report busy) is
-        // left out.
-        assert_eq!(today_lines(vec![sum("q", 0, 0)])[0].key, "today:none");
+        // A session with no turns and no busy or waiting time (a tool
+        // that doesn't report busy) is left out.
+        let quiet = Summary {
+            waiting_secs: 0,
+            ..sum("q", 0, 0)
+        };
+        assert_eq!(today_lines(vec![quiet])[0].key, "today:none");
         let many: Vec<Summary> = (0..12).map(|i| sum(&i.to_string(), 600, 1)).collect();
         let l = today_lines(many);
         assert_eq!(l.len(), TODAY_MAX + 1);

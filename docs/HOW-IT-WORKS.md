@@ -706,8 +706,12 @@ same code for steps 1–7. What's different is how it runs:
   installed, it shows under System Settings › General › Login Items, and if
   macOS wants you to approve it the menu item says so.
 - **The app icon** (`assets/AppIcon.icns`) is drawn by
-  `scripts/make-icon.swift` (a plum tile, a rose `>_` prompt and an orange
-  busy light) and packed by `scripts/make-icon.sh`.
+  `scripts/make-icon.py` (a plum tile with a rose kelpie herding three
+  terminal windows, the top one with an orange busy light; a simpler
+  version with one window for 64 pixels and under) and packed by
+  `scripts/make-icon.sh`, which also writes the PNGs the Linux download
+  and the website use. The menu bar / tray glyph is separate: a small
+  `>_` drawn in `src/bin/menu/icon.rs`.
 - **System font.** Menus are drawn by macOS, so they use the system font,
   not your terminal's font or colours.
 
@@ -934,7 +938,7 @@ a vulnerability.
 | [`scripts/smoke-test.sh`](../scripts/smoke-test.sh) / [`.ps1`](../scripts/smoke-test.ps1) | End-to-end checks (twins) |
 | [`scripts/linux-test-in-docker.sh`](../scripts/linux-test-in-docker.sh) | Runs the Linux build and checks in a Docker container, from a Mac |
 | [`scripts/build-macos-app.sh`](../scripts/build-macos-app.sh) | Builds the menu bar `.app` and `.dmg` |
-| [`scripts/make-icon.swift`](../scripts/make-icon.swift) / [`make-icon.sh`](../scripts/make-icon.sh) | Draws the app icon and packs `assets/AppIcon.icns` |
+| [`scripts/make-icon.py`](../scripts/make-icon.py) / [`make-icon.sh`](../scripts/make-icon.sh) | Draws the app icon at every size and packs `assets/AppIcon.icns` |
 | [`scripts/next-version.sh`](../scripts/next-version.sh) / [`test-next-version.sh`](../scripts/test-next-version.sh) | Picks the next release's version number, and checks it picks right |
 | [`scripts/check-docs.sh`](../scripts/check-docs.sh) | Checks the docs' links, file paths and `flockbar` options still match the code |
 | [`scripts/make-cask.sh`](../scripts/make-cask.sh) | Writes the Homebrew cask for each release |

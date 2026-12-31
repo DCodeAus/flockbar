@@ -330,15 +330,17 @@ mod tests {
 }
 
 /// Property tests: proptest makes up hundreds of random histories
-/// (sessions appearing, going busy, idle, unreadable and away, at random
-/// times) and checks the watcher against a simple model of the rules: a
-/// notification exactly when a session that was busy for at least the
-/// minimum time goes idle, and never otherwise.
+/// (sessions appearing, going busy, waiting, idle, unreadable and away, at
+/// random times) and checks the watcher against a simple model of the
+/// rules: a notification exactly when a session that was busy for at least
+/// the minimum time goes idle (time spent waiting counts as part of the
+/// turn), or when a session starts waiting and hasn't already been told
+/// about since it last left "waiting"; never otherwise.
 #[cfg(test)]
 mod props {
     use super::*;
     use proptest::prelude::*;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     fn session(pid: u32, id: &str, status: &str) -> Session {
         Session {
@@ -366,7 +368,12 @@ mod props {
     /// One refresh: seconds since the last one, and what each of three
     /// sessions looks like (None = not running).
     fn refresh() -> impl Strategy<Value = (u64, [Option<&'static str>; 3])> {
-        let status = proptest::option::of(prop_oneof![Just("busy"), Just("idle"), Just("?")]);
+        let status = proptest::option::of(prop_oneof![
+            Just("busy"),
+            Just("idle"),
+            Just("waiting"),
+            Just("?")
+        ]);
         (0u64..40, [status.clone(), status.clone(), status])
     }
 
@@ -380,8 +387,10 @@ mod props {
             // only by its pid.
             let ids = ["s-0", "s-1", ""];
             let mut w = Watcher::new(min);
-            // The model: when each session (by index) was first seen busy.
+            // The model: when each session (by index) was first seen busy,
+            // and which ones have been told about for waiting.
             let mut since: HashMap<usize, u64> = HashMap::new();
+            let mut told: HashSet<usize> = HashSet::new();
             let mut now = 1_000;
             for (step, statuses) in history {
                 now += step;
@@ -393,9 +402,15 @@ mod props {
                 let mut want: Vec<u32> = Vec::new();
                 for (i, s) in statuses.iter().enumerate() {
                     match s {
-                        None => { since.remove(&i); }
-                        Some("busy") => { since.entry(i).or_insert(now); }
+                        None => { since.remove(&i); told.remove(&i); }
+                        // Once per stretch of waiting; the turn's start
+                        // time is kept, as the turn isn't over.
+                        Some("waiting") => {
+                            if told.insert(i) { want.push(100 + i as u32); }
+                        }
+                        Some("busy") => { told.remove(&i); since.entry(i).or_insert(now); }
                         Some("idle") => {
+                            told.remove(&i);
                             if let Some(t) = since.remove(&i) {
                                 if now - t >= min { want.push(100 + i as u32); }
                             }

@@ -301,16 +301,21 @@ fn render_with(
 }
 
 /// The heading above one project's rows in `render_by_project`:
-/// "flockbar · ~/code/flockbar · 2 sessions · 1 busy". The folder is left
+/// "flockbar · ~/code/flockbar · 2 sessions · 1 busy", or "... · 3 sessions
+/// · 1 waiting · 1 busy" when any are waiting for you. The folder is left
 /// out when it isn't known. Counted like the footer: helpers are
-/// mentioned separately and aren't counted as busy.
+/// mentioned separately and aren't counted as busy or waiting.
 fn project_heading(g: &crate::project::Group) -> String {
     // A project's helpers are always grouped with the session that
     // started them (see project::group), so counting just this group's
     // sessions finds the same helpers as counting them all.
     let own: Vec<crate::Session> = g.sessions.iter().map(|s| (*s).clone()).collect();
+    let waiting = match crate::menu_layout::waiting_count(&own) {
+        0 => String::new(),
+        n => format!(" · {n} waiting"),
+    };
     let count = format!(
-        "{} · {} busy",
+        "{}{waiting} · {} busy",
         crate::helpers::session_words(&own),
         crate::menu_layout::busy_count(&own)
     );
@@ -320,6 +325,46 @@ fn project_heading(g: &crate::project::Group) -> String {
     } else {
         format!("{name} · {} · {count}", safe_text(&tilde(g.dir)))
     }
+}
+
+/// The table `flockbar today` prints: a header, then one row per session
+/// in the timeline summary. Columns are sized by terminal width (see
+/// `width_of`), not by counting characters, so a session or project named
+/// in Chinese or with an emoji still lines up. Long names are shortened
+/// with "…" (session to 40 columns, project to 24).
+pub fn today_lines(shown: &[crate::timeline::Summary]) -> Vec<String> {
+    use crate::timeline;
+    let head = [
+        "SESSION", "PROJECT", "BUSY", "WAITED", "TURNS", "FIRST", "LAST",
+    ]
+    .map(String::from);
+    let rows: Vec<[String; 7]> = shown
+        .iter()
+        .map(|s| {
+            [
+                cut_right(&safe_text(&timeline::label(s)), 40),
+                cut_right(&safe_text(&s.project), 24),
+                timeline::duration(s.busy_secs),
+                timeline::duration(s.waiting_secs),
+                s.turns.to_string(),
+                timeline::clock(s.first_seen),
+                timeline::clock(s.last_seen),
+            ]
+        })
+        .collect();
+    let widths: Vec<usize> = (0..head.len())
+        .map(|i| {
+            rows.iter()
+                .map(|r| width_of(&r[i]))
+                .chain([width_of(&head[i])])
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    std::iter::once(&head)
+        .chain(&rows)
+        .map(|r| line(r, &widths, None))
+        .collect()
 }
 
 /// The "Local models" section under the table: one line per running
@@ -906,6 +951,75 @@ mod tests {
             .last()
             .unwrap()
             .starts_with("3 sessions · 1 busy · 2 idle"));
+    }
+
+    #[test]
+    fn by_project_headings_count_waiting_like_the_footer() {
+        let mut a = session("Needs a yes", "waiting", "/srv/app");
+        a.pid = 1;
+        let mut b = session("Working", "busy", "/srv/app");
+        b.pid = 2;
+        let mut c = session("Done", "idle", "/srv/notes");
+        c.pid = 3;
+        // A waiting helper isn't counted, as in the footer.
+        let mut h = session("Helper", "waiting", "/srv/app");
+        h.pid = 4;
+        h.parent_pid = Some(2);
+        for s in [&mut a, &mut b, &mut h] {
+            s.project = "app".into();
+            s.project_dir = "/srv/app".into();
+        }
+        let s = crate::helpers::order(vec![a, b, h, c]);
+        let lines = render_by_project(&s, 200, false, None);
+        assert!(
+            lines.contains(
+                &"app · /srv/app · 3 sessions (1 helper) · 1 waiting · 1 busy".to_string()
+            ),
+            "got: {lines:?}"
+        );
+        // No waiting session, no "0 waiting".
+        assert!(
+            lines.contains(&"notes · /srv/notes · 1 session · 0 busy".to_string()),
+            "got: {lines:?}"
+        );
+        assert!(lines
+            .last()
+            .unwrap()
+            .starts_with("4 sessions (1 helper) · 1 waiting · 1 busy · 1 idle"));
+    }
+
+    #[test]
+    fn today_table_lines_up_wide_characters() {
+        let summary = |name: &str, project: &str| crate::timeline::Summary {
+            key: name.into(),
+            agent: "Claude Code".into(),
+            name: name.into(),
+            project: project.into(),
+            busy_secs: 600,
+            waiting_secs: 120,
+            turns: 3,
+            first_seen: 0,
+            last_seen: 3600,
+        };
+        let lines = today_lines(&[
+            summary("修复登录页面", "网站"),
+            summary("Ship it 🚀", "app"),
+            summary("plain", "notes"),
+        ]);
+        assert_eq!(lines.len(), 4);
+        assert!(lines[0].starts_with("SESSION"), "{lines:?}");
+        // Every row's BUSY column starts at the same terminal column as
+        // the header's, however wide the characters before it are.
+        let col = |l: &str, find: &str| width_of(&l[..l.find(find).unwrap()]);
+        let busy = col(&lines[0], "BUSY");
+        for l in &lines[1..] {
+            assert_eq!(col(l, "10m"), busy, "{lines:?}");
+        }
+        // Long names are cut to 40 columns with "…", counting wide
+        // characters as two.
+        let long = today_lines(&[summary(&"长".repeat(30), "p")]);
+        let cell = long[1].split("  ").next().unwrap();
+        assert!(cell.ends_with('…') && width_of(cell) <= 40, "{cell}");
     }
 
     #[test]

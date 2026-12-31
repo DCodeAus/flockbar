@@ -26,7 +26,7 @@ DMG=${2:?usage: make-cask.sh <version> <dmg>}
 SHA=$(shasum -a 256 "$DMG" | cut -d ' ' -f 1)
 
 cat <<CASK
-# Flockbar: keep an eye on your flock of AI coding agents, from the menu bar.
+# Flockbar herds your AI coding agents, from the menu bar.
 # Written by scripts/make-cask.sh in github.com/DCodeAus/flockbar for each
 # release; don't edit by hand.
 cask "flockbar" do
@@ -35,7 +35,7 @@ cask "flockbar" do
 
   url "https://github.com/DCodeAus/flockbar/releases/download/v#{version}/flockbar-#{version}.dmg"
   name "Flockbar"
-  desc "Menu bar monitor for AI coding agent sessions, CPU/GPU and local models"
+  desc "Herds your AI coding agents: who's busy and who's waiting on you"
   homepage "https://github.com/DCodeAus/flockbar"
 
   depends_on macos: :ventura

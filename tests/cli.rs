@@ -47,6 +47,44 @@ fn help_lists_commands_and_columns() {
 }
 
 #[test]
+fn help_describes_newer_options_and_states() {
+    // The top-level help: the waiting status, the --folder option, and
+    // what the footer counts.
+    let r = run(&["--help"], &[]);
+    assert!(r.ok(), "{r:?}");
+    for want in [
+        "waiting = Claude is stuck until you answer",
+        "idle = Claude has finished its turn",
+        "--folder",
+        "at least 0.5",
+        "Not with --watch or --by-project",
+        "only shown when more than one kind of tool",
+    ] {
+        assert!(
+            r.stdout.contains(want),
+            "--help lacks {want:?}:\n{}",
+            r.stdout
+        );
+    }
+    // Each subcommand's own help says what it really does.
+    for (args, want) in [
+        (["today", "--help"], "Keep a timeline of agent activity"),
+        (["today", "--help"], "stuck at a prompt"),
+        (["focus", "--help"], "jumps to the session that started it"),
+        (["focus", "--help"], "tmux"),
+        (["uninstall", "--help"], "tray app"),
+    ] {
+        let r = run(&args, &[]);
+        assert!(r.ok(), "{r:?}");
+        assert!(
+            r.stdout.contains(want),
+            "{args:?} lacks {want:?}:\n{}",
+            r.stdout
+        );
+    }
+}
+
+#[test]
 fn version_matches_the_build() {
     // Release builds are stamped with FLOCKBAR_VERSION; otherwise it's the
     // version in Cargo.toml (the same rule as main.rs).

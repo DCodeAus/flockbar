@@ -444,7 +444,8 @@ pub struct Summary {
     /// went busy again or ended, plus any time blocked on you mid-turn
     /// ("waiting", a permission prompt, say).
     pub waiting_secs: u64,
-    /// How many times it went busy.
+    /// How many turns it took: times it went busy, plus a turn that was
+    /// already stuck at a prompt ("waiting") when it was first seen.
     pub turns: u32,
     /// First and last time it was seen, in seconds since 1970.
     pub first_seen: i64,
@@ -556,7 +557,15 @@ pub fn summarise(events: &[Event], until: Option<i64>) -> Vec<Summary> {
                 }
                 State::Busy
             }
-            Kind::Waiting => State::Waiting,
+            Kind::Waiting => {
+                // A prompt is always part of a turn. Seen without the busy
+                // part before it (the app was opened, or midnight passed,
+                // while it was waiting), it's a turn we'd otherwise miss.
+                if !matches!(was, State::Busy | State::Waiting) {
+                    o.summary.turns += 1;
+                }
+                State::Waiting
+            }
             Kind::Idle => State::Idle {
                 after_busy: matches!(
                     was,
@@ -621,10 +630,14 @@ pub fn summary_text(s: &Summary) -> String {
     )
 }
 
-/// The sessions worth showing: those that did at least one turn. (Tools
-/// that don't report busy and idle are recorded but have nothing to say.)
+/// The sessions worth showing: those that took a turn, were busy or
+/// waited for you. (Tools that don't report busy and idle are recorded
+/// but have nothing to say.)
 pub fn worth_showing(summaries: Vec<Summary>) -> Vec<Summary> {
-    summaries.into_iter().filter(|s| s.turns > 0).collect()
+    summaries
+        .into_iter()
+        .filter(|s| s.turns > 0 || s.busy_secs > 0 || s.waiting_secs > 0)
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -999,6 +1012,36 @@ mod tests {
         assert!(serde_json::to_string(&ev(1, Kind::Waiting, "a"))
             .unwrap()
             .contains(r#""ev":"waiting""#));
+    }
+
+    #[test]
+    fn a_session_first_seen_waiting_is_counted_and_shown() {
+        // The app was opened (or midnight passed) while a session sat at a
+        // permission prompt: its first event today is "waiting".
+        let e = [
+            ev(0, Kind::AppStart, ""),
+            ev(0, Kind::Waiting, "a"),
+            ev(90, Kind::Busy, "a"),   // 90 waiting, same turn
+            ev(150, Kind::Idle, "a"),  // 60 busy
+            ev(200, Kind::Ended, "a"), // 50 waiting
+        ];
+        let s = summarise(&e, None);
+        assert_eq!(
+            (s[0].busy_secs, s[0].waiting_secs, s[0].turns),
+            (60, 140, 1)
+        );
+        assert_eq!(worth_showing(s).len(), 1);
+
+        // Still waiting when the day's file ends: shown, with its waiting
+        // time counted up to now.
+        let e = [ev(0, Kind::Waiting, "b")];
+        let s = summarise(&e, Some(300));
+        assert_eq!((s[0].busy_secs, s[0].waiting_secs, s[0].turns), (0, 300, 1));
+        assert_eq!(worth_showing(s).len(), 1);
+
+        // A tool that never reports busy or idle still isn't shown.
+        let e = [ev(0, Kind::Started, "c"), ev(500, Kind::Ended, "c")];
+        assert!(worth_showing(summarise(&e, None)).is_empty());
     }
 
     #[test]

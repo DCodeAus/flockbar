@@ -6,6 +6,11 @@ use tray_icon::Icon;
 /// small terminal window with a ">_" prompt. 36×36 pixels so it's sharp on
 /// Retina screens (macOS shows it at 18×18 points). Only the shape matters;
 /// macOS colours it to match the menu bar.
+///
+/// This is deliberately not the app icon (the kelpie drawn by
+/// scripts/make-icon.py): menu bar and tray icons are tiny and one
+/// colour, where a ">_" stays readable and a dog wouldn't. Windows and
+/// Linux trays show this same glyph.
 pub fn icon(colour: [u8; 4]) -> Icon {
     const N: i32 = 36;
     let mut px = vec![0u8; (N * N * 4) as usize];

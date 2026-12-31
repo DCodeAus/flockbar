@@ -1,16 +1,20 @@
 #!/bin/sh
-# make-icon.sh: builds the app icon file (assets/AppIcon.icns).
+# make-icon.sh: rebuilds the app icon files from scripts/make-icon.py.
 #
 # WHAT IT DOES
-#   1. Runs make-icon.swift to draw the icon at 1024×1024.
-#   2. Makes the smaller sizes macOS wants (16 up to 1024 pixels, each also
-#      at double size for Retina screens) with `sips`.
-#   3. Packs them into one .icns file with `iconutil`.
-#   The finished assets/AppIcon.icns is kept in the repo, so building the
-#   app doesn't need to redraw it. Run this only after changing the design.
+#   1. Runs make-icon.py to draw the icon at every size it's used (a
+#      simpler drawing for 16 to 64 pixels, the full one from 128 up).
+#   2. Packs the macOS sizes (16 up to 1024 pixels, each also at double
+#      size for Retina screens) into one .icns file with `iconutil`.
+#   3. Copies the PNGs to where the app, the Linux download and the
+#      website pick them up.
+#   The finished files are kept in the repo, so building the app doesn't
+#   need to redraw them. Run this only after changing the design.
 #
 # WHAT YOU NEED FIRST
-#   A Mac with Xcode Command Line Tools (`xcode-select --install`).
+#   A Mac (for `iconutil`, which comes with macOS) and uv
+#   (https://docs.astral.sh/uv/), which fetches the Pillow imaging
+#   library for the drawing script without installing anything.
 #
 # HOW TO RUN IT
 #   sh scripts/make-icon.sh
@@ -19,40 +23,31 @@
 #   Nothing.
 #
 # WHAT IT PRODUCES
-#   assets/AppIcon.icns (and assets/AppIcon.png, the 1024 px original, and
-#   assets/AppIcon-512.png, the size the Linux tray app's download uses).
+#   assets/AppIcon.icns (the Mac app's icon), assets/AppIcon.png (the
+#   1024 px original), assets/AppIcon-512.png (the Linux tray app's
+#   download uses it), site/icon.png (512 px) and site/favicon.png (64 px).
+#
+# WHAT NEXT
+#   Look at the new files (the small sizes especially), then commit them
+#   along with any change to make-icon.py.
 
 set -eu
 cd "$(dirname "$0")/.."
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-SET="$WORK/AppIcon.iconset"
-mkdir -p "$SET" assets
+mkdir -p assets site
 
-# 1. Draw the master picture.
-swift scripts/make-icon.swift "$WORK/master.png"
+# 1. Draw every size. -I keeps Python from picking up stray files from
+#    the current folder.
+uv run -q --no-project --with pillow python -I scripts/make-icon.py "$WORK"
 
-# 2. Every size macOS asks for in an iconset (file name, then pixels).
-#    "@2x" files are the double-size versions for Retina screens.
-while read -r name px; do
-  sips -z "$px" "$px" "$WORK/master.png" --out "$SET/$name" > /dev/null
-done <<'SIZES'
-icon_16x16.png 16
-icon_16x16@2x.png 32
-icon_32x32.png 32
-icon_32x32@2x.png 64
-icon_128x128.png 128
-icon_128x128@2x.png 256
-icon_256x256.png 256
-icon_256x256@2x.png 512
-icon_512x512.png 512
-icon_512x512@2x.png 1024
-SIZES
+# 2. Pack the iconset into the .icns file macOS uses in Finder, the Dock
+#    and Applications.
+iconutil -c icns "$WORK/AppIcon.iconset" -o assets/AppIcon.icns
 
-# 3. Pack them up.
-iconutil -c icns "$SET" -o assets/AppIcon.icns
-sips -z 1024 1024 "$WORK/master.png" --out assets/AppIcon.png > /dev/null
-# Linux desktops look icons up by size; 512 px is the largest standard one.
-sips -z 512 512 "$WORK/master.png" --out assets/AppIcon-512.png > /dev/null
-echo "Built assets/AppIcon.icns"
+# 3. Put the PNGs in place. Linux desktops look icons up by size; 512 px is
+#    the largest standard one.
+cp "$WORK/AppIcon.png" "$WORK/AppIcon-512.png" assets/
+cp "$WORK/icon.png" "$WORK/favicon.png" site/
+echo "Built assets/AppIcon.icns, assets/AppIcon.png, assets/AppIcon-512.png, site/icon.png and site/favicon.png"
