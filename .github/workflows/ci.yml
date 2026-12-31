@@ -342,8 +342,11 @@ jobs:
         run: sh scripts/check-docs.sh
 
   # The one check branch protection requires. It always runs, even when the
-  # jobs above were skipped (a documentation-only pull request), and fails
-  # if any of them failed or was cancelled. Skipped counts as passed. When
+  # jobs above were skipped (a documentation-only pull request), and passes
+  # only if every one of them succeeded or was skipped. It checks for those
+  # two results rather than looking for "failure": GitHub can report others,
+  # such as "abandoned" for a test matrix where one leg failed and another
+  # was cancelled, and those must fail this check too. When
   # adding a job above, add it to "needs" here too. (windows-integration.yml
   # isn't included: it only runs when certain paths change, so it can't be a required check.)
   ci-ok:
@@ -355,11 +358,14 @@ jobs:
     steps:
       - name: Every job passed or was skipped
         env:
-          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
-          echo "$RESULTS"
-          if [ "$FAILED" = true ]; then
-            echo "A job failed or was cancelled."
+          # List each job with its result, then fail if any result is
+          # something other than "success" or "skipped".
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          bad=$(echo "$RESULTS" | jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key) (\(.value.result))"')
+          if [ -n "$bad" ]; then
+            echo "These jobs didn't pass:"
+            echo "$bad"
             exit 1
           fi
