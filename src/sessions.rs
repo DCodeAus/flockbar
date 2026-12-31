@@ -63,8 +63,15 @@ pub fn read_all() -> HashMap<u32, SessionFile> {
     let Some(dir) = sessions_dir() else {
         return map;
     };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return map;
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            // No folder just means no Claude Code sessions yet.
+            if e.kind() != std::io::ErrorKind::NotFound {
+                crate::debug::log!("status files: couldn't list {} ({e})", dir.display());
+            }
+            return map;
+        }
     };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -78,20 +85,35 @@ pub fn read_all() -> HashMap<u32, SessionFile> {
         else {
             continue;
         };
+        // The debug log (see debug.rs) names the file, never what's in it.
+        let name = || path.file_name().unwrap_or_default().to_string_lossy();
         // Skip anything too big (see MAX_FILE_BYTES).
-        if entry
-            .metadata()
-            .map(|m| m.len() > MAX_FILE_BYTES)
-            .unwrap_or(true)
-        {
-            continue;
+        match entry.metadata() {
+            Ok(m) if m.len() > MAX_FILE_BYTES => {
+                crate::debug::log!(
+                    "status files: skipped {}: too big ({} bytes, limit {MAX_FILE_BYTES})",
+                    name(),
+                    m.len()
+                );
+                continue;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                crate::debug::log!("status files: skipped {}: can't look at it ({e})", name());
+                continue;
+            }
         }
-        if let Some(file) = std::fs::read_to_string(&path)
-            .ok()
-            .as_deref()
-            .and_then(parse)
-        {
-            map.insert(pid, file);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match parse(&text) {
+                Some(file) => {
+                    map.insert(pid, file);
+                }
+                None => crate::debug::log!(
+                    "status files: skipped {}: not a JSON object (half-written?)",
+                    name()
+                ),
+            },
+            Err(e) => crate::debug::log!("status files: skipped {}: unreadable ({e})", name()),
         }
     }
     map
@@ -154,7 +176,15 @@ pub fn belongs_to(file: &SessionFile, now_secs: u64, elapsed_secs: u64) -> bool 
         Some(ms) => {
             let started = ms / 1000;
             let expected = now_secs.saturating_sub(elapsed_secs);
-            started.abs_diff(expected) <= 120
+            let ok = started.abs_diff(expected) <= 120;
+            if !ok {
+                crate::debug::log!(
+                    "status files: one ignored: it says its session started {} s away from \
+                     when its process did, so the process id was reused",
+                    started.abs_diff(expected)
+                );
+            }
+            ok
         }
         // Older versions may not record a start time; trust them.
         None => true,

@@ -498,6 +498,18 @@ pub fn gather(version: &str, redact: bool) -> Report {
     report
 }
 
+/// Whether the debug log (src/debug.rs) is on, and how to turn it on.
+fn debug_line(on: bool) -> Line {
+    if on {
+        Line::new(Level::Info, "Debug log: on (FLOCKBAR_DEBUG is set)")
+    } else {
+        Line::new(Level::Info, "Debug log: off").hint(
+            "For a bug report, set FLOCKBAR_DEBUG=1, run the command again and attach \
+             what it prints (it never includes conversation content or tokens)",
+        )
+    }
+}
+
 /// Version, system and how it was installed.
 fn about(version: &str, r: &Redactor) -> Section {
     let mut lines = vec![Line::new(Level::Info, format!("Version {version}"))];
@@ -530,6 +542,7 @@ fn about(version: &str, r: &Redactor) -> Section {
             "Couldn't work out where flockbar is",
         )),
     }
+    lines.push(debug_line(crate::debug::enabled()));
     Section {
         title: "Flockbar".into(),
         lines,

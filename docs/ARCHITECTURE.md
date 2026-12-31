@@ -108,6 +108,7 @@ procs::read_process_table          src/procs.rs (macos::read, linux::read, read_
 | `doctor.rs` | `flockbar doctor` report | `gather`, `render`, `Redactor`, `classify`, `install_method` | `main.rs` |
 | `session_link.rs` | `flockbar:session/<pid>` links that make Windows notifications clickable | `APP_ID` (`DCodeAus.Flockbar`), `SCHEME`, `OPEN_FLAG`, `link`, `parse`, `from_args`, `reg_default_value`, `opens_this_copy` | menu `main.rs` (its `OPEN_FLAG` option), `notify.rs` |
 | `desktop_entry.rs` | Freedesktop `.desktop` files | `exec_value`, `exec_program`, `autostart_entry`, `autostart_file` | menu `login.rs`; `uninstall.rs`; `doctor.rs` |
+| `debug.rs` | Opt-in debug log | `log!`, `enabled`, `mode_from`, `redact_with` | `procs.rs`, `sessions.rs`, `timeline.rs`, `doctor.rs` |
 | `paths.rs` | Where Flockbar's own files live on each system (settings, lock, timeline; XDG rules) | `Env`, `settings_file`, `lock_file`, `timeline_dir` and their pure `*_for(os, &Env)` forms, `config_home`, `data_home` | menu `settings.rs`, `main.rs`; `doctor.rs`; `timeline.rs`; `desktop_entry.rs` |
 
 ### CLI-only
@@ -1176,8 +1177,9 @@ examples, and CI runs it.
   (`sessions::home_dir`), on Linux `XDG_CONFIG_HOME`
   and `XDG_DATA_HOME` (both in `src/paths.rs`),
   and for jumping on Linux `XDG_SESSION_TYPE`, `WAYLAND_DISPLAY` and
-  `DISPLAY` (`src/focus.rs`). There is no runtime `FLOCKBAR_*`
-  variable. `FLOCKBAR_VERSION` is read at compile time only, and
+  `DISPLAY` (`src/focus.rs`). The one runtime `FLOCKBAR_*` variable is
+  `FLOCKBAR_DEBUG` (the debug log, below). `FLOCKBAR_VERSION` is read at
+  compile time only, and
   `FLOCKBAR_DIR`/`FLOCKBAR_VERSION` are inputs to the install scripts.
 - To reproduce by hand, do what the tests do: copy any long-running binary
   to a file named `claude`, start it, and write
@@ -1185,6 +1187,20 @@ examples, and CI runs it.
   `CLAUDE_CONFIG_DIR`.
 - Menu app logs go to stderr: Console.app on macOS (search "Flockbar"),
   the terminal on Linux if started from one.
+- **The debug log** (`src/debug.rs`). `FLOCKBAR_DEBUG=1` writes timestamped
+  lines to stderr; any other value that isn't off (`0`, `false`, `no`,
+  `off`, empty) is a file path, opened for appending with mode 0600. The
+  setting is read once into a `OnceLock`; `debug::log!` checks it before
+  formatting, so a disabled log costs one load. It records
+  `procs::run_command_for` (program file name, argument count, duration,
+  exit status, timeout or held pipe), tools that aren't installed, the
+  process-table size, status files skipped by `sessions::read_all` (too
+  big, metadata error, unreadable, not an object) and start-time
+  mismatches in `sessions::belongs_to` (which has no pid, so the line
+  gives only the gap), and timeline write failures (`append`,
+  `ensure_dir`). Every line goes through `debug::redact_with` (home folder
+  to `~`, control characters replaced). Docker calls
+  (`containers::run_checked`) have their own runner and aren't logged yet.
 
 ---
 

@@ -174,6 +174,24 @@ the files; **Clear timeline** deletes them (only files named like
 `flockbar uninstall` on Linux and Windows when it removes the tray app too.
 `flockbar today` only reads them; the command-line tool never records.
 
+**What the debug log contains** (off unless you set `FLOCKBAR_DEBUG`):
+with `FLOCKBAR_DEBUG=1` both programs write extra lines to stderr, and with
+`FLOCKBAR_DEBUG=/path/to/file.log` they add them to that file instead
+(created readable only by you on macOS and Linux). Each line is one of:
+an outside tool Flockbar ran (its program name, how many arguments it was
+given, how long it took and its exit status, or that it timed out or isn't
+installed); how many processes the process list held; a Claude Code status
+file that was skipped and why (by file name, like `12345.json`: too big,
+unreadable, not a JSON object, or a start time that doesn't match its
+process); or a problem writing the optional timeline (which file, and the
+system's error). It never contains tokens, environment variables,
+conversation content, session names, what's in a status or timeline file,
+the arguments of the tools it runs (they can hold window titles) or the
+command lines of other programs. Your home folder is written as `~`
+wherever it appears, and control characters are replaced. Nothing is sent
+anywhere; you choose whether to attach it to a bug report. The code is in
+`src/debug.rs`.
+
 **Clickable notifications on Windows:** `install.ps1` adds two entries to
 your own part of the registry (HKCU, no admin rights):
 `HKCU\Software\Classes\AppUserModelId\DCodeAus.Flockbar` (just the name

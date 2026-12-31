@@ -62,6 +62,13 @@ release on GitHub also lists the pull requests it includes.
   `scripts/linux-test-in-docker.sh` to run the Linux checks from a Mac,
   and `scripts/check-docs.sh`, which checks the docs' links, file paths and
   command options against the code.
+- An opt-in debug log for bug reports: set `FLOCKBAR_DEBUG=1` (lines go to
+  stderr) or `FLOCKBAR_DEBUG=/path/to/file.log`. It lists each outside tool
+  Flockbar ran, how long it took and how it ended, each Claude Code status
+  file it skipped and why, and any problem writing the timeline. Your home
+  folder shows as `~`, and it never contains conversation content, tokens,
+  session names or other programs' command lines. `flockbar doctor` says
+  whether it's on and how to turn it on.
 
 ### Changed
 

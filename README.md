@@ -340,6 +340,13 @@ problem privately.
 - **Something else**: run `flockbar doctor` and paste the output into a bug
   report. It says what Flockbar can see and why, with a hint for each
   problem. `flockbar doctor --redact` hides session names and folders.
+- **Still stuck**: run it again with the debug log on and attach what it
+  prints: `FLOCKBAR_DEBUG=1 flockbar` (PowerShell:
+  `$env:FLOCKBAR_DEBUG=1; flockbar`). For the menu bar / tray app, give a
+  file instead, e.g. `FLOCKBAR_DEBUG=/tmp/flockbar.log`, and start the app
+  from a terminal. It lists the tools Flockbar ran and the files it skipped,
+  never conversation content; see [SECURITY.md](SECURITY.md) for exactly
+  what's in it.
 
 ## Uninstall
 

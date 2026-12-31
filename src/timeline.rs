@@ -758,7 +758,9 @@ impl Timeline {
         // The folder is made here (and after clearing), never by a write:
         // if it's deleted while the app runs (by uninstall, or by hand),
         // it stays deleted.
-        let _ = ensure_dir(&dir);
+        if let Err(e) = ensure_dir(&dir) {
+            crate::debug::log!("timeline: couldn't make {} ({e})", dir.display());
+        }
         let events = read_day(&dir, today);
         Timeline {
             dir,
@@ -793,7 +795,9 @@ impl Timeline {
     pub fn cleared(&mut self) {
         self.recorder = Recorder::new();
         self.events.clear();
-        let _ = ensure_dir(&self.dir);
+        if let Err(e) = ensure_dir(&self.dir) {
+            crate::debug::log!("timeline: couldn't make {} ({e})", self.dir.display());
+        }
     }
 
     /// Today's totals so far, for the menu.
@@ -820,7 +824,13 @@ impl Timeline {
 /// gone (see Timeline::start).
 fn append(dir: &Path, day: Day, e: &Event) -> bool {
     use std::io::{Read, Seek, SeekFrom};
+    // The debug log (see debug.rs) says why a write failed, never what
+    // was being written.
     if !real_dir(dir) {
+        crate::debug::log!(
+            "timeline: not written, {} is gone or isn't a real folder",
+            dir.display()
+        );
         return false;
     }
     let path = dir.join(day.file_name());
@@ -828,6 +838,10 @@ fn append(dir: &Path, day: Day, e: &Event) -> bool {
     // anywhere. (Checked just before opening; something running as you
     // could still swap it in between, but that could do worse anyway.)
     if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
+        crate::debug::log!(
+            "timeline: not written, {} isn't a plain file (a link?)",
+            path.display()
+        );
         return false;
     }
     let mut options = std::fs::OpenOptions::new();
@@ -838,13 +852,18 @@ fn append(dir: &Path, day: Day, e: &Event) -> bool {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let Ok(mut f) = options.open(&path) else {
-        return false;
+    let mut f = match options.open(&path) {
+        Ok(f) => f,
+        Err(e) => {
+            crate::debug::log!("timeline: couldn't open {} ({e})", path.display());
+            return false;
+        }
     };
     let size = f.metadata().map(|m| m.len()).unwrap_or(0);
     let limit = DAY_CAP - MAX_LINE;
     if size > limit {
-        return false; // full for today
+        crate::debug::log!("timeline: {} is full for today", path.display());
+        return false;
     }
     let line = |e: &Event| {
         let mut l = serde_json::to_string(e).unwrap_or_default();
@@ -863,7 +882,8 @@ fn append(dir: &Path, day: Day, e: &Event) -> bool {
     {
         text.insert(0, '\n');
     }
-    if f.write_all(text.as_bytes()).is_err() {
+    if let Err(e) = f.write_all(text.as_bytes()) {
+        crate::debug::log!("timeline: couldn't write to {} ({e})", path.display());
         return false;
     }
     if size + text.len() as u64 > limit {

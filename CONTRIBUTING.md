@@ -397,4 +397,7 @@ If you'd like to work on one, say so in the issue so nobody doubles up. Bug
 reports, testing on a system we haven't tried, and clearer docs are all
 welcome too. With a bug report, please include the output of
 `flockbar doctor --redact`: it shows what Flockbar can see on your computer,
-without session names or folders.
+without session names or folders. If that doesn't explain it, set
+`FLOCKBAR_DEBUG=1`, run the command again and attach the output to the bug
+report (or `FLOCKBAR_DEBUG=/path/to/file.log` to write it to a file, for the
+menu bar / tray app). SECURITY.md lists what the debug log contains.
