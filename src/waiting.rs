@@ -406,7 +406,8 @@ mod props {
                         // Once per stretch of waiting; the turn's start
                         // time is kept, as the turn isn't over.
                         Some("waiting") => {
-                            if told.insert(i) { want.push(100 + i as u32); }
+                            let first_look = told.insert(i);
+                            if first_look { want.push(100 + i as u32); }
                         }
                         Some("busy") => { told.remove(&i); since.entry(i).or_insert(now); }
                         Some("idle") => {
