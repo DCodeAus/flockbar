@@ -200,7 +200,9 @@ the same comments.
 [README.md](README.md), [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) and, if it
 touches what Flockbar reads, runs or changes, [SECURITY.md](SECURITY.md).
 `sh scripts/check-docs.sh` catches links, file paths and `flockbar` options
-that no longer exist. Refer to code by file and function name, not line
+that no longer exist. It asks the built `flockbar` which options exist, so
+build first: an old `target/release/flockbar` reports today's options as
+missing. Refer to code by file and function name, not line
 number: line numbers drift with every change.
 
 **Add tests.** New parsing or logic gets unit tests next to the code (look

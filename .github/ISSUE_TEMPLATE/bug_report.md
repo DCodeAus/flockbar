@@ -30,10 +30,8 @@ labels: bug
      your Flockbar version, system, how it was installed and which app each
      session is in, so you don't need to fill those in above. It contains no
      conversation content, and --redact swaps session names and folders for
-     placeholders like [session 1].
-     If `flockbar doctor` isn't recognised, your copy is older: update it,
-     or paste the output of `flockbar --version` and `flockbar --json`
-     instead (replace private session names and folders with "redacted"). -->
+     placeholders like [session 1]. If that doesn't explain it, run
+     `FLOCKBAR_DEBUG=1 flockbar` and attach what it prints too. -->
 
 ```text
 

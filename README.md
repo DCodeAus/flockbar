@@ -40,7 +40,7 @@ When an agent finishes and is waiting for you, Flockbar can tell you:
 
 ## Install
 
-**Mac app.** Download `flockbar-<version>.dmg` from the
+**Mac app** (macOS 13 Ventura or later). Download `flockbar-<version>.dmg` from the
 [latest release](https://github.com/DCodeAus/flockbar/releases/latest), open
 it and drag Flockbar into Applications. The app isn't notarised yet, so the
 first time you open it macOS may say it can't check it. Go to System Settings ›
@@ -118,13 +118,30 @@ On Windows, right-click the .zip, choose Extract All, and move
 `flockbar.exe` into a folder on your PATH (or run it in place with
 `.\flockbar.exe`).
 
-Each download has a `.sha256` file next to it, and a signed build record
-showing which commit built it. With the [GitHub CLI](https://cli.github.com)
-you can check a file really came from this project:
+Each program download has a `.sha256` file next to it (its checksum).
+Download both into the same folder and check the file wasn't damaged on the
+way:
+
+```sh
+shasum -a 256 -c flockbar-aarch64-apple-darwin.tar.gz.sha256    # Linux: sha256sum -c
+```
+
+On Windows, `Get-FileHash flockbar-x86_64-pc-windows-msvc.zip` in
+PowerShell prints the checksum to compare with the one in the `.sha256` file.
+
+Every download also has a signed build record showing which commit built
+it. With the [GitHub CLI](https://cli.github.com) you can check a file
+really came from this project:
 
 ```sh
 gh attestation verify flockbar-aarch64-apple-darwin.tar.gz --repo DCodeAus/flockbar
 ```
+
+Each release also lists every library in the downloads, with its version
+and licence, in `flockbar-<version>.cdx.json` (a software bill of
+materials, or SBOM, in CycloneDX format). It has a build record too, so
+`gh attestation verify flockbar-0.2.0.cdx.json --repo DCodeAus/flockbar`
+works the same way.
 
 To build from source you need Rust (`brew install rust`,
 `winget install Rustlang.Rustup`, or [rustup.rs](https://rustup.rs)):
@@ -151,8 +168,9 @@ flockbar uninstall        # remove Flockbar
 flockbar --help           # everything else
 ```
 
-`focus` finds the exact tab in iTerm, Terminal, Ghostty and tmux. For other
-apps, and on Windows, it brings the window forward.
+`focus` finds the exact tab in iTerm, Terminal and tmux, and in Ghostty
+when the tab's title matches the session's name. For other apps, and on
+Windows, it brings the window forward.
 
 On Linux, it brings the terminal's window forward on an X11 desktop. That
 needs `wmctrl` (or `xdotool`), which most systems don't have yet: install
@@ -198,6 +216,13 @@ different projects are grouped under the project's name.
 heat, each session's folder, CPU, memory and process ID, and any local model
 servers.
 
+Sessions refresh every 3 seconds. The slower readings have their own
+timings, to keep the app light: GPU, battery, heat and memory pressure
+every 15 seconds (every 60 while no AI session is running), Docker
+containers every 30 seconds, and which models a local server has loaded
+every 15 seconds. **Refresh now**, and waking the computer from sleep,
+take every reading again straight away.
+
 **Settings** has the switches:
 
 - **Notify when an agent is waiting** (see below).
@@ -228,7 +253,8 @@ that; see [SECURITY.md](SECURITY.md)). Windows sometimes won't let the
 window come forward; then the app flashes in the taskbar instead. A copy
 started without installing still shows notifications, under Windows
 PowerShell's name, but clicking them does nothing. Battery, GPU and heat
-aren't shown on Windows yet.
+aren't shown on Windows yet (on Linux, battery is shown but GPU and heat
+aren't).
 
 ### Today timeline (optional)
 
@@ -345,8 +371,11 @@ problem privately.
 - **Still stuck**: run it again with the debug log on and attach what it
   prints: `FLOCKBAR_DEBUG=1 flockbar` (PowerShell:
   `$env:FLOCKBAR_DEBUG=1; flockbar`). For the menu bar / tray app, give a
-  file instead, e.g. `FLOCKBAR_DEBUG=~/flockbar-debug.log`, and start the app
-  from a terminal. It lists the tools Flockbar ran and the files it skipped,
+  file instead, e.g. `FLOCKBAR_DEBUG=~/flockbar-debug.log`, quit the app and
+  start it from a terminal: on a Mac,
+  `FLOCKBAR_DEBUG=~/flockbar-debug.log /Applications/Flockbar.app/Contents/MacOS/flockbar-menu`;
+  on Linux, `FLOCKBAR_DEBUG=~/flockbar-debug.log flockbar-menu`; on Windows,
+  `$env:FLOCKBAR_DEBUG="$HOME\flockbar-debug.log"; & "$env:LOCALAPPDATA\Programs\flockbar\flockbar-menu.exe"`. It lists the tools Flockbar ran and the files it skipped,
   never conversation content; see [SECURITY.md](SECURITY.md) for exactly
   what's in it. Unset it when you're done: the app adds to the file on
   every refresh.
@@ -358,9 +387,8 @@ also the tray app, its Start menu shortcut, startup entry and notification
 entries, the folder, its PATH entry, the Installed apps entry and the
 optional timeline's files; on Linux also the tray
 app, its app-list entry, icon and autostart file, and the optional
-timeline's files when the tray app goes too). If you installed with
-Homebrew or cargo it tells you to use `brew uninstall flockbar` or
-`cargo uninstall flockbar` instead. Claude Code and your `~/.claude` folder
+timeline's files when the tray app goes too). If you installed with cargo
+it tells you to use `cargo uninstall flockbar` instead. Claude Code and your `~/.claude` folder
 are never touched.
 
 If the `flockbar` command came with the Mac app (the .dmg or

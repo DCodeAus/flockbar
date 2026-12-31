@@ -449,7 +449,12 @@ cargo clippy --all-targets --features menubar -- -D warnings  # lint the menu ba
 cargo test                                                    # CLI tests
 cargo test --features menubar                                 # plus the menu bar app's tests
 sh scripts/check-docs.sh                                      # after changing docs: links, paths and options still exist
+cargo deny check                                              # after adding or updating a library
 ```
+
+`check-docs.sh` asks the built program which options exist, so run
+`cargo build --release` first. `cargo deny check` needs
+`cargo install --locked cargo-deny` once.
 
 CI adds `--locked` (use exactly the versions in `Cargo.lock`) and a release
 build plus smoke test; the full list is in
@@ -489,6 +494,8 @@ Fix the first error first; later ones are often knock-on effects.
   Claude config folder (`sessions_dir` in `src/sessions.rs`). Drop hand-made
   `<pid>.json` files in `/some/folder/sessions` to try odd inputs without
   touching your real sessions; this is what the integration tests do.
+- `FLOCKBAR_DEBUG=1 cargo run` prints a line for each outside tool Flockbar
+  ran (and how long it took) and each status file it skipped, and why.
 
 ## 5. Your first change: support a new AI tool
 
