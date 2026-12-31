@@ -123,12 +123,14 @@ release on GitHub also lists the pull requests it includes.
 - Where Flockbar keeps its settings, its lock file and the timeline is now
   worked out in one place (`src/paths.rs`) for every system, instead of
   four copies that had to be kept in step. The locations are unchanged. A
-  set but empty `HOME` now counts as no home folder on macOS, rather than
-  giving a settings path relative to the current folder.
-- `unsafe` code is now refused by the compiler everywhere except the few
-  places that call the system directly (reading the process list on macOS
-  and Linux, and macOS login items and notifications in the menu bar app),
-  each of which opts in with a stated reason.
+  set but empty `HOME` on macOS, or a set but empty `APPDATA` or
+  `LOCALAPPDATA` on Windows, now counts as no folder, rather than giving a
+  path relative to the current folder.
+- `unsafe` code is now refused by the compiler everywhere, in both programs,
+  their tests and benchmarks, except the few functions that call the
+  system directly (reading the process list on macOS and Linux, and macOS
+  login items and notifications in the menu bar app), each of which opts
+  in with a stated reason.
 
 ### Fixed
 
@@ -202,6 +204,10 @@ release on GitHub also lists the pull requests it includes.
   was `waiting` (the app was opened, or midnight passed, while it sat at a
   prompt): its waiting time counts, that prompt counts as a turn, and any
   session that was busy or waited is shown.
+- A timeline file edited by hand with absurd times can no longer overflow
+  the day's totals; they stop at their largest value instead.
+- A `flockbar:` link with zeros before the session number (`0042`) is
+  now refused rather than read as session 42.
 
 ### Security
 
