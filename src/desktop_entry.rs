@@ -14,7 +14,6 @@
 //!
 //! Everything here only builds text and paths; nothing runs a program.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// The file name used for both the launcher and the autostart file.
@@ -156,25 +155,9 @@ fn main_section(contents: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-/// Where per-user settings live: $XDG_CONFIG_HOME, or ~/.config. (The spec
-/// says to ignore a relative or empty $XDG_CONFIG_HOME.)
-pub fn config_home(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
-    xdg_dir(xdg, home, ".config")
-}
-
-/// Where per-user app data lives: $XDG_DATA_HOME, or ~/.local/share.
-pub fn data_home(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
-    xdg_dir(xdg, home, ".local/share")
-}
-
-fn xdg_dir(xdg: Option<OsString>, home: Option<OsString>, fallback: &str) -> Option<PathBuf> {
-    match xdg.map(PathBuf::from) {
-        Some(p) if p.is_absolute() => Some(p),
-        _ => home
-            .filter(|h| !h.is_empty())
-            .map(|h| PathBuf::from(h).join(fallback)),
-    }
-}
+// The XDG folder rules ($XDG_CONFIG_HOME, $XDG_DATA_HOME) live with the
+// rest of Flockbar's file locations in paths.rs.
+pub use crate::paths::{config_home, data_home};
 
 /// ~/.config/autostart/flockbar.desktop (or under $XDG_CONFIG_HOME).
 pub fn autostart_file() -> Option<PathBuf> {
@@ -269,31 +252,5 @@ mod tests {
             without_deleted_suffix(Path::new("/usr/bin/flockbar-menu")),
             Path::new("/usr/bin/flockbar-menu")
         );
-    }
-
-    // XDG folders are a Linux idea, and the test uses Unix-style paths
-    // ("/cfg" isn't a full path on Windows, which needs a drive letter).
-    #[cfg(unix)]
-    #[test]
-    fn xdg_folders() {
-        let home = Some(OsString::from("/home/sam"));
-        assert_eq!(
-            config_home(None, home.clone()),
-            Some(PathBuf::from("/home/sam/.config"))
-        );
-        assert_eq!(
-            config_home(Some("/cfg".into()), home.clone()),
-            Some(PathBuf::from("/cfg"))
-        );
-        // A relative or empty setting is ignored, as the spec says.
-        assert_eq!(
-            config_home(Some("rel".into()), home.clone()),
-            Some(PathBuf::from("/home/sam/.config"))
-        );
-        assert_eq!(
-            data_home(Some("".into()), home),
-            Some(PathBuf::from("/home/sam/.local/share"))
-        );
-        assert_eq!(data_home(None, None), None);
     }
 }

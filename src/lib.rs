@@ -21,6 +21,7 @@
 //!   text.rs      cleaning control characters out of text before it's shown
 //!   timeline.rs  the optional "today" timeline (menu app records, `flockbar today` reads)
 //!   doctor.rs    `flockbar doctor`: a health report for bug reports
+//!   paths.rs     where Flockbar keeps its own files (settings, lock, timeline)
 //!   desktop_entry.rs  Linux launcher and autostart files (tray app, uninstall)
 //!   fuzzing.rs   checks run on random input by the fuzz tests (fuzz/) and `cargo test`
 
@@ -38,6 +39,7 @@ pub mod helpers;
 pub mod host;
 pub mod menu_layout;
 pub mod models;
+pub mod paths;
 pub mod procs;
 pub mod project;
 pub mod session_link;

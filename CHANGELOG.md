@@ -94,6 +94,11 @@ release on GitHub also lists the pull requests it includes.
 - New tagline in the README, on the website and in the Homebrew cask:
   "Flockbar herds your AI coding agents: who's busy, who's waiting on you,
   and how hard your computer is working."
+- Where Flockbar keeps its settings, its lock file and the timeline is now
+  worked out in one place (`src/paths.rs`) for every system, instead of
+  four copies that had to be kept in step. The locations are unchanged. A
+  set but empty `HOME` now counts as no home folder on macOS, rather than
+  giving a settings path relative to the current folder.
 
 ### Fixed
 

@@ -46,7 +46,6 @@
 use crate::Session;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -144,31 +143,10 @@ fn cut(s: &str) -> String {
 // Where the files live
 // ---------------------------------------------------------------------------
 
-/// The timeline folder for a given system, from the environment values
-/// that decide it. Pure, so every system's answer can be tested anywhere.
-pub fn dir_for(
-    os: &str,
-    home: Option<OsString>,
-    local_app_data: Option<OsString>,
-    xdg_data_home: Option<OsString>,
-) -> Option<PathBuf> {
-    let nonempty = |v: Option<OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
-    match os {
-        "macos" => nonempty(home).map(|h| h.join("Library/Application Support/Flockbar/timeline")),
-        "windows" => nonempty(local_app_data).map(|a| a.join("Flockbar").join("timeline")),
-        _ => crate::desktop_entry::data_home(xdg_data_home, home)
-            .map(|d| d.join("flockbar").join("timeline")),
-    }
-}
-
 /// The timeline folder on this computer (None without a home folder).
+/// Each system's rule is in paths.rs.
 pub fn dir() -> Option<PathBuf> {
-    dir_for(
-        std::env::consts::OS,
-        std::env::var_os("HOME"),
-        std::env::var_os("LOCALAPPDATA"),
-        std::env::var_os("XDG_DATA_HOME"),
-    )
+    crate::paths::timeline_dir()
 }
 
 /// Is the menu app's "Keep a timeline" setting ticked? Read from its
@@ -1382,49 +1360,6 @@ mod tests {
         // Los Angeles (UTC-8): still the same day, in the morning.
         let la = local_in(t, &TimeZone::fixed(Offset::constant(-8)));
         assert_eq!(la, (D, 5, 30));
-    }
-
-    #[test]
-    fn folders_per_system() {
-        let s = |v: &str| Some(OsString::from(v));
-        // The macOS and Linux rules use Unix-style paths ("/home/sam"),
-        // which aren't full paths on Windows, so they're checked on Unix
-        // systems only. The Windows rule is checked everywhere.
-        #[cfg(unix)]
-        assert_eq!(
-            dir_for("macos", s("/Users/sam"), None, None).unwrap(),
-            Path::new("/Users/sam/Library/Application Support/Flockbar/timeline")
-        );
-        assert_eq!(
-            dir_for(
-                "windows",
-                s("C:/Users/sam"),
-                s(r"C:\Users\sam\AppData\Local"),
-                None
-            )
-            .unwrap(),
-            Path::new(r"C:\Users\sam\AppData\Local")
-                .join("Flockbar")
-                .join("timeline")
-        );
-        #[cfg(unix)]
-        {
-            assert_eq!(
-                dir_for("linux", s("/home/sam"), None, None).unwrap(),
-                Path::new("/home/sam/.local/share/flockbar/timeline")
-            );
-            assert_eq!(
-                dir_for("linux", s("/home/sam"), None, s("/data")).unwrap(),
-                Path::new("/data/flockbar/timeline")
-            );
-            // A relative XDG_DATA_HOME is ignored, as the spec says.
-            assert_eq!(
-                dir_for("freebsd", s("/home/sam"), None, s("rel")).unwrap(),
-                Path::new("/home/sam/.local/share/flockbar/timeline")
-            );
-        }
-        assert_eq!(dir_for("macos", s(""), None, None), None);
-        assert_eq!(dir_for("windows", s("/home/sam"), None, None), None);
     }
 
     #[test]

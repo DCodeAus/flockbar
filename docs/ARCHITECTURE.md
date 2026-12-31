@@ -107,7 +107,8 @@ procs::read_process_table          src/procs.rs (macos::read, linux::read, read_
 | `fuzzing.rs` | The "never crash" checks the fuzz targets and property tests share | one `pub fn` per target | `fuzz/fuzz_targets/*.rs`, its own `mod props` |
 | `doctor.rs` | `flockbar doctor` report | `gather`, `render`, `Redactor`, `classify`, `install_method` | `main.rs` |
 | `session_link.rs` | `flockbar:session/<pid>` links that make Windows notifications clickable | `APP_ID` (`DCodeAus.Flockbar`), `SCHEME`, `OPEN_FLAG`, `link`, `parse`, `from_args`, `reg_default_value`, `opens_this_copy` | menu `main.rs` (its `OPEN_FLAG` option), `notify.rs` |
-| `desktop_entry.rs` | Freedesktop `.desktop` files | `exec_value`, `exec_program`, `autostart_entry`, `config_home` | menu `login.rs`, `settings.rs`, `main.rs`; `uninstall.rs`; `doctor.rs` |
+| `desktop_entry.rs` | Freedesktop `.desktop` files | `exec_value`, `exec_program`, `autostart_entry`, `autostart_file` | menu `login.rs`; `uninstall.rs`; `doctor.rs` |
+| `paths.rs` | Where Flockbar's own files live on each system (settings, lock, timeline; XDG rules) | `Env`, `settings_file`, `lock_file`, `timeline_dir` and their pure `*_for(os, &Env)` forms, `config_home`, `data_home` | menu `settings.rs`, `main.rs`; `doctor.rs`; `timeline.rs`; `desktop_entry.rs` |
 
 ### CLI-only
 
@@ -564,7 +565,8 @@ uninstall helper is exercised by `scripts/smoke-test.ps1` in CI.
   and `main` returns; any other error runs anyway rather than refusing to
   start. The lock lives in `~/Library/Application Support/Flockbar`,
   `%LOCALAPPDATA%\Flockbar` or `$XDG_CONFIG_HOME/flockbar`. On Windows that
-  is a different folder from `settings.json` (`%APPDATA%`).
+  is a different folder from `settings.json` (`%APPDATA%`). Every one of
+  these locations comes from `src/paths.rs`.
 - **Event loop.** `tao::EventLoop<AppEvent>`, with
   `AppEvent::{Menu, Update, NotificationClicked, FocusProblem}`. Menu
   clicks arrive on another thread and are forwarded through a proxy;
@@ -1172,7 +1174,7 @@ examples, and CI runs it.
   `CLAUDE_CONFIG_DIR` (status-file location, `sessions::sessions_dir`),
   `NO_COLOR` (`src/main.rs`), `HOME`/`USERPROFILE`
   (`sessions::home_dir`), on Linux `XDG_CONFIG_HOME`
-  (`desktop_entry::config_home`) and `XDG_DATA_HOME` (`timeline::dir`),
+  and `XDG_DATA_HOME` (both in `src/paths.rs`),
   and for jumping on Linux `XDG_SESSION_TYPE`, `WAYLAND_DISPLAY` and
   `DISPLAY` (`src/focus.rs`). There is no runtime `FLOCKBAR_*`
   variable. `FLOCKBAR_VERSION` is read at compile time only, and
@@ -1486,11 +1488,6 @@ engineering ones.
 
 ### Code health
 
-- **Path logic is duplicated.** Settings and lock locations are computed in
-  `settings::path` (menu), `single_instance` (menu `main.rs`) and
-  `doctor::settings_path` / `doctor::lock_path`, with "must match"
-  comments; `timeline::dir` is a fourth location rule. Moving them into a
-  small library module would remove the drift risk.
 - **No size caps** on `settings.json`, `.git` pointer files or `.desktop`
   files (`settings::load`, `project::worktree_main_repo`,
   `uninstall::tray_leftovers`), unlike status files and timeline lines.

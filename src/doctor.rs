@@ -1002,40 +1002,15 @@ fn other_programs(models: &[ModelServer]) -> Section {
     }
 }
 
-/// Where the menu bar app keeps its settings. Must match `settings::path`
-/// in src/bin/menu/settings.rs. (`flockbar today` uses it too, to tell
-/// whether the timeline is switched on.)
+/// Where the menu bar app keeps its settings (see `paths`). `flockbar
+/// today` uses it too, to tell whether the timeline is switched on.
 pub fn settings_path() -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    let dir = std::env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join("Library/Application Support/Flockbar"));
-    #[cfg(windows)]
-    let dir = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Flockbar"));
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let dir = crate::desktop_entry::config_home(
-        std::env::var_os("XDG_CONFIG_HOME"),
-        std::env::var_os("HOME"),
-    )
-    .map(|c| c.join("flockbar"));
-    dir.map(|d| d.join("settings.json"))
+    crate::paths::settings_file()
 }
 
-/// The menu bar app's lock file (so only one copy runs). Must match
-/// `single_instance` in src/bin/menu/main.rs. Note it isn't the same
-/// folder as the settings on Windows (LOCALAPPDATA, not APPDATA).
+/// The menu bar app's lock file, so only one copy runs (see `paths`).
 pub fn lock_path() -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    let dir = std::env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join("Library/Application Support/Flockbar"));
-    #[cfg(windows)]
-    let dir = std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join("Flockbar"));
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let dir = crate::desktop_entry::config_home(
-        std::env::var_os("XDG_CONFIG_HOME"),
-        std::env::var_os("HOME"),
-    )
-    .map(|c| c.join("flockbar"));
-    dir.map(|d| d.join("running.lock"))
+    crate::paths::lock_file()
 }
 
 /// The menu bar / tray app: installed, running, starting at sign-in, and

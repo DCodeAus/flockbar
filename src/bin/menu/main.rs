@@ -633,27 +633,18 @@ fn build_tray(builder: TrayIconBuilder) -> Option<TrayIcon> {
 /// exits, even if it crashes. If the lock can't be set up at all, the app
 /// runs anyway rather than refusing to start.
 fn single_instance() -> Option<Option<std::fs::File>> {
-    #[cfg(target_os = "macos")]
-    let dir = std::env::var_os("HOME")
-        .map(|h| std::path::PathBuf::from(h).join("Library/Application Support/Flockbar"));
-    #[cfg(windows)]
-    let dir =
-        std::env::var_os("LOCALAPPDATA").map(|a| std::path::PathBuf::from(a).join("Flockbar"));
-    // Linux: next to the settings, in $XDG_CONFIG_HOME/flockbar or
-    // ~/.config/flockbar.
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let dir = flockbar::desktop_entry::config_home(
-        std::env::var_os("XDG_CONFIG_HOME"),
-        std::env::var_os("HOME"),
-    )
-    .map(|c| c.join("flockbar"));
-    let Some(dir) = dir else { return Some(None) };
-    let _ = std::fs::create_dir_all(&dir);
+    // Where it goes on each system: see flockbar::paths.
+    let Some(lock) = flockbar::paths::lock_file() else {
+        return Some(None);
+    };
+    if let Some(dir) = lock.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     let Ok(file) = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(dir.join("running.lock"))
+        .open(lock)
     else {
         return Some(None);
     };
