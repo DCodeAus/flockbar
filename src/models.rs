@@ -288,8 +288,9 @@ const UNCHECKED: &str = "couldn't check who owns the port";
 /// requests). If the server quit in exactly that gap and another program
 /// grabbed the port, that program would be asked instead. The worst it
 /// could do is show made-up model names (every reply is cleaned before
-/// it's shown, and nothing is sent but a plain GET), and the next refresh
-/// checks again. Closing the gap completely would mean asking the
+/// it's shown, and nothing is sent but a plain GET), and the next ask
+/// checks again (the next one-off run, or within 15 seconds in the menu
+/// bar app and `--watch`; see schedule.rs). Closing the gap completely would mean asking the
 /// operating system who owns the very connection we opened, which needs a
 /// different tool on each system, so it's left as is.
 fn ask(
@@ -875,6 +876,7 @@ pub fn describe(s: &ModelServer) -> String {
             })
             .collect::<Vec<_>>()
             .join(", "),
+        (None, Some(why)) if why == CHECKING => "checking models".to_string(),
         (None, Some(why)) => format!("models unknown ({})", safe_text(why)),
         (None, None) => "models unknown".to_string(),
     };
@@ -1125,6 +1127,11 @@ mod tests {
         assert_eq!(
             describe(&s),
             "LM Studio · models unknown (server off) · CPU 4% · 21.3 GB"
+        );
+        s.note = Some(CHECKING.into());
+        assert_eq!(
+            describe(&s),
+            "LM Studio · checking models · CPU 4% · 21.3 GB"
         );
         s.models = Some(vec![]);
         assert!(describe(&s).contains("no model loaded"));

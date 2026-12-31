@@ -230,7 +230,11 @@ fn main() {
             {
                 break;
             }
-            pause(&refresh_asked, REFRESH);
+            // "Refresh now" means everything, not just the sessions: the
+            // GPU, battery, Docker and model servers are taken again too.
+            if pause(&refresh_asked, REFRESH) {
+                refresher.take_all_next();
+            }
         }
     });
 
@@ -586,14 +590,21 @@ fn today_lines(recording: &Option<Timeline>) -> Option<Vec<Line>> {
 /// The background thread's wait between updates: `period`, or less if
 /// "Refresh now" is clicked meanwhile. Several clicks while it's busy
 /// count as one, so they don't queue up a run of back-to-back updates.
-fn pause(asked: &std::sync::mpsc::Receiver<()>, period: Duration) {
+/// True if it was cut short by "Refresh now".
+fn pause(asked: &std::sync::mpsc::Receiver<()>, period: Duration) -> bool {
     use std::sync::mpsc::RecvTimeoutError;
     match asked.recv_timeout(period) {
-        Ok(()) => while asked.try_recv().is_ok() {},
-        Err(RecvTimeoutError::Timeout) => {}
+        Ok(()) => {
+            while asked.try_recv().is_ok() {}
+            true
+        }
+        Err(RecvTimeoutError::Timeout) => false,
         // Nobody can ask any more (the app is closing): just wait, rather
         // than spin round the loop.
-        Err(RecvTimeoutError::Disconnected) => std::thread::sleep(period),
+        Err(RecvTimeoutError::Disconnected) => {
+            std::thread::sleep(period);
+            false
+        }
     }
 }
 
@@ -758,13 +769,13 @@ mod tests {
             ask.send(()).unwrap();
         }
         let t = Instant::now();
-        pause(&asked, Duration::from_secs(30));
+        assert!(pause(&asked, Duration::from_secs(30)));
         assert!(t.elapsed() < Duration::from_secs(5));
         assert!(asked.try_recv().is_err());
 
         // Not asked: waits the whole period.
         let t = Instant::now();
-        pause(&asked, Duration::from_millis(150));
+        assert!(!pause(&asked, Duration::from_millis(150)));
         assert!(t.elapsed() >= Duration::from_millis(150));
 
         // Asked from another thread partway through: wakes up early.
@@ -773,7 +784,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
             let _ = ask.send(());
         });
-        pause(&asked, Duration::from_secs(30));
+        assert!(pause(&asked, Duration::from_secs(30)));
         assert!(t.elapsed() < Duration::from_secs(5));
     }
 }

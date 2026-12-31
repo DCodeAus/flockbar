@@ -80,8 +80,9 @@ release on GitHub also lists the pull requests it includes.
   every 30 seconds, and local model servers are asked on a background
   thread every 15 seconds, so a slow model server no longer holds up the
   session list. That cuts the CPU used by the commands the menu bar app
-  starts by about 60%. A one-off `flockbar`, `--json` or `doctor` still
-  takes every reading fresh, and now asks model servers all at once.
+  starts by about 60%. **Refresh now** still takes every reading again,
+  and a one-off `flockbar`, `--json` or `doctor` still takes every reading
+  fresh (and now asks model servers all at once).
 - The command-line table's "busy" and "idle" counts (in the footer and the
   `--by-project` headings) now count only sessions you started, like the
   menu bar; helper agents are shown separately as "(N helpers)".

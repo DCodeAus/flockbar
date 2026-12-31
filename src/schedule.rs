@@ -78,6 +78,11 @@ impl<T> Cached<T> {
         self.value.get_or_insert_with(read)
     }
 
+    /// Make the kept value due, so the next `get` takes a new one.
+    pub fn expire(&mut self) {
+        self.taken = None;
+    }
+
     /// How long ago the kept value was taken (zero if never).
     pub fn age(&self, now: Instant) -> Duration {
         self.taken
@@ -121,16 +126,20 @@ mod tests {
         let t0 = Instant::now();
         let every = Duration::from_secs(15);
         let mut c = Cached::default();
-        let mut reads = 0;
-        let mut read = |n| {
-            reads += 1;
+        let reads = std::cell::Cell::new(0);
+        let read = |n| {
+            reads.set(reads.get() + 1);
             n
         };
         assert_eq!(*c.get(every, t0, || read(1)), 1);
         assert_eq!(*c.get(every, t0 + Duration::from_secs(3), || read(2)), 1);
         assert_eq!(c.age(t0 + Duration::from_secs(3)), Duration::from_secs(3));
         assert_eq!(*c.get(every, t0 + Duration::from_secs(15), || read(3)), 3);
-        assert_eq!(reads, 2);
+        assert_eq!(reads.get(), 2);
+        // Expired: taken again at once, however recent it was.
+        c.expire();
+        assert_eq!(*c.get(every, t0 + Duration::from_secs(16), || read(4)), 4);
+        assert_eq!(reads.get(), 3);
         assert_eq!(Cached::<u8>::default().age(t0), Duration::ZERO);
     }
 }

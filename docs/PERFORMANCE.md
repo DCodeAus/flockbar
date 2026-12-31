@@ -95,9 +95,9 @@ so the numbers are what a busy laptop sees, not a quiet one.
 **At a glance (v0.2.0, this Mac):** a one-off `flockbar --json` takes about
 0.47 s and 0.11 s of CPU, most of it the 200 ms CPU-sampling wait and
 `docker ps`; the menu bar app and the commands it runs use about 3.5% of
-one core, in about 79 MB of memory (about 3% after the reading schedules,
-see "Before and after: reading schedules"); the in-memory work for a
-typical machine is about 0.1 ms. The details follow. The tables under
+one core, in about 79 MB of memory, and about a third less since the
+slower readings got their own schedules (see "Before and after: reading
+schedules"); the in-memory work for a typical machine is about 0.1 ms. The details follow. The tables under
 "`flockbar --json` end to end" and "Menu bar app at rest" are the first
 measurements, from before v0.2.0, when the process list still came from
 `ps`; "Before and after" has the current numbers next to them.

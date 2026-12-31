@@ -144,6 +144,15 @@ impl Refresher {
         Self::default()
     }
 
+    /// Make every reading due, so the next snapshot takes them all again
+    /// (the menu's "Refresh now"). Model servers are still asked in the
+    /// background: a new round starts at once, unless one is under way.
+    pub fn take_all_next(&mut self) {
+        self.kept.slow.expire();
+        self.kept.docker.expire();
+        self.kept.models.last = None;
+    }
+
     /// Take a snapshot: sessions fresh, other readings when they're due.
     /// Never waits for a model server (see `ModelAnswers`).
     pub fn snapshot(&mut self, only: Option<&str>) -> Snapshot {
@@ -460,6 +469,15 @@ mod tests {
         // meanwhile.
         let t2 = t0 + schedule::MODELS_EVERY;
         assert!(matches!(m.update(&found, t2)[..], [Some(Err(_))]));
+        assert!(m.asking.is_some());
+
+        // "Refresh now": asked again straight away once the round is in.
+        wait_for_round(&m);
+        let t3 = t2 + Duration::from_secs(3);
+        assert!(matches!(m.update(&found, t3)[..], [Some(Err(_))]));
+        assert!(m.asking.is_none());
+        m.last = None;
+        assert!(matches!(m.update(&found, t3)[..], [Some(Err(_))]));
         assert!(m.asking.is_some());
 
         // The server goes away: its answer is forgotten.
