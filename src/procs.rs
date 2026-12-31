@@ -36,10 +36,10 @@ pub struct Proc {
 
 // Its parsing is plain text handling, so it's also built for tests on
 // every system.
-#[cfg(any(target_os = "linux", test))]
-mod linux;
+#[cfg(any(target_os = "linux", test, feature = "fuzzing"))]
+pub(crate) mod linux;
 #[cfg(target_os = "macos")]
-mod macos;
+pub(crate) mod macos;
 
 /// Every process on the machine.
 ///

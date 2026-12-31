@@ -9,8 +9,9 @@
 #   Runs each fuzz target in fuzz/ for 60 seconds with cargo-fuzz
 #   (libFuzzer), which needs nightly Rust. The targets cover Claude Code's
 #   status files, local model servers' replies, `docker` and `ps` output,
-#   `.git` files, macOS tools' output and the cleaner that makes outside
-#   text safe to show. Each starts from the seed inputs in fuzz/corpus/ and
+#   `.git` files, macOS tools' output, Linux's /proc files, timeline files,
+#   `flockbar:` links and the cleaner that makes outside text safe to show.
+#   (The macOS process-list targets check nothing on this Linux runner.) Each starts from the seed inputs in fuzz/corpus/ and
 #   keeps changing them, guided by which code each new input reaches.
 #   If a target finds a crash, the run fails and the input that caused it
 #   is kept as a downloadable artifact ("fuzz-artifacts"). To reproduce it

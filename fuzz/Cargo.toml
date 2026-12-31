@@ -72,3 +72,38 @@ path = "fuzz_targets/system_tools.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mac_records"
+path = "fuzz_targets/mac_records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mac_procargs"
+path = "fuzz_targets/mac_procargs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "linux_proc"
+path = "fuzz_targets/linux_proc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "timeline_file"
+path = "fuzz_targets/timeline_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session_link"
+path = "fuzz_targets/session_link.rs"
+test = false
+doc = false
+bench = false
