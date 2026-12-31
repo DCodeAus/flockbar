@@ -146,6 +146,9 @@ pub fn snapshot(only: Option<&str>, sampler: &mut usage::Sampler) -> Snapshot {
 pub struct Refresher {
     sampler: usage::Sampler,
     kept: Kept,
+    /// The wall-clock time of the last snapshot, to notice a sleep
+    /// (see `schedule::woke_up`).
+    last_wall: Option<SystemTime>,
 }
 
 impl Refresher {
@@ -165,6 +168,11 @@ impl Refresher {
     /// Take a snapshot: sessions fresh, other readings when they're due.
     /// Never waits for a model server (see `ModelAnswers`).
     pub fn snapshot(&mut self, only: Option<&str>) -> Snapshot {
+        let wall = SystemTime::now();
+        if schedule::woke_up(self.last_wall, wall) {
+            self.take_all_next();
+        }
+        self.last_wall = Some(wall);
         take(
             only,
             &mut self.sampler,
@@ -352,7 +360,17 @@ fn take(
                 .docker
                 .get(schedule::DOCKER_EVERY, now, || containers::sessions(None))
                 .clone();
-            aged(list, k.docker.age(now))
+            let list = aged(list, k.docker.age(now));
+            // On Linux a container's programs are ordinary processes here,
+            // with the same ids, so a kept session whose process has ended
+            // is dropped now rather than shown for up to 30 seconds. (On
+            // macOS and Windows the ids are the Docker virtual machine's,
+            // so they can't be checked against this list.)
+            if cfg!(target_os = "linux") {
+                still_running(list, |pid| by_pid.contains_key(&pid))
+            } else {
+                list
+            }
         }
         None => containers::sessions(None),
     };
@@ -404,6 +422,11 @@ fn take(
 /// Sessions kept from an earlier refresh, with their running time moved on
 /// by `age` (how long ago they were read). A running time of 0 means Docker
 /// didn't say, so it's left at 0.
+/// Only the sessions whose process is still running, by `alive`.
+fn still_running(list: Vec<Session>, alive: impl Fn(u32) -> bool) -> Vec<Session> {
+    list.into_iter().filter(|s| alive(s.pid)).collect()
+}
+
 fn aged(list: Vec<Session>, age: Duration) -> Vec<Session> {
     list.into_iter()
         .map(|mut s| {
@@ -432,6 +455,16 @@ mod tests {
         let aged = aged(vec![s, unknown], Duration::from_secs(12));
         assert_eq!(aged[0].uptime_secs, 112);
         assert_eq!(aged[1].uptime_secs, 0);
+    }
+
+    #[test]
+    fn kept_container_sessions_whose_process_ended_are_dropped() {
+        let list = vec![
+            helpers::tests::session(7, None),
+            helpers::tests::session(8, None),
+        ];
+        let left = still_running(list, |pid| pid == 8);
+        assert_eq!(left.iter().map(|s| s.pid).collect::<Vec<_>>(), [8]);
     }
 
     /// A llama.cpp server on a port nothing listens on: asking it is quick

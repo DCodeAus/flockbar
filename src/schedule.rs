@@ -23,7 +23,7 @@
 //!     models they have loaded every 15 seconds, asked on a background
 //!     thread so a slow server never holds up the session list.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Machine readings (GPU, battery, heat, memory pressure) while sessions run.
 pub const MACHINE_EVERY: Duration = Duration::from_secs(15);
@@ -33,6 +33,23 @@ pub const MACHINE_EVERY_IDLE: Duration = Duration::from_secs(60);
 pub const DOCKER_EVERY: Duration = Duration::from_secs(30);
 /// Asking local model servers which models they have loaded.
 pub const MODELS_EVERY: Duration = Duration::from_secs(15);
+
+/// More wall-clock time than this between two refreshes means the
+/// computer was probably asleep (see `woke_up`).
+pub const WAKE_GAP: Duration = Duration::from_secs(30);
+
+/// Did the computer sleep (or the clock jump) since the last refresh at
+/// `last` (None: this is the first)? `Instant`, which the schedules use,
+/// doesn't move while a Mac sleeps, so without this the battery, GPU and
+/// heat from before the sleep would be shown for up to a minute after
+/// waking. The wall clock does move, so a gap of more than `WAKE_GAP` on
+/// it (or a clock that went backwards) means: take every reading again.
+pub fn woke_up(last: Option<SystemTime>, now: SystemTime) -> bool {
+    match last {
+        None => false,
+        Some(t) => now.duration_since(t).map_or(true, |gap| gap > WAKE_GAP),
+    }
+}
 
 /// Is a reading last taken at `last` (None: never) due again at `now`,
 /// if it's taken every `every`?
@@ -94,6 +111,21 @@ impl<T> Cached<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_wall_clock_gap_means_the_computer_slept() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        // First refresh: nothing to compare with.
+        assert!(!woke_up(None, t0));
+        // Normal refreshes, 3 s apart, or right at the limit.
+        assert!(!woke_up(Some(t0), t0 + Duration::from_secs(3)));
+        assert!(!woke_up(Some(t0), t0 + WAKE_GAP));
+        // An hour's sleep.
+        assert!(woke_up(Some(t0), t0 + Duration::from_secs(3600)));
+        assert!(woke_up(Some(t0), t0 + WAKE_GAP + Duration::from_secs(1)));
+        // The clock was set back.
+        assert!(woke_up(Some(t0), t0 - Duration::from_secs(5)));
+    }
 
     #[test]
     fn due_when_never_taken_or_old_enough() {

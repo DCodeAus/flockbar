@@ -596,7 +596,13 @@ uninstall helper is exercised by `scripts/smoke-test.ps1` in CI.
   its answer arrives. In between, the last value is shown. A one-off run
   (`flockbar`, `--json`, `doctor`) calls `snapshot` and takes every reading
   fresh. Because the Docker list is kept for up to 30 s, a container
-  session can linger that long after its container stops. The effective
+  session can linger that long after its container stops on macOS and
+  Windows; on Linux, where its pid is in the host's process table, a kept
+  session whose process has gone is dropped at the next refresh
+  (`still_running`). `Instant` doesn't advance while a Mac sleeps, so
+  `Refresher::snapshot` also compares wall-clock time with the last
+  snapshot and, after a gap of more than 30 s (`schedule::woke_up`), makes
+  every reading due again. The effective
   cadence is 3 s plus snapshot time, which is now mostly the process
   table, plus a Docker or machine reading when one is due. The thread
   exits when `send_event` fails after the loop ends.

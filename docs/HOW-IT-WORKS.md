@@ -452,8 +452,9 @@ memory (`docker stats` takes seconds), and the PID that Docker's virtual
 machine uses. All the calls together get **1.5 seconds**; if Docker hangs,
 we stop waiting and skip Docker for the next minute, so the menu never
 stalls. The menu bar app and `--watch` ask Docker only every 30 seconds and
-show the last list in between, so a container session can linger for up to
-30 seconds after its container stops. On Linux, where containers are
+show the last list in between, so on macOS and Windows a container session
+can linger for up to 30 seconds after its container stops (on Linux it goes
+as soon as its process does). On Linux, where containers are
 ordinary processes, a session already found in step 2 isn't listed twice.
 
 > **Try it yourself** (with Docker running)
@@ -652,11 +653,12 @@ same code for steps 1–7. What's different is how it runs:
   the last value is shown in between ([`src/schedule.rs`](../src/schedule.rs)):
   the machine's GPU, battery, heat and memory pressure every 15 seconds (60
   while no AI session is running), Docker's containers every 30 seconds (so
-  a container session can stay listed up to 30 seconds after its container
-  stops), and which models the local model servers have loaded every 15
+  on macOS and Windows a container session can stay listed up to 30 seconds
+  after its container stops), and which models the local model servers have loaded every 15
   seconds, asked on a background thread so a slow server never holds up the
   list (a newly started server shows "checking" until it answers). Their
-  CPU and memory are still fresh every refresh. A one-off `flockbar`,
+  CPU and memory are still fresh every refresh. After the computer wakes
+  from sleep, every reading is taken again straight away. A one-off `flockbar`,
   `--json` or `doctor` takes every reading fresh.
 - **Only rebuild when something changed.** Each update is compared with what
   the menu currently shows. If only the text changed, the lines are updated
