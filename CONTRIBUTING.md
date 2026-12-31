@@ -247,7 +247,8 @@ match `rustc -vV`'s LLVM version.
 
 ### Fuzz testing
 
-Optional locally; CI runs every target for a minute each week. It needs
+Optional locally; CI runs every target for a minute each week (the two
+`mac_` ones on a macOS runner, the rest on Linux). It needs
 nightly Rust through rustup (Homebrew's Rust can't do it) and runs on macOS
 and Linux:
 
@@ -270,7 +271,7 @@ The targets, one per kind of outside input:
 | `text_sanitiser` | `safe_text`, the cleaner for anything shown |
 | `git_file` | a worktree's `.git` file |
 | `system_tools` | `ioreg` and `pmset` output (macOS) |
-| `mac_records`, `mac_procargs` | the process list and command lines macOS hands over (these check nothing on other systems, including CI's weekly Linux run; run them on a Mac) |
+| `mac_records`, `mac_procargs` | the process list and command lines macOS hands over (built only on macOS: elsewhere they check nothing, so CI runs them in a separate macOS job) |
 | `linux_proc` | Linux's `/proc/<pid>/stat` (and the terminal number in it), `uptime` and `cmdline` |
 | `timeline_file` | a day's timeline file, including lines cut short and kinds of event from a newer version |
 | `session_link` | `flockbar:session/<pid>` links and the registry's link command (Windows) |

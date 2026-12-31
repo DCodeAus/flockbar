@@ -204,9 +204,9 @@ PowerShell's name and clicking them does nothing.
   `ps` and `docker` output, `.git` files, macOS tools' output (`ioreg`,
   `pmset`), the direct process-list readers (macOS and Linux), timeline
   files and `flockbar:` links, and the cleaner for shown text, are fuzz
-  tested ([.github/workflows/fuzz.yml](.github/workflows/fuzz.yml) runs
-  them weekly on Linux, so the macOS process-list targets are fuzzed only
-  when run on a Mac) and property tested on every change. The tmux,
+  tested weekly ([.github/workflows/fuzz.yml](.github/workflows/fuzz.yml),
+  the macOS process-list targets on a macOS runner) and property tested
+  on every change. The tmux,
   `wmctrl` and port-check parsers are property tested on every change but
   not fuzzed, and neither is the menu app's settings file.
 - GitHub Actions are pinned to exact versions (commit hashes), and
