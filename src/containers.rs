@@ -205,6 +205,9 @@ pub fn parse_ps(text: &str) -> Vec<Container> {
         .filter(|v| v["State"].as_str().is_none_or(|s| s == "running"))
         .filter_map(|v| {
             let id = v["ID"].as_str()?.to_string();
+            if !plain_id(&id) {
+                return None;
+            }
             // A container can have more than one name ("a,b"): use the first.
             let name = v["Names"].as_str().unwrap_or("").split(',').next()?;
             // No name: the short id, as `docker ps` shows it. Counted in
@@ -217,6 +220,16 @@ pub fn parse_ps(text: &str) -> Vec<Container> {
             Some(Container { name, id })
         })
         .collect()
+}
+
+/// Is this a container id we can use? A real one is one plain word
+/// (Docker's are hex). Anything else is skipped: it would be shown as the
+/// name when the container has none, and it's passed to `docker top`,
+/// which would take one starting with "-" as an option.
+fn plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('-')
+        && !id.contains(|c: char| c == ',' || c.is_whitespace() || c.is_control())
 }
 
 /// Read `docker top` output into processes. The first line names the
@@ -452,6 +465,31 @@ not json
         assert_eq!(c[0].name, "aA®a𑼒𐄀éééééé");
     }
 
+    /// Found by fuzzing: a line with no name falls back to the short id, so
+    /// an "id" with a comma in it came out as a name with a comma. A real
+    /// container id is one plain word, so a line whose id isn't is skipped,
+    /// as is one that starts with "-" (it's passed to `docker top`, which
+    /// would read it as an option).
+    #[test]
+    fn skips_a_container_whose_id_is_not_one_plain_word() {
+        // The fuzzer's input, byte for byte (it isn't all valid UTF-8).
+        let crash = String::from_utf8_lossy(b"{\"Command\":\"\\\"sleep infinity\\\"\",\"ID\":\"3f1c9a7brs\"}\n{\"ID\":\"9a8b7c6d5e4f\",\"Image\":\"postgres:16\",\"Names\":\"db,db-alias\",\"State\":\"running\"}\n{\"ID\":\"012345678\"State\":\"running\",\"Status\":\"Up 2 hours\"}\n{\"ID\":\"9a8b7c6d5e4f\",\"Image\":\"postgres:16\",\"Names\":\"db,dba-alias\",\"State\":\"running\"}\n{\"ID\":\"0123456789abcdef\",\"Names\":\"\"}\n{\"ID\":\"xb,dba-alias\",\"State\":\"running\"}\n{\"ID\":\"0123456789abcdef          kspteaa\xb6bc /wor     ELAPSED             COMMAND\n42                  1    dc /wor     ELAPSED             COMMAND\n4");
+        let names: Vec<String> = parse_ps(&crash).into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["3f1c9a7brs", "db", "db", "0123456789ab"]);
+        assert!(parse_ps(r#"{"ID":"xb,dba-alias","State":"running"}"#).is_empty());
+        for id in ["a b", r"a\tb", r"a\u0000b", "--help", ""] {
+            let line = format!(r#"{{"ID":"{id}","Names":"box"}}"#);
+            assert!(parse_ps(&line).is_empty(), "{id:?}");
+        }
+        // The rest of the output is still read.
+        let c = parse_ps(
+            r#"{"ID":"xb,dba-alias","State":"running"}
+{"ID":"9a8b7c6d5e4f","Names":"db,db-alias","State":"running"}"#,
+        );
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].name, "db");
+    }
+
     #[test]
     fn reads_default_docker_top() {
         let top = "\
@@ -554,7 +592,8 @@ mod props {
         }
 
         /// Well-formed JSON lines with any id, names and state: never a
-        /// crash, never a stopped container, and only the first name.
+        /// crash, never a stopped container or one with an unusable id,
+        /// and only the first name.
         #[test]
         fn docker_ps_lines_with_any_values(
             rows in prop::collection::vec((any::<String>(), any::<String>(), proptest::option::of(any::<String>())), 0..5)
@@ -572,7 +611,7 @@ mod props {
             let found = parse_ps(&text);
             let running: Vec<_> = rows
                 .iter()
-                .filter(|(_, _, s)| s.as_deref().is_none_or(|s| s == "running"))
+                .filter(|(id, _, s)| plain_id(id) && s.as_deref().is_none_or(|s| s == "running"))
                 .collect();
             prop_assert_eq!(found.len(), running.len());
             for (c, (id, names, _)) in found.iter().zip(running) {
@@ -584,6 +623,7 @@ mod props {
                 };
                 prop_assert_eq!(&c.id, id);
                 prop_assert_eq!(&c.name, &want);
+                prop_assert!(!c.name.contains(','), "{:?}", c.name);
             }
         }
 
