@@ -578,11 +578,24 @@ uninstall helper is exercised by `scripts/smoke-test.ps1` in CI.
   clicks arrive on another thread and are forwarded through a proxy;
   notification clicks go through a `OnceLock<Mutex<EventLoopProxy>>`
   (`notify::set_proxy`).
-- **Refresh thread.** One background thread owns a `Sampler` for the app's
-  lifetime, calls `snapshot(None, ...)`, posts `Update`, then waits
-  `REFRESH` (3 s) in `pause`, which returns early when "Refresh now" sends
-  on the `refresh_now` channel. The effective cadence is 3 s plus snapshot
-  time (which includes any model-server HTTP and Docker calls). The thread
+- **Refresh thread.** One background thread owns a `Refresher`
+  (`src/lib.rs`) for the app's lifetime, calls `refresher.snapshot(None)`,
+  posts `Update`, then waits `REFRESH` (3 s) in `pause`, which returns
+  early when "Refresh now" sends on the `refresh_now` channel (that also
+  calls `take_all_next`, so every reading is taken again). The cadences
+  come from `src/schedule.rs`: sessions (process table and status files)
+  every refresh, 3 s in the menu and 2 s in `--watch`; machine readings
+  (GPU, battery, heat, memory pressure) every 15 s, or 60 s while no AI
+  session is running; Docker every 30 s; local model servers' CPU and
+  memory every refresh, but their loaded models every 15 s, asked by
+  `models::ask_all` (servers in parallel) on one background thread that
+  the snapshot never waits for, so a new server shows "checking" until
+  its answer arrives. In between, the last value is shown. A one-off run
+  (`flockbar`, `--json`, `doctor`) calls `snapshot` and takes every reading
+  fresh. Because the Docker list is kept for up to 30 s, a container
+  session can linger that long after its container stops. The effective
+  cadence is 3 s plus snapshot time, which is now mostly the process
+  table, plus a Docker or machine reading when one is due. The thread
   exits when `send_event` fails after the loop ends.
 - **Tray creation** waits for `StartCause::Init`:
   macOS uses a template (monochrome) icon, others a coloured one.
@@ -1358,8 +1371,9 @@ talking about scale. For Flockbar they are:
 - **N**, processes on the machine (hundreds to a few thousand);
 - **S**, AI sessions found (usually under 20);
 - **M**, local model servers (usually 0 to 2);
-- the refresh interval: 3 s plus the time a snapshot takes, in the menu;
-  once per run for the CLI.
+- the refresh interval: 3 s plus the time a snapshot takes, in the menu
+  (2 s in `--watch`), with slower readings on their own schedules
+  (section 6); once per run for the CLI.
 
 Cost per refresh:
 
@@ -1372,7 +1386,9 @@ Cost per refresh:
 - grouping by project and laying out the menu, linear in S (the parent
   lookups are built once per call, `helpers::Tree`);
 - per model server, a port-owner check and up to two loopback HTTP
-  requests, run one after another.
+  requests; servers are asked in parallel, and in the menu app and
+  `--watch` only every 15 s, on a background thread the refresh doesn't
+  wait for.
 
 [PERFORMANCE.md](PERFORMANCE.md) measures these against N and S (the
 benchmarks in `benches/refresh.rs` go up to N = 5,000 and S = 200).
@@ -1384,8 +1400,9 @@ only today's events in memory, and its files are capped at 2 MiB a day and
 few thousand short records is small next to the 3 s interval, which is why
 N isn't the limit. In practice the refresh time is dominated by the
 outside programs and I/O (Docker, `ioreg`, `pmset`, model servers) rather
-than by N; serial model-server
-queries and Windows' two process scans are both listed in
+than by N, which is why the menu app and `--watch` take those on their own
+slower schedules (`src/schedule.rs`, see [section 6](#6-the-menu-bar--tray-app)).
+Windows' two process scans are listed in
 [section 12](#12-known-limitations-and-refactor-candidates).
 
 The real limit is human. A menu of more than a few dozen sessions stops
@@ -1494,12 +1511,6 @@ engineering ones.
 
 ### Behaviour
 
-- **Model-server queries are serial and inside the snapshot.** Each server
-  can cost up to about 2.8 s per endpoint (300 ms connect, 500 ms write,
-  2 s read), plus its port-owner check (`lsof` or `netstat`, up to 2 s),
-  and LM Studio tries two endpoints and llama.cpp two ports (`models::ask`).
-  That delays the CLI and the menu's refresh. A per-server cache or
-  parallel queries would bound it.
 - **Fixed ports** for Ollama (11434) and LM Studio (1234) in `models::ask`;
   `OLLAMA_HOST` and custom LM Studio ports aren't honoured.
 - **Docker output over 4 MiB is cut off.** The reader thread in

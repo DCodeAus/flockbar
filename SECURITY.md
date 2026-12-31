@@ -85,7 +85,8 @@ another program on your computer from opening the port first and feeding
 Flockbar made-up model names. There is a gap of a few milliseconds between
 this check and the request; if the server quit in exactly that moment and
 another program took the port, the worst it could do is show made-up model
-names (cleaned like all shown text) until the next refresh checks again. It
+names (cleaned like all shown text) until the servers are next asked (the
+menu bar app and `--watch` ask again up to every 15 seconds). It
 doesn't protect against a program that
 already runs as you and sets out to tamper with Flockbar itself: such a
 program could change what Flockbar shows in other ways. On macOS, `lsof`
