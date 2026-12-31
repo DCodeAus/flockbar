@@ -174,7 +174,7 @@ fn render_with(
         cols.retain(|c| *c != Col::Agent);
     }
 
-    // 3a. Too wide even with NAME and FOLDER at their minimum? Drop VERSION,
+    // 2. Too wide even with NAME and FOLDER at their minimum? Drop VERSION,
     //     then TTY, until it fits (or nothing optional is left to drop).
     for optional in [Col::Version, Col::Tty] {
         if min_width(&cols, sessions) <= width {
@@ -183,7 +183,7 @@ fn render_with(
         cols.retain(|c| *c != optional);
     }
 
-    // 2. One row of cells per session. A helper agent (see helpers.rs)
+    // 3. One row of cells per session. A helper agent (see helpers.rs)
     //    sits under its parent with "└ " before its name, indented two
     //    more spaces for each level. A helper with no name of its own
     //    (tools other than Claude Code) shows its tool's name instead.
@@ -194,7 +194,7 @@ fn render_with(
         .map(|(s, &depth)| cols.iter().map(|c| cell_at(*c, s, depth)).collect())
         .collect();
 
-    // 3b. Each column is as wide as its widest value...
+    // 4. Each column is as wide as its widest value...
     let mut w: Vec<usize> = cols
         .iter()
         .enumerate()
@@ -207,8 +207,14 @@ fn render_with(
         })
         .collect();
     // ...then squeeze NAME first, then FOLDER, so the row fits the window.
-    let folder = cols.iter().position(|c| *c == Col::Folder).unwrap();
-    let name = cols.iter().position(|c| *c == Col::Name).unwrap();
+    let folder = cols
+        .iter()
+        .position(|c| *c == Col::Folder)
+        .expect("FOLDER is always one of the columns");
+    let name = cols
+        .iter()
+        .position(|c| *c == Col::Name)
+        .expect("NAME is always one of the columns");
     let fixed: usize = w[..folder].iter().sum::<usize>() + GAP * (cols.len() - 1);
     let room = width.saturating_sub(fixed);
     if w[folder] + w[name] > room {
@@ -222,7 +228,7 @@ fn render_with(
         r[name] = cut_right(&r[name], w[name]);
     }
 
-    // 4. Colour, and lay the cells out in lines.
+    // 5. Colour, and lay the cells out in lines.
     let status = cols.iter().position(|c| *c == Col::Status);
     let header: Vec<String> = cols.iter().map(|c| c.header().to_string()).collect();
 
@@ -266,7 +272,7 @@ fn render_with(
         out.extend(lines);
     }
 
-    // 5. Footer: totals, then how many sessions live in each app (and in
+    // 6. Footer: totals, then how many sessions live in each app (and in
     //    each tool, when more than one kind is running).
     let mut per_app: BTreeMap<&str, usize> = BTreeMap::new();
     let mut per_agent: BTreeMap<&str, usize> = BTreeMap::new();
