@@ -137,8 +137,8 @@ merge, so the list of jobs can change without touching the branch rules.
 To keep runs short, CI on a pull request:
 
 - skips the build and tests if the pull request only changes
-  documentation (Markdown files, `docs/`, `site/`, `LICENSE`, or the issue
-  and pull request templates). The first job, `changes`, compares the
+  documentation (Markdown files, `docs/`, `site/`, the `LICENSE-*`
+  files, or the issue and pull request templates). The first job, `changes`, compares the
   pull request with its base to decide; **CI passed** still reports a
   result, so a documentation-only pull request isn't left waiting. The
   docs check (`sh scripts/check-docs.sh`) has a job of its own that always
@@ -358,8 +358,8 @@ The version number comes from
   says `1.0.0`. `sh scripts/test-next-version.sh` checks these rules.
 
 If only documentation changed since the last release (`.md` files, `docs/`,
-the website in `site/`, `LICENSE`, the issue templates, `dependabot.yml` or
-the Pages workflow), the weekly run makes no release.
+the website in `site/`, the `LICENSE-*` files, the issue templates,
+`dependabot.yml` or the Pages workflow), the weekly run makes no release.
 
 If your change is one users will notice (a new feature, a fix, something
 that looks or behaves differently), add a line for it under **Unreleased**
@@ -452,6 +452,17 @@ tap step is skipped and the release still goes out.
 
 Please **don't** open a public issue. Follow [SECURITY.md](SECURITY.md) to
 report it privately (**Security › Report a vulnerability** on GitHub).
+
+## Licence of contributions
+
+Flockbar is licensed under either of
+[Apache License, Version 2.0](LICENSE-APACHE) or [MIT licence](LICENSE-MIT),
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally
+submitted for inclusion in Flockbar by you, as defined in the Apache-2.0
+licence, shall be dual licensed as above, without any additional terms or
+conditions.
 
 ## Where to start
 

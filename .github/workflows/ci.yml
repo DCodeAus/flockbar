@@ -2,7 +2,7 @@
 # ARM), macOS and Windows. A newer push to the same pull request cancels
 # the older run. Pushes to main always run in full.
 #  0. "changes" looks at which files the pull request touches. If it only
-#     changes documentation (Markdown, docs/, site/, LICENSE, the issue and
+#     changes documentation (Markdown, docs/, site/, LICENSE-*, the issue and
 #     pull request templates), every job below is skipped. The last job,
 #     "CI passed", always runs: it fails if any job failed or was
 #     cancelled, and passes if they all passed or were skipped. It is the
@@ -90,7 +90,8 @@ jobs:
             ':(exclude,glob)**/*.md' \
             ':(exclude,glob)docs/**' \
             ':(exclude,glob)site/**' \
-            ':(exclude)LICENSE' \
+            ':(exclude)LICENSE-MIT' \
+            ':(exclude)LICENSE-APACHE' \
             ':(exclude,glob).github/ISSUE_TEMPLATE/**' \
             ':(exclude).github/pull_request_template.md')
           if [ -n "$code_files" ]; then

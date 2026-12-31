@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/DCodeAus/flockbar/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DCodeAus/flockbar/actions/workflows/ci.yml?query=branch%3Amain)
 [![Latest release](https://img.shields.io/github/v/release/DCodeAus/flockbar)](https://github.com/DCodeAus/flockbar/releases/latest)
-[![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
+[![Licence: MIT OR Apache-2.0](https://img.shields.io/badge/licence-MIT%20OR%20Apache--2.0-blue)](#licence)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/DCodeAus/flockbar/badge)](https://scorecard.dev/viewer/?uri=github.com/DCodeAus/flockbar)
 ![Platforms: macOS, Windows, Linux](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
 
@@ -419,4 +419,10 @@ Releases, the Homebrew tap and build notes are in
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT licence](LICENSE-MIT), at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally
+submitted for inclusion in Flockbar by you, as defined in the Apache-2.0
+licence, shall be dual licensed as above, without any additional terms or
+conditions.

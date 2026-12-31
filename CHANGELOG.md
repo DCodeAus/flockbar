@@ -8,6 +8,12 @@ release on GitHub also lists the pull requests it includes.
 
 ## [Unreleased]
 
+### Changed
+
+- Flockbar is now dual licensed under MIT OR Apache-2.0, the Rust
+  convention, which adds Apache-2.0's patent grant. The licence text is in
+  `LICENSE-MIT` and `LICENSE-APACHE`. v0.2.0 and earlier stay MIT.
+
 ## [0.2.0] - 2026-12-31
 
 ### Added
