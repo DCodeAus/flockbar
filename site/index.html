@@ -129,8 +129,9 @@
 
         <article class="install" id="install-homebrew">
           <h3>Homebrew</h3>
-          <p>This installs the app and the <code>flockbar</code> command, and <code>brew upgrade</code> keeps them current. Homebrew asks you to trust a cask from outside its main collection once, before the first install.</p>
-          <div class="code"><pre tabindex="0"><code>brew trust --cask dcodeaus/tap/flockbar
+          <p>This installs the app and the <code>flockbar</code> command, and <code>brew upgrade</code> keeps them current. Homebrew asks you to trust a cask from outside its main collection once, before the first install. Run <code>brew update</code> first, so Homebrew's own latest security fixes are in place.</p>
+          <div class="code"><pre tabindex="0"><code>brew update
+brew trust --cask dcodeaus/tap/flockbar
 brew install --cask dcodeaus/tap/flockbar</code></pre></div>
         </article>
 
