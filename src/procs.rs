@@ -87,6 +87,12 @@ pub(crate) fn read_with_ps() -> Vec<Proc> {
 
     main.lines()
         .filter_map(|line| parse_ps_line(line, &args))
+        .map(|mut p| {
+            // The parsed line only has what `ps` printed; on Linux that's
+            // a short name, so look up the full path now.
+            p.exe = full_exe(p.pid, &p.exe);
+            p
+        })
         .collect()
 }
 
@@ -216,7 +222,10 @@ pub(crate) fn parse_ps_line(line: &str, args: &HashMap<u32, String>) -> Option<P
     let elapsed = parse_etime(it.next()?)?;
     let comm = it.collect::<Vec<_>>().join(" ");
     let args = args.get(&pid).cloned().unwrap_or_default();
-    Some(from_parts(pid, ppid, tty, elapsed, &comm, args))
+    // Only the text: no looking the pid up on this computer, so the result
+    // depends on the line alone (tests and fuzzing rely on that).
+    // read_with_ps fills in the full program path afterwards.
+    Some(proc_as_given(pid, ppid, tty, elapsed, &comm, args))
 }
 
 /// Build a Proc on macOS or Linux, the same way whether the details came
@@ -232,12 +241,28 @@ pub(crate) fn from_parts(
     comm: &str,
     args: String,
 ) -> Proc {
+    let mut p = proc_as_given(pid, ppid, tty, elapsed, comm, args);
+    p.exe = full_exe(pid, comm);
+    p
+}
+
+/// A Proc from the details exactly as given, with `comm` as the program
+/// path: nothing is looked up on the running system.
+#[cfg_attr(windows, allow(dead_code))]
+fn proc_as_given(
+    pid: u32,
+    ppid: u32,
+    tty: Option<String>,
+    elapsed: u64,
+    comm: &str,
+    args: String,
+) -> Proc {
     Proc {
         pid,
         ppid,
         tty,
         elapsed,
-        exe: full_exe(pid, comm),
+        exe: comm.to_string(),
         name: comm.rsplit('/').next().unwrap_or(comm).to_string(),
         args,
     }
@@ -812,6 +837,20 @@ mod tests {
         assert_eq!(p.tty.as_deref(), Some("ttys000"));
         assert_eq!(p.elapsed, 67);
         assert!(parse_ps_line("garbage", &args).is_none());
+    }
+
+    /// Parsing a `ps` line only reads the text: it mustn't look the pid up
+    /// on the running system. A line naming a live pid (here this test's
+    /// own process) keeps the program the line says, whatever is really
+    /// running under that pid. (It used to read /proc/<pid>/exe on Linux,
+    /// so a test line could pick up some real process's path.)
+    #[test]
+    fn ps_line_ignores_the_live_process_with_that_pid() {
+        let pid = std::process::id();
+        let line = format!("{pid} 1 ?? 00:05 /fake/folder/prog");
+        let p = parse_ps_line(&line, &HashMap::new()).unwrap();
+        assert_eq!(p.exe, "/fake/folder/prog");
+        assert_eq!(p.name, "prog");
     }
 }
 
