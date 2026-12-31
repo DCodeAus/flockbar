@@ -53,7 +53,7 @@ mod uninstall;
 
 use clap::{Parser, Subcommand};
 use flockbar::text::safe_text;
-use flockbar::{agents, collect, doctor, focus, project, snapshot, table, usage};
+use flockbar::{agents, collect, doctor, focus, project, snapshot, table, usage, Refresher};
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -286,9 +286,11 @@ fn watch(
         let _ = ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst));
     }
 
-    // One sampler for the whole watch, so CPU is measured over each refresh
-    // interval rather than a fresh fifth of a second each time.
-    let mut sampler = usage::Sampler::new();
+    // One Refresher for the whole watch, so CPU is measured over each
+    // refresh interval rather than a fresh fifth of a second each time, and
+    // the slower readings (GPU, battery, Docker, model servers' models) are
+    // taken on their own schedules (src/schedule.rs) instead of every time.
+    let mut refresher = Refresher::new();
 
     let mut out = std::io::stdout().lock();
     // Switch to the alternate screen and hide the cursor.
@@ -296,7 +298,7 @@ fn watch(
 
     while !stop.load(Ordering::SeqCst) {
         let mut frame = String::from("\x1b[H"); // cursor to top-left
-        let mut snap = snapshot(only, &mut sampler);
+        let mut snap = refresher.snapshot(only);
         keep_within(&mut snap.sessions, within);
         let mut lines = draw(&snap, colour, by_project);
         lines.extend(table::model_lines(&snap.models, colour));

@@ -31,6 +31,13 @@
 //!   macOS: read from `pmset` (battery, and any thermal warning macOS has
 //!   recorded) and from the memory-pressure level (`sysctl`). Linux: from
 //!   /sys/class/power_supply. Windows: not shown yet.
+//!
+//! HOW OFTEN
+//!   CPU and memory come from the Sampler and are fresh on every refresh.
+//!   GPU, battery, heat and memory pressure (`SlowReadings`) mean running
+//!   other programs, so the menu bar app and `--watch` take them every 15
+//!   seconds (60 with no sessions running) and keep the last values in
+//!   between; see schedule.rs. A one-off run takes them fresh.
 
 use serde::Serialize;
 use std::collections::HashMap;
@@ -72,6 +79,31 @@ pub struct Battery {
     pub state: String,
     /// e.g. "0:46" (hours:minutes), when the system has an estimate.
     pub remaining: Option<String>,
+}
+
+/// The machine readings that mean running another program on macOS
+/// (`ioreg`, `pmset`, `sysctl`) or reading files on Linux: GPU, memory
+/// pressure, battery and heat. They change slowly and cost more than the
+/// CPU and memory figures, so the menu bar app and `--watch` take them
+/// less often than every refresh (see schedule.rs).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SlowReadings {
+    pub gpu_percent: Option<f32>,
+    pub memory_pressure: Option<String>,
+    pub battery: Option<Battery>,
+    pub thermal: Option<String>,
+}
+
+impl SlowReadings {
+    /// Take them all now.
+    pub fn read() -> Self {
+        SlowReadings {
+            gpu_percent: gpu(),
+            memory_pressure: memory_pressure(),
+            battery: battery(),
+            thermal: thermal(),
+        }
+    }
 }
 
 /// Keeps the previous reading so CPU use can be worked out (see top).
@@ -156,13 +188,20 @@ impl Sampler {
         total
     }
 
-    /// The whole machine right now.
+    /// The whole machine right now, every reading fresh.
     pub fn machine(&self) -> Machine {
+        self.machine_with(SlowReadings::read())
+    }
+
+    /// The whole machine: CPU and memory from this sampler's latest
+    /// reading, the rest from `slow`, which may have been taken a little
+    /// earlier (see schedule.rs).
+    pub fn machine_with(&self, slow: SlowReadings) -> Machine {
         let mut m = Machine {
-            gpu_percent: gpu(),
-            memory_pressure: memory_pressure(),
-            battery: battery(),
-            thermal: thermal(),
+            gpu_percent: slow.gpu_percent,
+            memory_pressure: slow.memory_pressure,
+            battery: slow.battery,
+            thermal: slow.thermal,
             ..Default::default()
         };
         if let Some(sys) = &self.sys {

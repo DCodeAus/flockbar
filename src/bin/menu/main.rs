@@ -61,7 +61,10 @@
 //!   * What the menu says is worked out in src/menu_layout.rs, away from
 //!     the menu library, so it can be tested on any system.
 //!   * CPU use needs two readings to compare; the background thread keeps
-//!     one Sampler (see src/usage.rs) for the app's whole life.
+//!     one Refresher (see src/lib.rs) for the app's whole life. It also
+//!     keeps the slower readings (GPU, battery, Docker, model servers'
+//!     models) between refreshes and takes them less often than sessions,
+//!     on the schedules in src/schedule.rs.
 //!   * The optional timeline (src/timeline.rs) is recorded here, from the
 //!     sessions each update already brings, so it costs no extra looking.
 //!     Only this app records it; the command-line tool only reads it.
@@ -85,8 +88,8 @@ mod view;
 use flockbar::menu_layout::{self, Line, LOW_BATTERY};
 use flockbar::models::ModelServer;
 use flockbar::timeline::{self, Timeline};
-use flockbar::usage::{self, Machine, Sampler};
-use flockbar::{focus, snapshot, waiting, Session};
+use flockbar::usage::{self, Machine};
+use flockbar::{focus, waiting, Refresher, Session};
 use std::time::Duration;
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -209,17 +212,18 @@ fn main() {
         let _ = proxy.send_event(AppEvent::Menu(e));
     }));
 
-    // The background thread that keeps everything up to date. Its Sampler
-    // lives as long as the app, so CPU figures cover the last few seconds.
+    // The background thread that keeps everything up to date. Its
+    // Refresher lives as long as the app, so CPU figures cover the last few
+    // seconds, and the slower readings are only taken when they're due.
     // It stops on its own when the app quits (sending fails then).
     // "Refresh now" pokes it through `refresh_now`, so it looks again
     // straight away instead of waiting out the rest of its pause.
     let proxy = event_loop.create_proxy();
     let (refresh_now, refresh_asked) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
-        let mut sampler = Sampler::new();
+        let mut refresher = Refresher::new();
         loop {
-            let snap = snapshot(None, &mut sampler);
+            let snap = refresher.snapshot(None);
             if proxy
                 .send_event(AppEvent::Update(snap.sessions, snap.models, snap.machine))
                 .is_err()
