@@ -28,9 +28,10 @@
 #   flockbar-menu-<x86_64|aarch64>-linux.tar.gz (the program, a
 #   flockbar.desktop launcher and the icon), also with a .sha256, which
 #   install.sh picks up on a Linux desktop; and flockbar.rb, the Homebrew cask for that
-#   .dmg. If a Homebrew tap is set up (a public DCodeAus/homebrew-tap repo
-#   and a HOMEBREW_TAP_TOKEN secret; see CONTRIBUTING.md, "Homebrew"), the cask is
-#   published there too, so `brew upgrade` picks up each release.
+#   .dmg. The cask is also published to the DCodeAus/homebrew-tap repo,
+#   so `brew upgrade` picks up each release. That job uses the
+#   HOMEBREW_TAP_TOKEN secret (see CONTRIBUTING.md, "Homebrew") and skips
+#   itself, without failing, when the secret is missing (in a fork, say).
 #
 # PROVENANCE
 #   Each download gets a signed build record (GitHub artifact attestation)
