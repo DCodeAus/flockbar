@@ -6,7 +6,8 @@
 //!   Aider, Mistral Vibe, Qwen Code, Amp, Crush), whichever app it lives in: Ghostty,
 //!   iTerm, Terminal, the VS Code / Cursor terminal, the Claude desktop app,
 //!   tmux, ssh, and so on. Each row shows its process id, the tool, the app,
-//!   the terminal tab, whether it is busy or idle (Claude Code only), the
+//!   the terminal tab, whether it is busy, waiting for you or idle (Claude
+//!   Code only), the
 //!   CPU and memory it's using, how long it has run, its version, its
 //!   folder and its name. Underneath: the whole machine (CPU, GPU, memory,
 //!   battery, heat) and any local model servers that are running.
@@ -27,7 +28,8 @@
 //!   flockbar --agent codex only one tool's sessions
 //!   flockbar --folder .    only sessions working in this folder (or inside it)
 //!   flockbar --by-project  group the table by project (git repository)
-//!   flockbar focus <PID>   bring that session's window to the front
+//!   flockbar focus <PID>   bring that session's window to the front (a
+//!                          helper's PID jumps to the session that started it)
 //!   flockbar doctor        a health report to paste into a bug report
 //!                          (add --redact to hide session names and folders)
 //!   flockbar today         today's busy and waiting times per session, from
@@ -76,9 +78,12 @@ const VERSION: &str = match option_env!("FLOCKBAR_VERSION") {
 Columns:
   PID      process id (use with `focus` to jump to it, or `kill` to stop it)
   AGENT    which tool: Claude Code, Codex CLI, Gemini CLI, Aider...
+           (only shown when more than one kind of tool is running)
   APP      the app it runs in: Ghostty, iTerm, Terminal, VS Code, tmux, ssh...
   TTY      the terminal tab it's attached to, e.g. ttys004
-  STATUS   busy = Claude is working, idle = waiting for you
+  STATUS   busy = Claude is working
+           waiting = Claude is stuck until you answer (a permission prompt)
+           idle = Claude has finished its turn and it's your move
            (other tools don't report this, so they show ?)
   CPU      processor use of the session and everything it started
            (100% = one core fully busy, like Activity Monitor)
@@ -86,18 +91,26 @@ Columns:
   UPTIME   how long the session has been open
   VERSION  Claude Code version
   FOLDER   the folder it's working in
-  NAME     the session's title"
+  NAME     the session's title; a helper agent (a session another one
+           started) is shown indented under the session that started it
+
+The footer counts sessions (busy, waiting and idle count the ones you
+started, not helpers) and shows the whole computer: CPU, GPU, memory,
+battery and heat."
 )]
 struct Cli {
     /// Keep the table on screen and refresh it (Ctrl+C to stop)
     #[arg(short, long)]
     watch: bool,
 
-    /// Seconds between refreshes in --watch mode
+    /// Seconds between refreshes in --watch mode (at least 0.5)
     #[arg(short = 'n', long, default_value_t = 2.0, value_name = "SECS")]
     interval: f64,
 
     /// Print JSON instead of a table
+    ///
+    /// Every session, helpers included, with its status passed on as
+    /// reported. Not with --watch or --by-project.
     #[arg(short, long, conflicts_with = "watch")]
     json: bool,
 
@@ -110,13 +123,18 @@ struct Cli {
     #[arg(short, long, value_name = "TOOL", value_parser = parse_agent)]
     agent: Option<String>,
 
-    /// Only show sessions working in this folder or a folder inside it,
-    /// e.g. `--folder .` for the repository you're in
+    /// Only show sessions working in this folder or a folder inside it
+    ///
+    /// For example `--folder .` for the one you're in. The footer then
+    /// counts only those sessions. The folder must exist.
     #[arg(short, long, value_name = "DIR")]
     folder: Option<std::path::PathBuf>,
 
-    /// Group sessions by project: the git repository each one is working in
-    /// (or its folder, outside a repository), with a heading per project
+    /// Group sessions by project, with a heading per project
+    ///
+    /// A project is the git repository a session is working in (or its
+    /// folder, outside a repository). Each heading counts that project's
+    /// sessions, like the footer. Works with --watch.
     #[arg(short = 'p', long, conflicts_with = "json")]
     by_project: bool,
 
@@ -126,9 +144,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Bring a session's window to the front (exact tab where the app allows it)
+    /// Bring a session's window to the front
+    ///
+    /// The exact tab in iTerm, Terminal and (when its title matches)
+    /// Ghostty, the right pane in tmux, otherwise the app it runs in.
     Focus {
         /// The session's PID, from the first column of the table
+        ///
+        /// A helper agent's PID jumps to the session that started it.
         pid: u32,
     },
     /// Print a health report to paste into a bug report: what Flockbar can
@@ -139,15 +162,19 @@ enum Cmd {
         #[arg(long)]
         redact: bool,
     },
-    /// Today's summary from the optional timeline: how long each session
-    /// was busy and how long it waited for you (the menu bar / tray app
-    /// records it when you turn it on in its Settings)
+    /// Today's busy and waiting times per session, from the optional timeline
+    ///
+    /// How long each session was busy, how long it waited for you (idle
+    /// after a turn, or stuck at a prompt) and how many turns it took. This
+    /// only reads: the menu bar / tray app records the timeline, once you
+    /// tick Settings > Keep a timeline of agent activity.
     Today {
         /// Print JSON instead of a table
         #[arg(short, long)]
         json: bool,
     },
-    /// Remove flockbar from this computer (Claude Code is not touched)
+    /// Remove flockbar from this computer, and the tray app if it was
+    /// installed beside it (Claude Code is not touched)
     Uninstall {
         /// Don't ask "are you sure?" first
         #[arg(short, long)]
@@ -378,45 +405,8 @@ fn today(json: bool) -> i32 {
         println!("No agent turns recorded yet today.");
         return 0;
     }
-    let rows: Vec<[String; 7]> = shown
-        .iter()
-        .map(|s| {
-            [
-                safe_text(&timeline::label(s)).chars().take(40).collect(),
-                safe_text(&s.project).chars().take(24).collect(),
-                timeline::duration(s.busy_secs),
-                timeline::duration(s.waiting_secs),
-                s.turns.to_string(),
-                timeline::clock(s.first_seen),
-                timeline::clock(s.last_seen),
-            ]
-        })
-        .collect();
-    let head = [
-        "SESSION", "PROJECT", "BUSY", "WAITED", "TURNS", "FIRST", "LAST",
-    ];
-    let widths: Vec<usize> = (0..head.len())
-        .map(|i| {
-            rows.iter()
-                .map(|r| r[i].chars().count())
-                .chain([head[i].len()])
-                .max()
-                .unwrap_or(0)
-        })
-        .collect();
-    let line = |cells: &[String]| {
-        cells
-            .iter()
-            .zip(&widths)
-            .map(|(c, w)| format!("{c:<w$}"))
-            .collect::<Vec<_>>()
-            .join("  ")
-            .trim_end()
-            .to_string()
-    };
-    println!("{}", line(&head.map(String::from)));
-    for r in &rows {
-        println!("{}", line(r));
+    for l in table::today_lines(&shown) {
+        println!("{l}");
     }
     let busy: u64 = shown.iter().map(|s| s.busy_secs).sum();
     let waited: u64 = shown.iter().map(|s| s.waiting_secs).sum();
@@ -461,5 +451,18 @@ fn width() -> usize {
     match terminal_size::terminal_size() {
         Some((terminal_size::Width(w), _)) => w as usize,
         None => usize::MAX / 4,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// clap's own checks on the options (no clashing names, conflicts that
+    /// point at real options), which otherwise only run when parsing.
+    #[test]
+    fn options_are_well_formed() {
+        Cli::command().debug_assert();
     }
 }

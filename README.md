@@ -6,9 +6,10 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/DCodeAus/flockbar/badge)](https://scorecard.dev/viewer/?uri=github.com/DCodeAus/flockbar)
 ![Platforms: macOS, Windows, Linux](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
 
-Flockbar keeps track of all the AI coding agents running on your computer.
-It shows which ones are busy, which are waiting on you, and how hard your
-machine is working, whatever terminal or app each agent is in.
+Flockbar herds your AI coding agents: who's busy, who's waiting on you, and
+how hard your computer is working. It finds every agent on your computer,
+whatever terminal or app it's in. (The icon's dog is a kelpie, the Australian
+working sheepdog that herds the flock.)
 
 Run `flockbar` in a terminal and you get something like this:
 

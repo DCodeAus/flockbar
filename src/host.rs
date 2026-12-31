@@ -187,7 +187,7 @@ pub fn app_bundle_path(exe: &str) -> Option<String> {
 /// name as Finder shows it. Like `app_bundle_path`, it uses the first
 /// ".app" folder, so a helper program nested inside an app is named after
 /// the outer app.
-pub fn app_bundle_name(exe: &str) -> Option<String> {
+fn app_bundle_name(exe: &str) -> Option<String> {
     let idx = exe.find(".app/")?;
     let name = exe[..idx].rsplit('/').next()?;
     (!name.is_empty()).then(|| name.to_string())

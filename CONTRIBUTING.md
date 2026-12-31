@@ -369,7 +369,8 @@ tap step is skipped and the release still goes out.
 - The Linux command-line builds are static (musl) and run on any distro.
   The Linux tray app can't be: it links to the desktop's GTK 3, so releases
   build it on Ubuntu 22.04 (older glibc, so it also runs on newer systems).
-- After editing `scripts/make-icon.swift`, run `sh scripts/make-icon.sh`.
+- After editing `scripts/make-icon.py`, run `sh scripts/make-icon.sh` (it
+  needs uv) and look at the small sizes before committing.
 - The one-page website lives in `site/`. `.github/workflows/pages.yml`
   publishes it to GitHub Pages (Settings › Pages › Source: GitHub Actions)
   when it changes on main.

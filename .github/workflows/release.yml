@@ -28,9 +28,10 @@
 #   flockbar-menu-<x86_64|aarch64>-linux.tar.gz (the program, a
 #   flockbar.desktop launcher and the icon), also with a .sha256, which
 #   install.sh picks up on a Linux desktop; and flockbar.rb, the Homebrew cask for that
-#   .dmg. If a Homebrew tap is set up (a public DCodeAus/homebrew-tap repo
-#   and a HOMEBREW_TAP_TOKEN secret; see CONTRIBUTING.md, "Homebrew"), the cask is
-#   published there too, so `brew upgrade` picks up each release.
+#   .dmg. The cask is also published to the DCodeAus/homebrew-tap repo,
+#   so `brew upgrade` picks up each release. That job uses the
+#   HOMEBREW_TAP_TOKEN secret (see CONTRIBUTING.md, "Homebrew") and skips
+#   itself, without failing, when the secret is missing (in a fork, say).
 #
 # PROVENANCE
 #   Each download gets a signed build record (GitHub artifact attestation)
@@ -316,15 +317,37 @@ jobs:
             dist/*.zip
             dist/*.dmg
 
+      # The release notes start with this version's section of CHANGELOG.md
+      # (from its "## [X.Y.Z]" heading up to the next "## [" heading), read
+      # through the API so this job still checks out no code. If the file
+      # or the section is missing, the notes file is just empty, and the
+      # release gets only the generated list of pull requests.
+      - name: Release notes from the changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api -H "Accept: application/vnd.github.raw" \
+            "repos/$REPO/contents/CHANGELOG.md?ref=$SHA" > changelog.md || : > changelog.md
+          awk -v ver="$VERSION" '
+            index($0, "## [" ver "]") == 1 { on = 1; next }
+            on && index($0, "## [") == 1 { exit }
+            on { print }
+          ' changelog.md > notes.md
+          echo "Changelog section: $(grep -c . notes.md || true) lines"
+
       # Creates the tag (vX.Y.Z on the exact commit that passed the checks)
-      # and the release, with notes listing the merged pull requests.
+      # and the release. gh puts the changelog section first, then the
+      # generated list of merged pull requests.
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ needs.plan.outputs.version }}
           SHA: ${{ github.sha }}
           REPO: ${{ github.repository }}
-        run: gh release create "$TAG" dist/* --repo "$REPO" --target "$SHA" --title "$TAG" --generate-notes
+        run: gh release create "$TAG" dist/* --repo "$REPO" --target "$SHA" --title "$TAG" --notes-file notes.md --generate-notes
 
   # Publish the cask to the Homebrew tap, if one is set up. Uses a separate
   # token that can only write to the tap repo (never this one). Without the

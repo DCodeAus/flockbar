@@ -2,8 +2,7 @@
 #
 # BEFORE IT CAN WORK
 #   Pages must be turned on (it is): Settings > Pages > Source: GitHub
-#   Actions. GitHub Pages only works on a public repository (or a paid
-#   plan), so the deploy step is skipped if the repository is ever private.
+#   Actions.
 #
 # WHEN IT RUNS
 #   On every push to main that changes something in site/ (or this file),
@@ -36,9 +35,6 @@ concurrency:
 
 jobs:
   deploy:
-    # Pages only works once the repository is public, so until then this is
-    # skipped (shown as skipped, not failed).
-    if: github.event.repository.visibility == 'public'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

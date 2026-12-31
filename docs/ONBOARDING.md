@@ -574,7 +574,7 @@ git grep -n -i flockbar | wc -l     # the app's own name: lots of hits
 | Crate, library and binary names, repository URL | `Cargo.toml` (`name`, `[lib] name`, both `[[bin]] name`s, `repository`). Renaming the library means changing every `use flockbar::` in `src/` and `tests/`; the tests also find the binary via `CARGO_BIN_EXE_flockbar` (`BIN` in `tests/common/mod.rs`) |
 | Version variable | `FLOCKBAR_VERSION` (`VERSION` in `src/main.rs`), `scripts/build-macos-app.sh`, `.github/workflows/release.yml` |
 | Mac bundle id and app name | `APP`, `BIN` and `CLI` near the top of `scripts/build-macos-app.sh`, and the Info.plist it writes, including `io.github.dcodeaus.flockbar` |
-| Icon | `scripts/make-icon.swift`, then `sh scripts/make-icon.sh` to rebuild `assets/AppIcon.icns`, `AppIcon.png` and `AppIcon-512.png` |
+| Icon | `scripts/make-icon.py`, then `sh scripts/make-icon.sh` to rebuild `assets/AppIcon.icns`, `AppIcon.png`, `AppIcon-512.png`, `site/icon.png` and `site/favicon.png` |
 | Settings, lock-file and timeline folders | `path` in `src/bin/menu/settings.rs`, `single_instance` in `src/bin/menu/main.rs`, `settings_path` and `lock_path` in `src/doctor.rs`, `dir` in `src/timeline.rs` |
 | Tray tooltip and messages | `with_tooltip("Flockbar")` and the `"Flockbar · ..."` tooltip in `src/bin/menu/main.rs`; the `FlockbarNotificationDelegate` class name in `src/bin/menu/notify.rs` and the `--app-name` / `--icon` arguments for `notify-send` |
 | Login item / startup entry | `RUN_NAME` in `src/bin/menu/login.rs` |
