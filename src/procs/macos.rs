@@ -26,9 +26,11 @@
 //! If any of this fails (an empty list), the caller falls back to `ps`.
 
 // Reading the process list means calling the system (sysctl,
-// proc_pidpath, devname_r) through libc, which is `unsafe`; lib.rs denies
-// it everywhere else. Each block has a SAFETY comment.
-#![allow(unsafe_code)]
+// proc_pidpath, devname_r) through libc, which is `unsafe`; the crate
+// denies it everywhere else. Only the functions that make those calls
+// opt in (`#[allow(unsafe_code)]`), so the parsers that read what they
+// return (parse_records, parse_procargs, fuzzed) stay under the deny.
+// Each block has a SAFETY comment.
 
 use super::Proc;
 use std::ffi::{c_char, c_int, c_void, CStr};
@@ -99,6 +101,7 @@ pub fn read() -> Vec<Proc> {
 /// fill of memory that's about to be freed or overwritten can be optimised
 /// away as pointless; volatile writes can't be, and the fence stops later
 /// code being moved before them.
+#[allow(unsafe_code)] // calls the system, see the top of this file
 pub(crate) fn wipe(buf: &mut [u8]) {
     for b in buf.iter_mut() {
         // SAFETY: `b` is a valid, aligned, exclusive reference to one byte
@@ -131,6 +134,7 @@ fn one(r: Record, now: u64, buf: &mut [u8]) -> Proc {
 }
 
 /// Every process's record, from `sysctl` `KERN_PROC_ALL`.
+#[allow(unsafe_code)] // calls the system, see the top of this file
 fn all_records() -> Vec<Record> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_ALL, 0];
     // Processes can start between asking for the size and reading the
@@ -209,6 +213,7 @@ pub(crate) fn parse_records(data: &[u8]) -> Vec<Record> {
 }
 
 /// "ttys003" for a terminal's device number, None for no terminal.
+#[allow(unsafe_code)] // calls the system, see the top of this file
 fn tty_name(dev: u32) -> Option<String> {
     // NODEV (all ones) means the process has no terminal.
     if dev == u32::MAX {
@@ -235,6 +240,7 @@ fn tty_name(dev: u32) -> Option<String> {
 }
 
 /// The program's file, from `proc_pidpath`, or None if it can't be read.
+#[allow(unsafe_code)] // calls the system, see the top of this file
 fn program_path(pid: u32) -> Option<String> {
     let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: `path` is a live, writable buffer of the length passed;
@@ -253,6 +259,7 @@ fn program_path(pid: u32) -> Option<String> {
 
 /// The longest command line (with environment) the system allows, from
 /// `sysctl kern.argmax`. 1 MiB if it won't say (the usual value).
+#[allow(unsafe_code)] // calls the system, see the top of this file
 fn arg_max() -> usize {
     let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
     let mut value: c_int = 0;
@@ -278,6 +285,7 @@ fn arg_max() -> usize {
 
 /// The process's command-line words, from `KERN_PROCARGS2`, or None if
 /// it can't be read.
+#[allow(unsafe_code)] // calls the system, see the top of this file
 fn command_line(pid: u32, buf: &mut [u8]) -> Option<Vec<String>> {
     let mut mib = [
         libc::CTL_KERN,
@@ -354,6 +362,7 @@ fn c_text(field: &[c_char]) -> String {
 }
 
 #[cfg(test)]
+#[allow(unsafe_code)] // checks the record layout against proc_pidinfo
 mod tests {
     use super::*;
 

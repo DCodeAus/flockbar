@@ -27,8 +27,9 @@
 //!   desktop_entry.rs  Linux launcher and autostart files (tray app, uninstall)
 //!   fuzzing.rs   checks run on random input by the fuzz tests (fuzz/) and `cargo test`
 
-// `unsafe` is only allowed where a module opts in, with a reason (the
-// process-list readers in src/procs/). See ARCHITECTURE.md.
+// `unsafe` is only allowed where a function opts in, with a reason (the
+// process-list readers in src/procs/). Cargo.toml's [lints.rust] denies it
+// for the whole package too. See ARCHITECTURE.md.
 #![deny(unsafe_code)]
 
 pub mod agents;

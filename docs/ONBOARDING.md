@@ -375,8 +375,9 @@ it's fine (from `src/bin/menu/login.rs`):
 ```
 
 Everything else is safe Rust, and the compiler enforces it:
-`#![deny(unsafe_code)]` at the top of `src/lib.rs` and
-`src/bin/menu/main.rs` turns any other `unsafe` into a build error, and
+`unsafe_code = "deny"` in `Cargo.toml` (and `#![deny(unsafe_code)]` at
+the top of `src/lib.rs` and `src/bin/menu/main.rs`) turns any other
+`unsafe` into a build error, and
 those few places opt back in with `#[allow(unsafe_code)]` and a comment
 saying why. Keep it that way: new `unsafe` needs a very good reason, an
 `allow` with its reason, a `SAFETY:` comment, and a line in the table in

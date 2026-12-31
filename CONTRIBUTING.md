@@ -187,9 +187,10 @@ the same comments.
   you add a `debug::log!` line, write what happened and why (a tool, a file
   name, an error), never a token, an environment variable, conversation
   content, a session name or another program's command line.
-- `unsafe` is denied at the top of the library (`src/lib.rs`) and the menu
-  app (`src/bin/menu/main.rs`). A module that truly needs it (a system call
-  with no safe wrapper) opts in with `#[allow(unsafe_code)]` and a one-line
+- `unsafe` is denied for the whole package (`[lints.rust]` in
+  `Cargo.toml`, plus `#![deny(unsafe_code)]` in `src/lib.rs` and
+  `src/bin/menu/main.rs`). Code that truly needs it (a system call with no
+  safe wrapper) opts in, on the smallest item it can, with `#[allow(unsafe_code)]` and a one-line
   comment saying why, and each block gets a `// SAFETY:` comment.
 
 **Keep the docs true.** If you change what Flockbar does, update

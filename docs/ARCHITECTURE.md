@@ -463,9 +463,12 @@ Every `unsafe` block has a `// SAFETY:` comment directly above it. In the
 library, it is confined to reading the process list; everything else in
 `src/` is safe Rust. The rest is in the menu binary, behind
 `cfg(target_os = "macos")`. The compiler holds this line:
-`#![deny(unsafe_code)]` at the top of `src/lib.rs` and
-`src/bin/menu/main.rs`, with `#[allow(unsafe_code)]` (and a one-line
-reason) only on `src/procs/macos.rs` (whole file), the `sysconf` statement
+`unsafe_code = "deny"` under `[lints.rust]` in `Cargo.toml` (every
+program, test and benchmark in the package, the CLI included; `src/lib.rs`
+and `src/bin/menu/main.rs` also say `#![deny(unsafe_code)]`), with
+`#[allow(unsafe_code)]` (and a one-line reason) only on the functions in
+`src/procs/macos.rs` that call the system (not its parsers, which are
+fuzzed) and its layout test, the `sysconf` statement
 in `src/procs/linux.rs`, `mod mac` in `src/bin/menu/notify.rs`, and
 `status` and the macOS block of `set` in `src/bin/menu/login.rs`.
 
@@ -1180,7 +1183,7 @@ examples, and CI runs it.
 - If it's `unsafe`, keep it as small as possible and inside the module
   that needs it (`src/procs/` or `src/bin/menu/`), add a `// SAFETY:`
   comment, and add it to the table in section 5. The build refuses it
-  anywhere else (`#![deny(unsafe_code)]`), so the module needs an
+  anywhere else (`[lints.rust] unsafe_code = "deny"`), so the function needs an
   `#[allow(unsafe_code)]` with a one-line reason.
 - Teach `doctor` to report it, and update SECURITY.md if it reads, runs or
   writes something new.
