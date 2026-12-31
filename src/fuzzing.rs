@@ -330,14 +330,14 @@ pub fn session_link(data: &[u8]) {
     let t = text(data);
     for s in std::iter::once(&*t).chain(t.split_whitespace()) {
         if let Some(pid) = session_link::parse(s) {
-            // Only the shape `link` makes is accepted: any capitals, maybe
-            // a "/" on the end, and (harmlessly) zeros before the number.
+            // Only the exact shape `link` makes (any capitals, maybe a
+            // "/" on the end) is accepted.
             assert_ne!(pid, 0);
-            let digits = s.split_once("session/").unwrap().1;
-            let digits = digits.strip_suffix('/').unwrap_or(digits);
-            let canonical = format!("{}:session/{}", &s[..8], digits.trim_start_matches('0'));
             let link = session_link::link(pid);
-            assert!(canonical.eq_ignore_ascii_case(&link), "{s:?}");
+            assert!(
+                s.eq_ignore_ascii_case(&link) || s.eq_ignore_ascii_case(&format!("{link}/")),
+                "{s:?}"
+            );
         }
     }
     let words: Vec<String> = t.split_whitespace().map(String::from).collect();
@@ -483,11 +483,17 @@ mod props {
     }
 
     /// Found by the session_link fuzz target: zeros before the number
-    /// are accepted (the same session), which the check now allows.
+    /// were accepted, so one session had many links.
     #[test]
     fn session_link_with_leading_zeros() {
-        session_link(b"FLOCKBAR:session/01/");
-        assert_eq!(crate::session_link::parse("FLOCKBAR:session/01/"), Some(1));
+        for s in [
+            "FLOCKBAR:session/01/",
+            "flockbar:session/0042",
+            "flockbar:session/+1",
+        ] {
+            session_link(s.as_bytes());
+            assert_eq!(crate::session_link::parse(s), None, "{s}");
+        }
     }
 
     /// Every seed input in fuzz/corpus passes too, so a seed that breaks
