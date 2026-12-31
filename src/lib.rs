@@ -419,14 +419,14 @@ fn take(
     }
 }
 
-/// Sessions kept from an earlier refresh, with their running time moved on
-/// by `age` (how long ago they were read). A running time of 0 means Docker
-/// didn't say, so it's left at 0.
 /// Only the sessions whose process is still running, by `alive`.
 fn still_running(list: Vec<Session>, alive: impl Fn(u32) -> bool) -> Vec<Session> {
     list.into_iter().filter(|s| alive(s.pid)).collect()
 }
 
+/// Sessions kept from an earlier refresh, with their running time moved on
+/// by `age` (how long ago they were read). A running time of 0 means Docker
+/// didn't say, so it's left at 0.
 fn aged(list: Vec<Session>, age: Duration) -> Vec<Session> {
     list.into_iter()
         .map(|mut s| {
