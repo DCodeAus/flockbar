@@ -8,7 +8,7 @@ release on GitHub also lists the pull requests it includes.
 
 ## [Unreleased]
 
-## [0.2.0] - 2027-01-04
+## [0.2.0] - 2026-12-31
 
 ### Added
 
@@ -100,7 +100,8 @@ release on GitHub also lists the pull requests it includes.
   session list. That cuts the CPU used by the commands the menu bar app
   starts by about 60%. **Refresh now** still takes every reading again,
   and a one-off `flockbar`, `--json` or `doctor` still takes every reading
-  fresh (and now asks model servers all at once).
+  fresh (and now asks model servers all at once). After the computer
+  wakes from sleep, every reading is taken again straight away.
 - The command-line table's "busy" and "idle" counts (in the footer and the
   `--by-project` headings) now count only sessions you started, like the
   menu bar; helper agents are shown separately as "(N helpers)".

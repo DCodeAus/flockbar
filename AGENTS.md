@@ -127,6 +127,8 @@ A change that breaks one is a security bug, however useful it looks.
 - The macOS process reader reuses one buffer that also holds each process's
   environment; `wipe` in `src/procs/macos.rs` clears it after every process.
   Keep that call on every path.
+- `scripts/check-docs.sh` reads the options from `target/release/flockbar`
+  (or `FLOCKBAR`). Build first, or an old binary reports new options as missing.
 - Integration tests start stand-in processes named like real agents and use
   a throwaway config folder. They pass `--folder` with their temp folder so
   real sessions on the machine don't show up; do the same in new tests.

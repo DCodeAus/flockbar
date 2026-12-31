@@ -36,8 +36,12 @@ lives in the library, and both binaries call the same entry point,
 the process table once, identify AI tools, attach Claude Code status files
 that provably belong to the process, work out the hosting app, project and
 helper relationships, add CPU and memory from a long-lived `Sampler`, then
-append Docker sessions and local model servers. Nothing is cached between
-snapshots except the `Sampler` (CPU deltas) and the Docker back-off timer.
+append Docker sessions and local model servers. A one-off run keeps
+nothing between snapshots. A program that refreshes over and over (the menu
+bar app, `--watch`) holds a `Refresher`, which keeps the `Sampler` (CPU
+deltas) and the slower readings for their schedule's interval
+(`src/schedule.rs`, see section 6); sessions are always found afresh. The
+Docker back-off timer is kept either way.
 The CLI's `--folder` filter (`keep_within` in `src/main.rs`, using
 `project::Within`) runs on the finished snapshot, so helper links and
 footers are worked out the same way with or without it. The one thing
@@ -193,6 +197,11 @@ The compatibility rule: **only add fields**. Renaming, removing or changing
 a field's type breaks scripts built on `--json`. Adding one still fails the
 test until `FIELDS` is updated, which is intentional: it forces the change to
 be deliberate and recorded in `CHANGELOG.md`.
+
+The output is a bare top-level array, so each session object is the only
+place it can grow. Wrapping it in an envelope (`{"sessions": [...]}`) or
+adding a format version would break every script, so it would need a new
+flag rather than a change to `--json`.
 
 ---
 
@@ -1288,11 +1297,19 @@ be slow or hostile.
 (`src/lib.rs`) reads the process table once and builds every `Session`
 afresh. In DDIA's terms the snapshot is derived data: the OS is the system
 of record, and Flockbar's output is a view that can always be thrown away
-and recomputed. Nothing is cached between snapshots except the `Sampler`
-(CPU deltas, `src/usage.rs`) and the Docker back-off timer
-(`STUCK_UNTIL` in `src/containers.rs`). So there is no state to corrupt: a
-bad refresh is replaced by the next one 3 s later (`REFRESH` in
-`src/bin/menu/main.rs`). The files Flockbar writes are built to survive a
+and recomputed. What's kept between snapshots is small and disposable:
+the `Sampler` (CPU deltas, `src/usage.rs`), the Docker back-off timer
+(`STUCK_UNTIL` in `src/containers.rs`) and, in a `Refresher`, the slower
+readings with when they were taken (`src/schedule.rs`). Sessions are rebuilt
+every refresh, so a bad session list is replaced by the next one 3 s later
+(`REFRESH` in `src/bin/menu/main.rs`). A bad slow reading can last for its
+schedule's interval: up to 15 s for machine readings (60 s while no AI
+session is running), 30 s for Docker and 15 s for the models a server has
+loaded. **Refresh now** (`Refresher::take_all_next`) and waking from sleep
+(`schedule::woke_up`) throw all of it away at once; when the first session
+appears, machine readings move to the 15 s schedule, so one older than that
+is taken again straight away, and a newly seen model server is asked at
+once. The files Flockbar writes are built to survive a
 crash. `settings.json` is written to a temporary file, flushed to disk and
 renamed (`settings::save`), so a crash or power cut mid-write leaves the
 old file or the new one, never half of one. The timeline only ever appends

@@ -93,7 +93,7 @@
           </li>
           <li class="tile">
             <h3>Jump to any session</h3>
-            <p>Click a session to go straight to it. Flockbar finds the exact tab in iTerm, Terminal, Ghostty and tmux, and brings other apps forward. On Linux it brings the terminal forward on an X11 desktop with wmctrl.</p>
+            <p>Click a session to go straight to it. Flockbar finds the exact tab in iTerm, Terminal and tmux (and in Ghostty when the tab's title matches), and brings other apps forward. On Linux it brings the terminal forward on an X11 desktop with wmctrl.</p>
           </li>
           <li class="tile">
             <h3>Your day at a glance</h3>
@@ -101,7 +101,7 @@
           </li>
           <li class="tile">
             <h3>Watch your machine</h3>
-            <p>CPU, GPU, memory, battery and heat on a Mac. A high GPU figure with low CPU usually means a local model is answering.</p>
+            <p>CPU, GPU, memory, battery and heat on a Mac. The slower readings are taken every 15 seconds or so, to keep Flockbar itself light. A high GPU figure with low CPU usually means a local model is answering.</p>
           </li>
           <li class="tile">
             <h3>Local models too</h3>
@@ -123,7 +123,7 @@
 
         <article class="install" id="install-mac">
           <h3>Mac app</h3>
-          <p>Download <code>flockbar-&lt;version&gt;.dmg</code> from the <a href="https://github.com/DCodeAus/flockbar/releases/latest">latest release</a>, open it and drag Flockbar into Applications.</p>
+          <p>For macOS 13 Ventura or later. Download <code>flockbar-&lt;version&gt;.dmg</code> from the <a href="https://github.com/DCodeAus/flockbar/releases/latest">latest release</a>, open it and drag Flockbar into Applications.</p>
           <p class="note"><strong>The first time only:</strong> the app isn't notarised by Apple yet, so macOS may say it can't check it. Go to System Settings › Privacy &amp; Security, scroll down and click <strong>Open Anyway</strong>. When it asks about notifications, click <strong>Allow</strong> so it can tell you when an agent is waiting.</p>
         </article>
 
@@ -147,7 +147,7 @@ brew install --cask dcodeaus/tap/flockbar</code></pre></div>
           <div class="code"><pre tabindex="0"><code>curl -fsSL https://raw.githubusercontent.com/DCodeAus/flockbar/main/install.sh | sh</code></pre></div>
         </article>
 
-        <p class="small">The one-liners download the right build, check it and install it for your user only. No admin rights needed. You can read <a href="https://github.com/DCodeAus/flockbar/blob/main/install.sh">install.sh</a> and <a href="https://github.com/DCodeAus/flockbar/blob/main/install.ps1">install.ps1</a> first. Other downloads and building from source are covered in the <a href="https://github.com/DCodeAus/flockbar#install">README</a>.</p>
+        <p class="small">The one-liners download the right build, check it and install it for your user only. No admin rights needed. You can read <a href="https://github.com/DCodeAus/flockbar/blob/main/install.sh">install.sh</a> and <a href="https://github.com/DCodeAus/flockbar/blob/main/install.ps1">install.ps1</a> first. Other downloads, checking a download's checksum and signed build record, the software bill of materials and building from source are covered in the <a href="https://github.com/DCodeAus/flockbar#install">README</a>.</p>
       </div>
     </section>
 
@@ -193,7 +193,7 @@ brew install --cask dcodeaus/tap/flockbar</code></pre></div>
         </ul>
         <p class="small">LM Studio only answers when its server is on (Developer tab › Start server).</p>
         <h3>Where it runs</h3>
-        <p>The menu bar on macOS, the system tray on Windows 10/11 and Linux desktops, and the command line on macOS, Linux and Windows. On Windows, battery, GPU and heat aren't shown yet, and on Linux jumping to a session needs an X11 desktop with wmctrl (or xdotool) installed (on Wayland it can only pick the tmux pane). Inside tmux, jumping picks the right pane anywhere, even over SSH.</p>
+        <p>The menu bar on macOS, the system tray on Windows 10/11 and Linux desktops, and the command line on macOS, Linux and Windows. On Windows, battery, GPU and heat aren't shown yet; on Linux, battery is shown but GPU and heat aren't, and jumping to a session needs an X11 desktop with wmctrl (or xdotool) installed (on Wayland it can only pick the tmux pane). Inside tmux, jumping picks the right pane anywhere, even over SSH.</p>
       </div>
     </section>
   </main>
