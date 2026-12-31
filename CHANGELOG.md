@@ -71,6 +71,13 @@ release on GitHub also lists the pull requests it includes.
 - For contributors: CI checks every library with cargo-deny
   (`deny.toml`): known vulnerabilities, licences, duplicate versions and
   where libraries come from. It replaces `cargo audit`.
+- An opt-in debug log for bug reports: set `FLOCKBAR_DEBUG=1` (lines go to
+  stderr) or `FLOCKBAR_DEBUG=/path/to/file.log`. It lists each outside tool
+  Flockbar ran, how long it took and how it ended, each Claude Code status
+  file it skipped and why, and any problem writing the timeline. Your home
+  folder shows as `~`, and it never contains conversation content, tokens,
+  session names or other programs' command lines. `flockbar doctor` says
+  whether it's on and how to turn it on.
 
 ### Changed
 
@@ -103,6 +110,15 @@ release on GitHub also lists the pull requests it includes.
 - New tagline in the README, on the website and in the Homebrew cask:
   "Flockbar herds your AI coding agents: who's busy, who's waiting on you,
   and how hard your computer is working."
+- Where Flockbar keeps its settings, its lock file and the timeline is now
+  worked out in one place (`src/paths.rs`) for every system, instead of
+  four copies that had to be kept in step. The locations are unchanged. A
+  set but empty `HOME` now counts as no home folder on macOS, rather than
+  giving a settings path relative to the current folder.
+- `unsafe` code is now refused by the compiler everywhere except the few
+  places that call the system directly (reading the process list on macOS
+  and Linux, and macOS login items and notifications in the menu bar app),
+  each of which opts in with a stated reason.
 
 ### Fixed
 

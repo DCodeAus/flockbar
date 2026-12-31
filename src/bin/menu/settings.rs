@@ -2,7 +2,8 @@
 //! Settings submenu), in a small JSON file:
 //!   macOS    ~/Library/Application Support/Flockbar/settings.json
 //!   Windows  %APPDATA%\Flockbar\settings.json
-//!   Linux    ~/.config/flockbar/settings.json
+//!   Linux    ~/.config/flockbar/settings.json (or under $XDG_CONFIG_HOME)
+//! (Each system's rule is in src/paths.rs.)
 
 use flockbar::menu_layout::Options;
 use serde::Serialize;
@@ -50,20 +51,9 @@ impl Settings {
     }
 }
 
+/// Where the settings file is (see `flockbar::paths` for each system).
 fn path() -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    let dir = std::env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join("Library/Application Support/Flockbar"));
-    #[cfg(windows)]
-    let dir = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Flockbar"));
-    // Linux: $XDG_CONFIG_HOME if set, else ~/.config.
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let dir = flockbar::desktop_entry::config_home(
-        std::env::var_os("XDG_CONFIG_HOME"),
-        std::env::var_os("HOME"),
-    )
-    .map(|c| c.join("flockbar"));
-    dir.map(|d| d.join("settings.json"))
+    flockbar::paths::settings_file()
 }
 
 /// The saved settings, or the defaults if there are none (or the file

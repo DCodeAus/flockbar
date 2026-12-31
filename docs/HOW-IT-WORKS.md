@@ -617,6 +617,19 @@ placeholder, so you can still see which sessions share a folder. The home
 folder is always shown as `~`. The code is in
 [`src/doctor.rs`](../src/doctor.rs).
 
+### The debug log
+
+When the report isn't enough, set `FLOCKBAR_DEBUG=1` and run the command
+(or the app) again. Each step above then writes a line to stderr as it
+happens: every outside tool run (name, number of arguments, time taken, how
+it ended), every status file skipped and why, and every problem writing the
+timeline. `FLOCKBAR_DEBUG=/path/file.log` writes to that file instead,
+which is the way to see it for the menu bar app. Your home folder shows as
+`~`, and arguments, names and file contents are never written. When it's
+off it costs nothing: the check is a single flag, read once. The code is in
+[`src/debug.rs`](../src/debug.rs); SECURITY.md has the full list of what it
+contains.
+
 ## Step 8: the menu bar app
 
 The menu bar app ([`src/bin/menu/`](../src/bin/menu/)) uses exactly the
@@ -858,8 +871,9 @@ a model server; changes, stops or types into a session; needs admin rights.
 The only things it changes are bringing a window forward when you ask
 (inside tmux, that also selects the pane and may switch a terminal showing
 tmux over to that session), turning "Open at login" on or off when you tick it, writing the optional
-timeline when you've ticked that (on this computer only), and removing
-itself when you run `uninstall`. System tools are run by full path from the system
+timeline when you've ticked that (on this computer only), adding to a
+debug log file only if you set `FLOCKBAR_DEBUG` to that file's path, and
+removing itself when you run `uninstall`. System tools are run by full path from the system
 folders, so a look-alike program elsewhere on your PATH can't stand in for
 them. See [SECURITY.md](../SECURITY.md) for the full list and how to report
 a vulnerability.
@@ -926,6 +940,8 @@ a vulnerability.
 | [`src/containers.rs`](../src/containers.rs) | Step 5c: AI tools running inside Docker containers |
 | [`src/main.rs`](../src/main.rs) | The command line: options, `--watch`, `focus`, `doctor`, `today`, `uninstall` |
 | [`src/doctor.rs`](../src/doctor.rs) | `flockbar doctor`: the health report for bug reports |
+| [`src/debug.rs`](../src/debug.rs) | The opt-in debug log (`FLOCKBAR_DEBUG=1`) |
+| [`src/paths.rs`](../src/paths.rs) | Where Flockbar keeps its own files (settings, lock, timeline) on each system |
 | [`src/uninstall.rs`](../src/uninstall.rs) | Removing the program again |
 | [`src/session_link.rs`](../src/session_link.rs) | `flockbar:session/<pid>` links, which make Windows notifications clickable |
 | [`src/desktop_entry.rs`](../src/desktop_entry.rs) | Linux launcher and autostart files: their `Exec=` quoting, and checking which program they start |

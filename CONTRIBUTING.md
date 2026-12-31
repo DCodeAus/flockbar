@@ -183,6 +183,14 @@ the same comments.
   `Ports::check` in [src/models.rs](src/models.rs)). Nothing leaves the
   computer.
 - Flockbar only reads. It must never start, stop or type into a session.
+- Nothing secret goes in the debug log ([src/debug.rs](src/debug.rs)): when
+  you add a `debug::log!` line, write what happened and why (a tool, a file
+  name, an error), never a token, an environment variable, conversation
+  content, a session name or another program's command line.
+- `unsafe` is denied at the top of the library (`src/lib.rs`) and the menu
+  app (`src/bin/menu/main.rs`). A module that truly needs it (a system call
+  with no safe wrapper) opts in with `#[allow(unsafe_code)]` and a one-line
+  comment saying why, and each block gets a `// SAFETY:` comment.
 
 **Keep the docs true.** If you change what Flockbar does, update
 [README.md](README.md), [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) and, if it
@@ -414,6 +422,10 @@ tap step is skipped and the release still goes out.
   Change one, change the other.
 - `sh scripts/build-macos-app.sh` builds the menu bar app and .dmg (it needs
   `--features menubar`, which the script adds).
+- To check Windows code from a Mac or Linux machine (CI does the real
+  Windows build), run clippy for the GNU Windows target in Docker. It needs
+  the MinGW C compiler for one dependency's build script:
+  `docker run --rm -v "$(pwd):/src:ro" -e CARGO_TARGET_DIR=/tmp/t -w /src rust:1.95 sh -c 'apt-get update -qq && apt-get install -y -qq gcc-mingw-w64-x86-64 && rustup target add x86_64-pc-windows-gnu && rustup component add clippy && cargo clippy --locked --target x86_64-pc-windows-gnu --all-targets --features menubar -- -D warnings'`
 - The Linux command-line builds are static (musl) and run on any distro.
   The Linux tray app can't be: it links to the desktop's GTK 3, so releases
   build it on Ubuntu 22.04 (older glibc, so it also runs on newer systems).
@@ -445,4 +457,7 @@ If you'd like to work on one, say so in the issue so nobody doubles up. Bug
 reports, testing on a system we haven't tried, and clearer docs are all
 welcome too. With a bug report, please include the output of
 `flockbar doctor --redact`: it shows what Flockbar can see on your computer,
-without session names or folders.
+without session names or folders. If that doesn't explain it, set
+`FLOCKBAR_DEBUG=1`, run the command again and attach the output to the bug
+report (or `FLOCKBAR_DEBUG=/path/to/file.log` to write it to a file, for the
+menu bar / tray app). SECURITY.md lists what the debug log contains.

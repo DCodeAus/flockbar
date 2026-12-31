@@ -56,8 +56,10 @@ pub fn read_process_table() -> Vec<Proc> {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let direct = Vec::new();
     if !direct.is_empty() {
+        crate::debug::log!("process table: {} processes, read directly", direct.len());
         return direct;
     }
+    crate::debug::log!("process table: couldn't read it directly, falling back to ps");
     read_with_ps()
 }
 
@@ -443,7 +445,12 @@ pub fn run_status_for(
     args: &[&str],
     limit: std::time::Duration,
 ) -> Option<(bool, String)> {
-    let mut command = Command::new(system_tool(cmd));
+    let program = system_tool(cmd);
+    if program.is_empty() {
+        crate::debug::log!("didn't run {cmd}: it isn't installed");
+        return None;
+    }
+    let mut command = Command::new(program);
     command.args(args);
     run_command_for(command, limit)
 }
@@ -467,7 +474,21 @@ pub fn run_command_for(mut command: Command, limit: std::time::Duration) -> Opti
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = command.spawn().ok()?;
+    // For the debug log (see debug.rs): which tool and how many
+    // arguments, never the arguments themselves.
+    let started = std::time::Instant::now();
+    let what = if crate::debug::enabled() {
+        describe_command(&command)
+    } else {
+        String::new()
+    };
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            crate::debug::log!("ran {what}: couldn't start it ({e})");
+            return None;
+        }
+    };
     // Read what it prints on a helper thread. A tool with a lot to say
     // would otherwise fill the pipe and stall, waiting for us to read,
     // while we wait for it to finish. The helper hands the output back
@@ -493,6 +514,12 @@ pub fn run_command_for(mut command: Command, limit: std::time::Duration) -> Opti
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
+                crate::debug::log!(
+                    "ran {}: stopped after {} ms, too slow (limit {} ms)",
+                    what,
+                    started.elapsed().as_millis(),
+                    limit.as_millis()
+                );
                 return None;
             }
         }
@@ -507,8 +534,35 @@ pub fn run_command_for(mut command: Command, limit: std::time::Duration) -> Opti
     let wait = deadline
         .saturating_duration_since(std::time::Instant::now())
         .max(DRAIN_LIMIT);
-    let out = output.recv_timeout(wait).ok()?;
+    let Ok(out) = output.recv_timeout(wait) else {
+        crate::debug::log!(
+            "ran {}: exited ({status}) after {} ms, but something it left running kept \
+             its output open, so its answer was dropped",
+            what,
+            started.elapsed().as_millis()
+        );
+        return None;
+    };
+    crate::debug::log!(
+        "ran {}: {status} in {} ms, {} bytes of output",
+        what,
+        started.elapsed().as_millis(),
+        out.len()
+    );
     Some((status.success(), String::from_utf8_lossy(&out).into_owned()))
+}
+
+/// "ps (3 arguments)": a command for the debug log. Only the program's
+/// file name and how many arguments it was given: arguments can hold
+/// window titles or session names (AppleScript, tmux), so they're never
+/// written down.
+fn describe_command(command: &Command) -> String {
+    let program = std::path::Path::new(command.get_program())
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let n = command.get_args().len();
+    format!("{program} ({n} argument{})", if n == 1 { "" } else { "s" })
 }
 
 /// PowerShell's -EncodedCommand format: the script as UTF-16 (little
@@ -556,6 +610,16 @@ pub fn fake(pid: u32, ppid: u32, exe: &str, args: &str) -> Proc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_debug_log_names_the_tool_but_not_its_arguments() {
+        let mut c = Command::new("/usr/bin/osascript");
+        c.args(["-e", "tell window \"secret project\""]);
+        assert_eq!(describe_command(&c), "osascript (2 arguments)");
+        let mut c = Command::new("/bin/ps");
+        c.arg("-A");
+        assert_eq!(describe_command(&c), "ps (1 argument)");
+    }
 
     #[test]
     fn etime_formats() {

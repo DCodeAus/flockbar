@@ -107,7 +107,9 @@ procs::read_process_table          src/procs.rs (macos::read, linux::read, read_
 | `fuzzing.rs` | The "never crash" checks the fuzz targets and property tests share | one `pub fn` per target | `fuzz/fuzz_targets/*.rs`, its own `mod props` |
 | `doctor.rs` | `flockbar doctor` report | `gather`, `render`, `Redactor`, `classify`, `install_method` | `main.rs` |
 | `session_link.rs` | `flockbar:session/<pid>` links that make Windows notifications clickable | `APP_ID` (`DCodeAus.Flockbar`), `SCHEME`, `OPEN_FLAG`, `link`, `parse`, `from_args`, `reg_default_value`, `opens_this_copy` | menu `main.rs` (its `OPEN_FLAG` option), `notify.rs` |
-| `desktop_entry.rs` | Freedesktop `.desktop` files | `exec_value`, `exec_program`, `autostart_entry`, `config_home` | menu `login.rs`, `settings.rs`, `main.rs`; `uninstall.rs`; `doctor.rs` |
+| `desktop_entry.rs` | Freedesktop `.desktop` files | `exec_value`, `exec_program`, `autostart_entry`, `autostart_file` | menu `login.rs`; `uninstall.rs`; `doctor.rs` |
+| `debug.rs` | Opt-in debug log | `log!`, `enabled`, `mode_from`, `redact_with` | `procs.rs`, `sessions.rs`, `timeline.rs`, `doctor.rs` |
+| `paths.rs` | Where Flockbar's own files live on each system (settings, lock, timeline; XDG rules) | `Env`, `settings_file`, `lock_file`, `timeline_dir` and their pure `*_for(os, &Env)` forms, `config_home`, `data_home` | menu `settings.rs`, `main.rs`; `doctor.rs`; `timeline.rs`; `desktop_entry.rs` |
 
 ### CLI-only
 
@@ -460,7 +462,12 @@ bundle identifier, so `Notifier::start` returns `None` outside
 Every `unsafe` block has a `// SAFETY:` comment directly above it. In the
 library, it is confined to reading the process list; everything else in
 `src/` is safe Rust. The rest is in the menu binary, behind
-`cfg(target_os = "macos")`.
+`cfg(target_os = "macos")`. The compiler holds this line:
+`#![deny(unsafe_code)]` at the top of `src/lib.rs` and
+`src/bin/menu/main.rs`, with `#[allow(unsafe_code)]` (and a one-line
+reason) only on `src/procs/macos.rs` (whole file), the `sysconf` statement
+in `src/procs/linux.rs`, `mod mac` in `src/bin/menu/notify.rs`, and
+`status` and the macOS block of `set` in `src/bin/menu/login.rs`.
 
 | Location | Kind | Safety argument (the `SAFETY:` comment) |
 |---|---|---|
@@ -564,7 +571,8 @@ uninstall helper is exercised by `scripts/smoke-test.ps1` in CI.
   and `main` returns; any other error runs anyway rather than refusing to
   start. The lock lives in `~/Library/Application Support/Flockbar`,
   `%LOCALAPPDATA%\Flockbar` or `$XDG_CONFIG_HOME/flockbar`. On Windows that
-  is a different folder from `settings.json` (`%APPDATA%`).
+  is a different folder from `settings.json` (`%APPDATA%`). Every one of
+  these locations comes from `src/paths.rs`.
 - **Event loop.** `tao::EventLoop<AppEvent>`, with
   `AppEvent::{Menu, Update, NotificationClicked, FocusProblem}`. Menu
   clicks arrive on another thread and are forwarded through a proxy;
@@ -1158,7 +1166,9 @@ examples, and CI runs it.
   and `login::autostart_set` do.
 - If it's `unsafe`, keep it as small as possible and inside the module
   that needs it (`src/procs/` or `src/bin/menu/`), add a `// SAFETY:`
-  comment, and add it to the table in section 5.
+  comment, and add it to the table in section 5. The build refuses it
+  anywhere else (`#![deny(unsafe_code)]`), so the module needs an
+  `#[allow(unsafe_code)]` with a one-line reason.
 - Teach `doctor` to report it, and update SECURITY.md if it reads, runs or
   writes something new.
 
@@ -1179,10 +1189,11 @@ examples, and CI runs it.
   `CLAUDE_CONFIG_DIR` (status-file location, `sessions::sessions_dir`),
   `NO_COLOR` (`src/main.rs`), `HOME`/`USERPROFILE`
   (`sessions::home_dir`), on Linux `XDG_CONFIG_HOME`
-  (`desktop_entry::config_home`) and `XDG_DATA_HOME` (`timeline::dir`),
+  and `XDG_DATA_HOME` (both in `src/paths.rs`),
   and for jumping on Linux `XDG_SESSION_TYPE`, `WAYLAND_DISPLAY` and
-  `DISPLAY` (`src/focus.rs`). There is no runtime `FLOCKBAR_*`
-  variable. `FLOCKBAR_VERSION` is read at compile time only, and
+  `DISPLAY` (`src/focus.rs`). The one runtime `FLOCKBAR_*` variable is
+  `FLOCKBAR_DEBUG` (the debug log, below). `FLOCKBAR_VERSION` is read at
+  compile time only, and
   `FLOCKBAR_DIR`/`FLOCKBAR_VERSION` are inputs to the install scripts.
 - To reproduce by hand, do what the tests do: copy any long-running binary
   to a file named `claude`, start it, and write
@@ -1190,6 +1201,20 @@ examples, and CI runs it.
   `CLAUDE_CONFIG_DIR`.
 - Menu app logs go to stderr: Console.app on macOS (search "Flockbar"),
   the terminal on Linux if started from one.
+- **The debug log** (`src/debug.rs`). `FLOCKBAR_DEBUG=1` writes timestamped
+  lines to stderr; any other value that isn't off (`0`, `false`, `no`,
+  `off`, empty) is a file path, opened for appending with mode 0600. The
+  setting is read once into a `OnceLock`; `debug::log!` checks it before
+  formatting, so a disabled log costs one load. It records
+  `procs::run_command_for` (program file name, argument count, duration,
+  exit status, timeout or held pipe), tools that aren't installed, the
+  process-table size, status files skipped by `sessions::read_all` (too
+  big, metadata error, unreadable, not an object) and start-time
+  mismatches in `sessions::belongs_to` (which has no pid, so the line
+  gives only the gap), and timeline write failures (`append`,
+  `ensure_dir`). Every line goes through `debug::redact_with` (home folder
+  to `~`, control characters replaced). Docker calls
+  (`containers::run_checked`) have their own runner and aren't logged yet.
 
 ---
 
@@ -1493,20 +1518,11 @@ engineering ones.
 
 ### Code health
 
-- **Path logic is duplicated.** Settings and lock locations are computed in
-  `settings::path` (menu), `single_instance` (menu `main.rs`) and
-  `doctor::settings_path` / `doctor::lock_path`, with "must match"
-  comments; `timeline::dir` is a fourth location rule. Moving them into a
-  small library module would remove the drift risk.
 - **No size caps** on `settings.json`, `.git` pointer files or `.desktop`
   files (`settings::load`, `project::worktree_main_repo`,
   `uninstall::tray_leftovers`), unlike status files and timeline lines.
 - **`Session` has no `Default` or builder.** About twenty full struct
   literals across modules and tests must change for every new field.
-- **No crate-level lint on `unsafe`.** `unsafe` is confined to
-  `src/procs/macos.rs` and `src/procs/linux.rs` in the library;
-  `#![deny(unsafe_code)]` in `lib.rs` with an `allow` on those two modules
-  would make that a guarantee.
 - **Windows does two full process scans per snapshot**: `read_process_table`
   and `Sampler::refresh` each refresh all processes through separate
   `sysinfo::System` instances.

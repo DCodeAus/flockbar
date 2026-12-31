@@ -10,6 +10,8 @@ use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
 /// What macOS says about this app's login item.
 #[cfg(target_os = "macos")]
+// objc2 marks every ServiceManagement call `unsafe` (main.rs denies it elsewhere).
+#[allow(unsafe_code)]
 fn status() -> SMAppServiceStatus {
     // SAFETY: a plain call into Apple's ServiceManagement framework,
     // asking about this app's own login item.
@@ -118,6 +120,8 @@ pub fn is_on() -> bool {
 /// Turn starting at login on or off.
 pub fn set(on: bool) -> Result<(), String> {
     #[cfg(target_os = "macos")]
+    // objc2 marks every ServiceManagement call `unsafe` (main.rs denies it elsewhere).
+    #[allow(unsafe_code)]
     {
         // SAFETY: registering or unregistering this app's own login item.
         let service = unsafe { SMAppService::mainAppService() };
