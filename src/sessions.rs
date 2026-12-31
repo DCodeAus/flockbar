@@ -63,8 +63,15 @@ pub fn read_all() -> HashMap<u32, SessionFile> {
     let Some(dir) = sessions_dir() else {
         return map;
     };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return map;
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            // No folder just means no Claude Code sessions yet.
+            if e.kind() != std::io::ErrorKind::NotFound {
+                crate::debug::log!("status files: couldn't list {} ({e})", dir.display());
+            }
+            return map;
+        }
     };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -78,20 +85,49 @@ pub fn read_all() -> HashMap<u32, SessionFile> {
         else {
             continue;
         };
+        // The debug log (see debug.rs) names the file, never what's in it,
+        // and mentions each skip once, not on every refresh.
+        let name = || path.file_name().unwrap_or_default().to_string_lossy();
+        let first = |reason| crate::debug::enabled() && crate::debug::first_time(pid, reason);
         // Skip anything too big (see MAX_FILE_BYTES).
-        if entry
-            .metadata()
-            .map(|m| m.len() > MAX_FILE_BYTES)
-            .unwrap_or(true)
-        {
-            continue;
+        match entry.metadata() {
+            Ok(m) if m.len() > MAX_FILE_BYTES => {
+                if first("too big") {
+                    crate::debug::log!(
+                        "status files: skipped {}: too big ({} bytes, limit {MAX_FILE_BYTES})",
+                        name(),
+                        m.len()
+                    );
+                }
+                continue;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                if first("metadata") {
+                    crate::debug::log!("status files: skipped {}: can't look at it ({e})", name());
+                }
+                continue;
+            }
         }
-        if let Some(file) = std::fs::read_to_string(&path)
-            .ok()
-            .as_deref()
-            .and_then(parse)
-        {
-            map.insert(pid, file);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match parse(&text) {
+                Some(file) => {
+                    map.insert(pid, file);
+                }
+                None => {
+                    if first("not an object") {
+                        crate::debug::log!(
+                            "status files: skipped {}: not a JSON object (half-written?)",
+                            name()
+                        );
+                    }
+                }
+            },
+            Err(e) => {
+                if first("unreadable") {
+                    crate::debug::log!("status files: skipped {}: unreadable ({e})", name());
+                }
+            }
         }
     }
     map

@@ -85,7 +85,8 @@ another program on your computer from opening the port first and feeding
 Flockbar made-up model names. There is a gap of a few milliseconds between
 this check and the request; if the server quit in exactly that moment and
 another program took the port, the worst it could do is show made-up model
-names (cleaned like all shown text) until the next refresh checks again. It
+names (cleaned like all shown text) until the servers are next asked (the
+menu bar app and `--watch` ask again up to every 15 seconds). It
 doesn't protect against a program that
 already runs as you and sets out to tamper with Flockbar itself: such a
 program could change what Flockbar shows in other ways. On macOS, `lsof`
@@ -145,7 +146,9 @@ while the Notify setting is ticked; save its settings (the tick boxes under Sett
 menu bar, details in the main menu, the optional timeline) in a small file
 (`~/Library/Application Support/Flockbar/settings.json`, or
 `%APPDATA%\Flockbar\settings.json` on Windows, `~/.config/flockbar/settings.json`
-on Linux) and a lock file beside it so only one copy runs; remove itself when you run
+on Linux) and a lock file beside it so only one copy runs (in
+`%LOCALAPPDATA%\Flockbar` on Windows); only if you set `FLOCKBAR_DEBUG` to a
+file path, add lines to that debug log file (see below); remove itself when you run
 `flockbar uninstall` (after asking; on Linux also the tray app, its launcher
 and icon, and its autostart file, the last two only if they start the tray
 app in the same folder). On Linux the tray library also writes the icon as
@@ -174,6 +177,29 @@ the files; **Clear timeline** deletes them (only files named like
 `flockbar uninstall` on Linux and Windows when it removes the tray app too.
 `flockbar today` only reads them; the command-line tool never records.
 
+**What the debug log contains** (off unless you set `FLOCKBAR_DEBUG`):
+with `FLOCKBAR_DEBUG=1` both programs write extra lines to stderr, and with
+`FLOCKBAR_DEBUG=/path/to/file.log` they add them to that file instead
+(created readable only by you on macOS and Linux; if a symbolic link is in
+the file's place, it's refused rather than followed). It stops after about
+10 MB, with a last line saying so, and a status file skipped for the same
+reason is mentioned once rather than on every refresh. Each line is one of:
+an outside tool Flockbar ran (its program name, how many arguments it was
+given, how long it took and its exit status, or that it timed out or isn't
+installed; for Docker, which `docker` subcommand, never its arguments,
+and when Flockbar leaves an unresponsive Docker alone for a minute); how
+many processes the process list held; a Claude Code status
+file that was skipped and why (by file name, like `12345.json`: too big,
+unreadable, not a JSON object, or a start time that doesn't match its
+process); or a problem writing the optional timeline (which file, and the
+system's error). It never contains tokens, environment variables,
+conversation content, session names, what's in a status or timeline file,
+the arguments of the tools it runs (they can hold window titles) or the
+command lines of other programs. Your home folder is written as `~`
+wherever it appears, and control characters are replaced. Nothing is sent
+anywhere; you choose whether to attach it to a bug report. The code is in
+`src/debug.rs`.
+
 **Clickable notifications on Windows:** `install.ps1` adds two entries to
 your own part of the registry (HKCU, no admin rights):
 `HKCU\Software\Classes\AppUserModelId\DCodeAus.Flockbar` (just the name
@@ -198,15 +224,25 @@ PowerShell's name and clicking them does nothing.
 - Every release is built by GitHub Actions from a commit on `main` that has
   already passed all checks; nothing is built on a personal machine.
 - The checks include unit and end-to-end tests on macOS, Linux and Windows,
-  linting, and `cargo audit` against the RustSec database of known
-  vulnerabilities in the libraries used.
+  linting, and supply-chain checks on every library used, with cargo-deny
+  ([deny.toml](deny.toml)): known vulnerabilities and unsound code (the
+  RustSec database), licences (only permissive ones on an allow list, plus
+  one MPL-2.0 library deep in the tray app's dependencies), and source
+  (crates.io only, no git repositories). Any exception is listed in
+  `deny.toml` with the reason.
+- Each release includes a software bill of materials,
+  `flockbar-<version>.cdx.json` (CycloneDX JSON), listing every library in
+  the downloads with its version and licence, so you can check a release
+  against new advisories yourself. A release can't go out without it.
 - The parsers of Claude Code's status files, model servers' replies,
-  `ps` and `docker` output, `.git` files and macOS tools' output (`ioreg`,
-  `pmset`), and the cleaner for shown text, are fuzz tested weekly
-  ([.github/workflows/fuzz.yml](.github/workflows/fuzz.yml)) and property
-  tested on every change. The direct process-list readers (macOS and
-  Linux), the timeline reader and the tmux, `wmctrl` and port-check parsers
-  are property tested on every change but not fuzzed.
+  `ps` and `docker` output, `.git` files, macOS tools' output (`ioreg`,
+  `pmset`), the direct process-list readers (macOS and Linux), timeline
+  files and `flockbar:` links, and the cleaner for shown text, are fuzz
+  tested weekly ([.github/workflows/fuzz.yml](.github/workflows/fuzz.yml),
+  the macOS process-list targets on a macOS runner) and property tested
+  on every change. The tmux,
+  `wmctrl` and port-check parsers are property tested on every change but
+  not fuzzed, and neither is the menu app's settings file.
 - GitHub Actions are pinned to exact versions (commit hashes), and
   Dependabot proposes updates to them and to the Rust libraries.
 - The Linux command-line tool is a static build; the Linux tray app is
@@ -214,8 +250,8 @@ PowerShell's name and clicking them does nothing.
   so it uses whatever versions your distribution has installed.
 - Each download is published with a SHA-256 checksum, which `install.sh` and
   `install.ps1` verify before installing anything.
-- Each download also gets a signed build record (GitHub artifact
-  attestation) saying which commit and workflow built it. Check one with
+- Each download, and the SBOM, also gets a signed build record (GitHub
+  artifact attestation) saying which commit and workflow built it. Check one with
   `gh attestation verify <file> --repo DCodeAus/flockbar`.
 - The [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/DCodeAus/flockbar)
   checks the repository's security habits every week and on every change to
@@ -233,3 +269,9 @@ PowerShell's name and clicking them does nothing.
   (System Settings › Privacy & Security › Open Anyway). Developer ID signing
   and notarisation are planned.
 - Windows binaries aren't code-signed.
+- The supply-chain checks ignore one advisory: unsound code in `glib`
+  (RUSTSEC-2024-0429), which the Linux tray app's GTK libraries pull in.
+  Flockbar doesn't use the affected part, and there's no fixed version it
+  can move to yet. Notices that a library is no longer maintained are only
+  checked for the libraries Flockbar chooses directly, not for the ones
+  those bring in.

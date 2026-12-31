@@ -49,9 +49,11 @@ notifications, click **Allow** so it can tell you when an agent is waiting.
 
 **Homebrew (Mac).** This installs the app and the `flockbar` command, and
 `brew upgrade` keeps them current. Homebrew asks you to trust a cask from
-outside its main collection once, before the first install:
+outside its main collection once, before the first install. Run
+`brew update` first, so Homebrew's own latest security fixes are in place:
 
 ```sh
+brew update
 brew trust --cask dcodeaus/tap/flockbar
 brew install --cask dcodeaus/tap/flockbar
 ```
@@ -340,6 +342,14 @@ problem privately.
 - **Something else**: run `flockbar doctor` and paste the output into a bug
   report. It says what Flockbar can see and why, with a hint for each
   problem. `flockbar doctor --redact` hides session names and folders.
+- **Still stuck**: run it again with the debug log on and attach what it
+  prints: `FLOCKBAR_DEBUG=1 flockbar` (PowerShell:
+  `$env:FLOCKBAR_DEBUG=1; flockbar`). For the menu bar / tray app, give a
+  file instead, e.g. `FLOCKBAR_DEBUG=~/flockbar-debug.log`, and start the app
+  from a terminal. It lists the tools Flockbar ran and the files it skipped,
+  never conversation content; see [SECURITY.md](SECURITY.md) for exactly
+  what's in it. Unset it when you're done: the app adds to the file on
+  every refresh.
 
 ## Uninstall
 
@@ -367,6 +377,7 @@ Applications to the Bin.
 Help is welcome. Pick the guide that fits:
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): setting up, the checks to run, and the house rules.
+- [AGENTS.md](AGENTS.md): the rules, commands and pitfalls in brief, for anyone working with an AI coding agent.
 - [Onboarding](docs/ONBOARDING.md): new to Rust or this codebase? From clone to your first change, fast.
 - [Architecture](docs/ARCHITECTURE.md): the engineer's deep dive into how every part fits together.
 - [How it works](docs/HOW-IT-WORKS.md): a plain-English tour for anyone curious.

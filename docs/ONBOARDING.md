@@ -374,8 +374,13 @@ it's fine (from `src/bin/menu/login.rs`):
     unsafe { SMAppService::mainAppService().status() }
 ```
 
-Everything else is safe Rust. Keep it that way: new `unsafe` needs a very
-good reason, a `SAFETY:` comment, and a line in the table in
+Everything else is safe Rust, and the compiler enforces it:
+`unsafe_code = "deny"` in `Cargo.toml` (and `#![deny(unsafe_code)]` at
+the top of `src/lib.rs` and `src/bin/menu/main.rs`) turns any other
+`unsafe` into a build error, and
+those few places opt back in with `#[allow(unsafe_code)]` and a comment
+saying why. Keep it that way: new `unsafe` needs a very good reason, an
+`allow` with its reason, a `SAFETY:` comment, and a line in the table in
 [Architecture](ARCHITECTURE.md#every-unsafe-in-the-codebase).
 
 ### Testing
@@ -575,7 +580,7 @@ git grep -n -i flockbar | wc -l     # the app's own name: lots of hits
 | Version variable | `FLOCKBAR_VERSION` (`VERSION` in `src/main.rs`), `scripts/build-macos-app.sh`, `.github/workflows/release.yml` |
 | Mac bundle id and app name | `APP`, `BIN` and `CLI` near the top of `scripts/build-macos-app.sh`, and the Info.plist it writes, including `io.github.dcodeaus.flockbar` |
 | Icon | `scripts/make-icon.py`, then `sh scripts/make-icon.sh` to rebuild `assets/AppIcon.icns`, `AppIcon.png`, `AppIcon-512.png`, `site/icon.png` and `site/favicon.png` |
-| Settings, lock-file and timeline folders | `path` in `src/bin/menu/settings.rs`, `single_instance` in `src/bin/menu/main.rs`, `settings_path` and `lock_path` in `src/doctor.rs`, `dir` in `src/timeline.rs` |
+| Settings, lock-file and timeline folders | `src/paths.rs` (one place for every system) |
 | Tray tooltip and messages | `with_tooltip("Flockbar")` and the `"Flockbar · ..."` tooltip in `src/bin/menu/main.rs`; the `FlockbarNotificationDelegate` class name in `src/bin/menu/notify.rs` and the `--app-name` / `--icon` arguments for `notify-send` |
 | Login item / startup entry | `RUN_NAME` in `src/bin/menu/login.rs` |
 | Linux launcher | `FILE_NAME`, `ICON_NAME`, `MENU_PROGRAM` and `autostart_entry` in `src/desktop_entry.rs`, and `assets/flockbar.desktop` |

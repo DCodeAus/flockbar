@@ -737,13 +737,14 @@ fn env_refs<'a>(
 /// Where the timeline would be with `data_env`'s folders.
 fn timeline_dir(env: &[(&'static str, std::ffi::OsString)]) -> std::path::PathBuf {
     let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
-    flockbar::timeline::dir_for(
-        std::env::consts::OS,
-        get("HOME"),
-        get("LOCALAPPDATA"),
-        get("XDG_DATA_HOME"),
-    )
-    .unwrap()
+    let env = flockbar::paths::Env {
+        home: get("HOME"),
+        app_data: get("APPDATA"),
+        local_app_data: get("LOCALAPPDATA"),
+        xdg_config_home: get("XDG_CONFIG_HOME"),
+        xdg_data_home: get("XDG_DATA_HOME"),
+    };
+    flockbar::paths::timeline_dir_for(std::env::consts::OS, &env).unwrap()
 }
 
 /// Write today's timeline file with one session: busy 10 minutes, then

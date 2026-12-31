@@ -107,7 +107,9 @@ procs::read_process_table          src/procs.rs (macos::read, linux::read, read_
 | `fuzzing.rs` | The "never crash" checks the fuzz targets and property tests share | one `pub fn` per target | `fuzz/fuzz_targets/*.rs`, its own `mod props` |
 | `doctor.rs` | `flockbar doctor` report | `gather`, `render`, `Redactor`, `classify`, `install_method` | `main.rs` |
 | `session_link.rs` | `flockbar:session/<pid>` links that make Windows notifications clickable | `APP_ID` (`DCodeAus.Flockbar`), `SCHEME`, `OPEN_FLAG`, `link`, `parse`, `from_args`, `reg_default_value`, `opens_this_copy` | menu `main.rs` (its `OPEN_FLAG` option), `notify.rs` |
-| `desktop_entry.rs` | Freedesktop `.desktop` files | `exec_value`, `exec_program`, `autostart_entry`, `config_home` | menu `login.rs`, `settings.rs`, `main.rs`; `uninstall.rs`; `doctor.rs` |
+| `desktop_entry.rs` | Freedesktop `.desktop` files | `exec_value`, `exec_program`, `autostart_entry`, `autostart_file` | menu `login.rs`; `uninstall.rs`; `doctor.rs` |
+| `debug.rs` | Opt-in debug log | `log!`, `enabled`, `mode_from`, `redact_with` | `procs.rs`, `sessions.rs`, `containers.rs`, `lib.rs`, `timeline.rs`, `doctor.rs` |
+| `paths.rs` | Where Flockbar's own files live on each system (settings, lock, timeline; XDG rules) | `Env`, `settings_file`, `lock_file`, `timeline_dir` and their pure `*_for(os, &Env)` forms, `config_home`, `data_home` | menu `settings.rs`, `main.rs`; `doctor.rs`; `timeline.rs`; `desktop_entry.rs` |
 
 ### CLI-only
 
@@ -460,7 +462,15 @@ bundle identifier, so `Notifier::start` returns `None` outside
 Every `unsafe` block has a `// SAFETY:` comment directly above it. In the
 library, it is confined to reading the process list; everything else in
 `src/` is safe Rust. The rest is in the menu binary, behind
-`cfg(target_os = "macos")`.
+`cfg(target_os = "macos")`. The compiler holds this line:
+`unsafe_code = "deny"` under `[lints.rust]` in `Cargo.toml` (every
+program, test and benchmark in the package, the CLI included; `src/lib.rs`
+and `src/bin/menu/main.rs` also say `#![deny(unsafe_code)]`), with
+`#[allow(unsafe_code)]` (and a one-line reason) only on the functions in
+`src/procs/macos.rs` that call the system (not its parsers, which are
+fuzzed) and its layout test, the `sysconf` statement
+in `src/procs/linux.rs`, `mod mac` in `src/bin/menu/notify.rs`, and
+`status` and the macOS block of `set` in `src/bin/menu/login.rs`.
 
 | Location | Kind | Safety argument (the `SAFETY:` comment) |
 |---|---|---|
@@ -564,17 +574,37 @@ uninstall helper is exercised by `scripts/smoke-test.ps1` in CI.
   and `main` returns; any other error runs anyway rather than refusing to
   start. The lock lives in `~/Library/Application Support/Flockbar`,
   `%LOCALAPPDATA%\Flockbar` or `$XDG_CONFIG_HOME/flockbar`. On Windows that
-  is a different folder from `settings.json` (`%APPDATA%`).
+  is a different folder from `settings.json` (`%APPDATA%`). Every one of
+  these locations comes from `src/paths.rs`.
 - **Event loop.** `tao::EventLoop<AppEvent>`, with
   `AppEvent::{Menu, Update, NotificationClicked, FocusProblem}`. Menu
   clicks arrive on another thread and are forwarded through a proxy;
   notification clicks go through a `OnceLock<Mutex<EventLoopProxy>>`
   (`notify::set_proxy`).
-- **Refresh thread.** One background thread owns a `Sampler` for the app's
-  lifetime, calls `snapshot(None, ...)`, posts `Update`, then waits
-  `REFRESH` (3 s) in `pause`, which returns early when "Refresh now" sends
-  on the `refresh_now` channel. The effective cadence is 3 s plus snapshot
-  time (which includes any model-server HTTP and Docker calls). The thread
+- **Refresh thread.** One background thread owns a `Refresher`
+  (`src/lib.rs`) for the app's lifetime, calls `refresher.snapshot(None)`,
+  posts `Update`, then waits `REFRESH` (3 s) in `pause`, which returns
+  early when "Refresh now" sends on the `refresh_now` channel (that also
+  calls `take_all_next`, so every reading is taken again). The cadences
+  come from `src/schedule.rs`: sessions (process table and status files)
+  every refresh, 3 s in the menu and 2 s in `--watch`; machine readings
+  (GPU, battery, heat, memory pressure) every 15 s, or 60 s while no AI
+  session is running; Docker every 30 s; local model servers' CPU and
+  memory every refresh, but their loaded models every 15 s, asked by
+  `models::ask_all` (servers in parallel) on one background thread that
+  the snapshot never waits for, so a new server shows "checking" until
+  its answer arrives. In between, the last value is shown. A one-off run
+  (`flockbar`, `--json`, `doctor`) calls `snapshot` and takes every reading
+  fresh. Because the Docker list is kept for up to 30 s, a container
+  session can linger that long after its container stops on macOS and
+  Windows; on Linux, where its pid is in the host's process table, a kept
+  session whose process has gone is dropped at the next refresh
+  (`still_running`). `Instant` doesn't advance while a Mac sleeps, so
+  `Refresher::snapshot` also compares wall-clock time with the last
+  snapshot and, after a gap of more than 30 s (`schedule::woke_up`), makes
+  every reading due again. The effective
+  cadence is 3 s plus snapshot time, which is now mostly the process
+  table, plus a Docker or machine reading when one is due. The thread
   exits when `send_event` fails after the loop ends.
 - **Tray creation** waits for `StartCause::Init`:
   macOS uses a template (monochrome) icon, others a coloured one.
@@ -829,7 +859,9 @@ files reduce their case counts (`ProptestConfig::with_cases`).
 `fuzz/` is a separate Cargo project (kept out of the main workspace and
 build) with one target per kind of outside input in `fuzz/fuzz_targets/`:
 `ps_output`, `status_file`, `model_replies`, `docker_output`, `git_file`,
-`system_tools` and `text_sanitiser`. Each is a one-line call into
+`system_tools`, `text_sanitiser`, `mac_records`, `mac_procargs`,
+`linux_proc`, `timeline_file` and `session_link` (the two `mac_` ones
+check nothing off macOS, so fuzz.yml runs them in a macOS job). Each is a one-line call into
 `src/fuzzing.rs`, which the main crate exposes only with the `fuzzing`
 feature. The checks assert the same invariants as the property tests (no
 panic, no control characters left by `safe_text`, percentages in 0 to 100),
@@ -947,7 +979,7 @@ Three jobs feed one result:
   `windows-latest`, `fail-fast: false`) and **`coverage`** run only when
   `code == 'true'`.
 - **`ci-ok`**, named **CI passed**, runs `if: always()` with
-  `needs: [changes, test, coverage]` and fails only if a needed job failed
+  `needs: [changes, test, coverage, docs]` and fails only if a needed job failed
   or was cancelled (skipped counts as passed). It is the single check
   branch protection requires, so jobs can change without touching the
   branch rules. A new job must be added to its `needs`.
@@ -960,7 +992,7 @@ Three jobs feed one result:
 | Benchmarks build (`cargo bench --no-run`) | ubuntu-latest | yes |
 | Tests, Build (release), Smoke test (`.sh` / `.ps1`) | all | yes |
 | Docs check (`scripts/check-docs.sh`) | ubuntu-latest | yes |
-| ShellCheck, Release version rules (`scripts/test-next-version.sh`), cargo audit, actionlint | ubuntu-latest | yes |
+| ShellCheck, Release version rules (`scripts/test-next-version.sh`), Supply chain (`cargo deny check`, rules in `deny.toml`), actionlint | ubuntu-latest | yes |
 | PSScriptAnalyzer | Windows | yes |
 | Static Linux build (musl) | Linux | main only |
 | Linux tray app: clippy, test, build with `menubar` | ubuntu-latest | yes |
@@ -1016,9 +1048,14 @@ Code scanning).
   `scripts/make-cask.sh` to write `flockbar.rb`.
 - **`linux-tray` job.** Built on Ubuntu 22.04 (x86_64 and arm64) for an old
   glibc baseline, packaged with `assets/flockbar.desktop` and the icon.
+- **`sbom` job.** `cargo cyclonedx --format json --all-features --target all`
+  (pinned version, CycloneDX 1.5) with `Cargo.toml`'s version set to the
+  release version in its own checkout and `SOURCE_DATE_EPOCH` set to the
+  commit time, giving `flockbar-<version>.cdx.json`. It fails the release
+  if the file is missing or names the wrong version.
 - **`publish` job.** The only job with `contents: write`, and it runs no
   build code. It generates a signed build-provenance attestation for every
-  `.tar.gz`, `.zip` and `.dmg` with `actions/attest-build-provenance`
+  `.tar.gz`, `.zip`, `.dmg` and `.cdx.json` with `actions/attest-build-provenance`
   (verifiable with `gh attestation verify <file> --repo DCodeAus/flockbar`),
   then `gh release create v<version> --target <sha> --generate-notes`.
 - **`homebrew` job.** If the `HOMEBREW_TAP_TOKEN` secret exists (a
@@ -1151,7 +1188,9 @@ examples, and CI runs it.
   and `login::autostart_set` do.
 - If it's `unsafe`, keep it as small as possible and inside the module
   that needs it (`src/procs/` or `src/bin/menu/`), add a `// SAFETY:`
-  comment, and add it to the table in section 5.
+  comment, and add it to the table in section 5. The build refuses it
+  anywhere else (`[lints.rust] unsafe_code = "deny"`), so the function needs an
+  `#[allow(unsafe_code)]` with a one-line reason.
 - Teach `doctor` to report it, and update SECURITY.md if it reads, runs or
   writes something new.
 
@@ -1172,10 +1211,11 @@ examples, and CI runs it.
   `CLAUDE_CONFIG_DIR` (status-file location, `sessions::sessions_dir`),
   `NO_COLOR` (`src/main.rs`), `HOME`/`USERPROFILE`
   (`sessions::home_dir`), on Linux `XDG_CONFIG_HOME`
-  (`desktop_entry::config_home`) and `XDG_DATA_HOME` (`timeline::dir`),
+  and `XDG_DATA_HOME` (both in `src/paths.rs`),
   and for jumping on Linux `XDG_SESSION_TYPE`, `WAYLAND_DISPLAY` and
-  `DISPLAY` (`src/focus.rs`). There is no runtime `FLOCKBAR_*`
-  variable. `FLOCKBAR_VERSION` is read at compile time only, and
+  `DISPLAY` (`src/focus.rs`). The one runtime `FLOCKBAR_*` variable is
+  `FLOCKBAR_DEBUG` (the debug log, below). `FLOCKBAR_VERSION` is read at
+  compile time only, and
   `FLOCKBAR_DIR`/`FLOCKBAR_VERSION` are inputs to the install scripts.
 - To reproduce by hand, do what the tests do: copy any long-running binary
   to a file named `claude`, start it, and write
@@ -1183,6 +1223,25 @@ examples, and CI runs it.
   `CLAUDE_CONFIG_DIR`.
 - Menu app logs go to stderr: Console.app on macOS (search "Flockbar"),
   the terminal on Linux if started from one.
+- **The debug log** (`src/debug.rs`). `FLOCKBAR_DEBUG=1` writes timestamped
+  lines to stderr; any other value that isn't off (`0`, `false`, `no`,
+  `off`, empty) is a file path, opened for appending with mode 0600 and
+  `O_NOFOLLOW` on Unix (a symlink there is refused). Writing stops at
+  `MAX_BYTES` (10 MiB, counting the file's existing size) after one "log
+  limit reached" line, and status-file skips go through
+  `debug::first_time(pid, reason)` so each is logged once. The
+  setting is read once into a `OnceLock`; `debug::log!` checks it before
+  formatting, so a disabled log costs one load. It records
+  `procs::run_command_for` (program file name, argument count, duration,
+  exit status, timeout or held pipe), tools that aren't installed, the
+  process-table size, status files skipped by `sessions::read_all` (too
+  big, metadata error, unreadable, not an object), start-time mismatches
+  (logged where `snapshot` calls `sessions::belongs_to`, with the pid and
+  the gap), Docker calls in `containers::run_checked` (subcommand, argument
+  count, duration, exit status or timeout; never the container ids) and
+  the 60-second back-off in `containers::sessions`, and timeline write
+  failures (`append`, `ensure_dir`). Every line goes through
+  `debug::redact_with` (home folder to `~`, control characters replaced).
 
 ---
 
@@ -1325,8 +1384,9 @@ talking about scale. For Flockbar they are:
 - **N**, processes on the machine (hundreds to a few thousand);
 - **S**, AI sessions found (usually under 20);
 - **M**, local model servers (usually 0 to 2);
-- the refresh interval: 3 s plus the time a snapshot takes, in the menu;
-  once per run for the CLI.
+- the refresh interval: 3 s plus the time a snapshot takes, in the menu
+  (2 s in `--watch`), with slower readings on their own schedules
+  (section 6); once per run for the CLI.
 
 Cost per refresh:
 
@@ -1339,7 +1399,9 @@ Cost per refresh:
 - grouping by project and laying out the menu, linear in S (the parent
   lookups are built once per call, `helpers::Tree`);
 - per model server, a port-owner check and up to two loopback HTTP
-  requests, run one after another.
+  requests; servers are asked in parallel, and in the menu app and
+  `--watch` only every 15 s, on a background thread the refresh doesn't
+  wait for.
 
 [PERFORMANCE.md](PERFORMANCE.md) measures these against N and S (the
 benchmarks in `benches/refresh.rs` go up to N = 5,000 and S = 200).
@@ -1351,8 +1413,9 @@ only today's events in memory, and its files are capped at 2 MiB a day and
 few thousand short records is small next to the 3 s interval, which is why
 N isn't the limit. In practice the refresh time is dominated by the
 outside programs and I/O (Docker, `ioreg`, `pmset`, model servers) rather
-than by N; serial model-server
-queries and Windows' two process scans are both listed in
+than by N, which is why the menu app and `--watch` take those on their own
+slower schedules (`src/schedule.rs`, see [section 6](#6-the-menu-bar--tray-app)).
+Windows' two process scans are listed in
 [section 12](#12-known-limitations-and-refactor-candidates).
 
 The real limit is human. A menu of more than a few dozen sessions stops
@@ -1461,12 +1524,6 @@ engineering ones.
 
 ### Behaviour
 
-- **Model-server queries are serial and inside the snapshot.** Each server
-  can cost up to about 2.8 s per endpoint (300 ms connect, 500 ms write,
-  2 s read), plus its port-owner check (`lsof` or `netstat`, up to 2 s),
-  and LM Studio tries two endpoints and llama.cpp two ports (`models::ask`).
-  That delays the CLI and the menu's refresh. A per-server cache or
-  parallel queries would bound it.
 - **Fixed ports** for Ollama (11434) and LM Studio (1234) in `models::ask`;
   `OLLAMA_HOST` and custom LM Studio ports aren't honoured.
 - **Docker output over 4 MiB is cut off.** The reader thread in
@@ -1486,20 +1543,11 @@ engineering ones.
 
 ### Code health
 
-- **Path logic is duplicated.** Settings and lock locations are computed in
-  `settings::path` (menu), `single_instance` (menu `main.rs`) and
-  `doctor::settings_path` / `doctor::lock_path`, with "must match"
-  comments; `timeline::dir` is a fourth location rule. Moving them into a
-  small library module would remove the drift risk.
 - **No size caps** on `settings.json`, `.git` pointer files or `.desktop`
   files (`settings::load`, `project::worktree_main_repo`,
   `uninstall::tray_leftovers`), unlike status files and timeline lines.
 - **`Session` has no `Default` or builder.** About twenty full struct
   literals across modules and tests must change for every new field.
-- **No crate-level lint on `unsafe`.** `unsafe` is confined to
-  `src/procs/macos.rs` and `src/procs/linux.rs` in the library;
-  `#![deny(unsafe_code)]` in `lib.rs` with an `allow` on those two modules
-  would make that a guarantee.
 - **Windows does two full process scans per snapshot**: `read_process_table`
   and `Sampler::refresh` each refresh all processes through separate
   `sysinfo::System` instances.

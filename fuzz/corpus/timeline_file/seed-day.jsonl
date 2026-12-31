@@ -1,0 +1,7 @@
+{"t":1767225600,"ev":"app_start"}
+{"t":1767225601,"ev":"started","key":"a","agent":"Claude Code","name":"task a","project":"flockbar"}
+{"t":1767225602,"ev":"busy","key":"a","name":"task a"}
+{"t":1767225700,"ev":"waiting","key":"a","name":"task a"}
+{"t":1767225800,"ev":"idle","key":"a","name":"task a"}
+{"t":1767225900,"ev":"ended","key":"a","name":"task a"}
+{"t":1767226000,"ev":"full"}

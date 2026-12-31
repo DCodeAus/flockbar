@@ -20,6 +20,9 @@ a choice like that yourself.
 
 For engineers: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+Working with an AI coding agent? It will read [AGENTS.md](AGENTS.md); keep
+it in step with this file.
+
 How fast it is, what the cost depends on and how to measure it
 (`cargo bench`) are in **[Performance](docs/PERFORMANCE.md)**.
 
@@ -115,8 +118,11 @@ locally (each needs a tool installed), but CI will fail if they complain:
   `Install-Module PSScriptAnalyzer -Scope CurrentUser`):
   `Invoke-ScriptAnalyzer -Path install.ps1 -ExcludeRule PSAvoidUsingWriteHost`
   (and the same for `scripts/smoke-test.ps1`)
-- **cargo audit** for libraries with known vulnerabilities:
-  `cargo install --locked cargo-audit`, then `cargo audit`
+- **cargo-deny** for libraries with known vulnerabilities, licences
+  that aren't on the allow list, or a source other than crates.io (the
+  rules, and why each exception exists, are in `deny.toml`):
+  `cargo install --locked cargo-deny`, then `cargo deny check`. Run it
+  if you add or update a library.
 - **actionlint** for the workflow files in `.github/workflows/`: `actionlint`
   (CI runs it in Docker)
 - **The release version rules**, if you changed `scripts/next-version.sh`:
@@ -180,6 +186,15 @@ the same comments.
   `Ports::check` in [src/models.rs](src/models.rs)). Nothing leaves the
   computer.
 - Flockbar only reads. It must never start, stop or type into a session.
+- Nothing secret goes in the debug log ([src/debug.rs](src/debug.rs)): when
+  you add a `debug::log!` line, write what happened and why (a tool, a file
+  name, an error), never a token, an environment variable, conversation
+  content, a session name or another program's command line.
+- `unsafe` is denied for the whole package (`[lints.rust]` in
+  `Cargo.toml`, plus `#![deny(unsafe_code)]` in `src/lib.rs` and
+  `src/bin/menu/main.rs`). Code that truly needs it (a system call with no
+  safe wrapper) opts in, on the smallest item it can, with `#[allow(unsafe_code)]` and a one-line
+  comment saying why, and each block gets a `// SAFETY:` comment.
 
 **Keep the docs true.** If you change what Flockbar does, update
 [README.md](README.md), [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) and, if it
@@ -247,7 +262,8 @@ match `rustc -vV`'s LLVM version.
 
 ### Fuzz testing
 
-Optional locally; CI runs every target for a minute each week. It needs
+Optional locally; CI runs every target for a minute each week (the two
+`mac_` ones on a macOS runner, the rest on Linux). It needs
 nightly Rust through rustup (Homebrew's Rust can't do it) and runs on macOS
 and Linux:
 
@@ -258,6 +274,25 @@ cargo +nightly fuzz list                            # the targets
 cargo +nightly fuzz run ps_output                   # runs until stopped (Ctrl-C) or a crash
 cargo +nightly fuzz run ps_output -- -max_total_time=60   # one minute, as CI does
 ```
+
+The targets, one per kind of outside input:
+
+| Target | What it feeds |
+|---|---|
+| `status_file` | Claude Code's status files (`~/.claude/sessions/<pid>.json`) |
+| `model_replies` | local model servers' replies, and a server's `--port` |
+| `docker_output` | `docker ps`, `docker top` and `docker inspect` output |
+| `ps_output` | `ps` output and its elapsed-time format |
+| `text_sanitiser` | `safe_text`, the cleaner for anything shown |
+| `git_file` | a worktree's `.git` file |
+| `system_tools` | `ioreg` and `pmset` output (macOS) |
+| `mac_records`, `mac_procargs` | the process list and command lines macOS hands over (built only on macOS: elsewhere they check nothing, so CI runs them in a separate macOS job) |
+| `linux_proc` | Linux's `/proc/<pid>/stat` (and the terminal number in it), `uptime` and `cmdline` |
+| `timeline_file` | a day's timeline file, including lines cut short and kinds of event from a newer version |
+| `session_link` | `flockbar:session/<pid>` links and the registry's link command (Windows) |
+
+The menu app's settings file isn't fuzzed: its parser is in the app
+(`src/bin/menu/settings.rs`), which the fuzz project can't reach.
 
 Each target is a one-line file in `fuzz/fuzz_targets/` that calls a check
 in [src/fuzzing.rs](src/fuzzing.rs); the checks run the parsers and assert
@@ -340,6 +375,31 @@ skipped. For an urgent fix, release straight away by hand: Actions › release
 Every download carries a signed build record (provenance). To check one:
 `gh attestation verify <file> --repo DCodeAus/flockbar`.
 
+Each release also attaches `flockbar-<version>.cdx.json`, a software bill
+of materials (SBOM): every library in the downloads, with its version and
+licence, in CycloneDX JSON. It has a build record too. If it can't be made,
+the release fails rather than going out without one. To make one locally:
+`cargo install --locked cargo-cyclonedx`, then
+`cargo cyclonedx --format json --all-features --target all`.
+
+### Reproducible builds
+
+Releases aren't promised to be bit-for-bit reproducible, but most of what
+goes into them is fixed:
+
+- **Pinned:** every library's exact version (`Cargo.lock`, and every build
+  uses `--locked`, so a build fails rather than picking a newer one); every
+  GitHub Action, by full commit hash; and the build tools CI installs
+  (cargo-deny, cargo-cyclonedx, cargo-llvm-cov) by version.
+- **Not pinned:** the Rust compiler (CI and releases use the latest stable
+  release on the day, so two builds weeks apart can differ); the build
+  machines' images; and timestamps, such as the file dates inside the
+  `.dmg`, `.tar.gz` and `.zip` files, so their checksums change from one
+  build to the next even from the same commit.
+
+So rebuilding a release's commit gives a program that behaves the same,
+from the same library versions, but not necessarily identical files.
+
 Each release's notes on GitHub list its merged pull requests automatically.
 [CHANGELOG.md](CHANGELOG.md) is the human-written summary: from time to time,
 and always when starting a new series, move the lines under **Unreleased**
@@ -366,6 +426,10 @@ tap step is skipped and the release still goes out.
   Change one, change the other.
 - `sh scripts/build-macos-app.sh` builds the menu bar app and .dmg (it needs
   `--features menubar`, which the script adds).
+- To check Windows code from a Mac or Linux machine (CI does the real
+  Windows build), run clippy for the GNU Windows target in Docker. It needs
+  the MinGW C compiler for one dependency's build script:
+  `docker run --rm -v "$(pwd):/src:ro" -e CARGO_TARGET_DIR=/tmp/t -w /src rust:1.95 sh -c 'apt-get update -qq && apt-get install -y -qq gcc-mingw-w64-x86-64 && rustup target add x86_64-pc-windows-gnu && rustup component add clippy && cargo clippy --locked --target x86_64-pc-windows-gnu --all-targets --features menubar -- -D warnings'`
 - The Linux command-line builds are static (musl) and run on any distro.
   The Linux tray app can't be: it links to the desktop's GTK 3, so releases
   build it on Ubuntu 22.04 (older glibc, so it also runs on newer systems).
@@ -397,4 +461,7 @@ If you'd like to work on one, say so in the issue so nobody doubles up. Bug
 reports, testing on a system we haven't tried, and clearer docs are all
 welcome too. With a bug report, please include the output of
 `flockbar doctor --redact`: it shows what Flockbar can see on your computer,
-without session names or folders.
+without session names or folders. If that doesn't explain it, set
+`FLOCKBAR_DEBUG=1`, run the command again and attach the output to the bug
+report (or `FLOCKBAR_DEBUG=/path/to/file.log` to write it to a file, for the
+menu bar / tray app). SECURITY.md lists what the debug log contains.

@@ -17,7 +17,7 @@
 //!
 //! The steps measured, and the public function each one goes through:
 //!   detect    agents::identify on every process, plus the "started by the
-//!             same tool" check, as in the first pass of lib.rs's snapshot
+//!             same tool" check, as in the first pass of lib.rs's `take`
 //!             (building the by-pid and children maps is included)
 //!   link      helpers::find_parents (helper agents) and host::find_host
 //!             (which app each session lives in)
@@ -285,7 +285,7 @@ fn build(n: usize, s: usize) -> Option<Vec<Proc>> {
 }
 
 /// The maps every later step looks things up in, built the way lib.rs's
-/// snapshot builds them.
+/// `take` (behind `snapshot`) builds them.
 fn index(procs: &[Proc]) -> (HashMap<u32, Vec<u32>>, HashMap<u32, &Proc>) {
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     for p in procs {
@@ -295,7 +295,7 @@ fn index(procs: &[Proc]) -> (HashMap<u32, Vec<u32>>, HashMap<u32, &Proc>) {
     (children, by_pid)
 }
 
-/// The first pass of lib.rs's snapshot: which processes are sessions.
+/// The first pass of lib.rs's `take`: which processes are sessions.
 /// (Without status files, so a same-tool child is always skipped.)
 fn detect<'a>(
     procs: &'a [Proc],
@@ -318,7 +318,7 @@ fn detect<'a>(
 }
 
 /// Everything in memory, from a process list to the ordered sessions. The
-/// steps and their order follow lib.rs's snapshot; CPU and memory, status
+/// steps and their order follow lib.rs's `take`; CPU and memory, status
 /// files and folders are left out (they need the real OS) and filled with
 /// made-up values. Projects are spread over about a quarter as many
 /// folders as there are sessions.

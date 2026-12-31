@@ -32,7 +32,8 @@ For engineers: [docs/ARCHITECTURE.md](ARCHITECTURE.md).
 ## The big picture
 
 Every time you run `flockbar` (or the menu bar app refreshes, every
-3 seconds), it does this:
+3 seconds), it does this (the menu bar app and `--watch` take the slower
+readings in step 5b less often; see "The menu bar app" below):
 
 ```
  1. list every running program            the system's process list (what `ps` shows)
@@ -387,7 +388,8 @@ isn't run. A folder outside any repository is its own project. See
   if the server quit in exactly that moment and another program took the
   port, that program would be asked instead. The worst it could do is show
   made-up model names (cleaned of control characters, like everything
-  shown) until the next refresh checks again. If LM Studio is set to
+  shown) until the servers are next asked (up to every 15 seconds in the
+  menu bar app and `--watch`). If LM Studio is set to
   require an API token, it refuses the request and shows "models unknown
   (needs an API token)". For LM Studio, a port held by either the app or `llmster` counts. The
   name `llmster` comes from LM Studio's own `lms` tool and hasn't been
@@ -449,8 +451,11 @@ with status `?` (Claude's status files are inside the container), no CPU or
 memory (`docker stats` takes seconds), and the PID that Docker's virtual
 machine uses. All the calls together get **1.5 seconds**; if Docker hangs,
 we stop waiting and skip Docker for the next minute, so the menu never
-stalls. On Linux, where containers are ordinary processes, a session already
-found in step 2 isn't listed twice.
+stalls. The menu bar app and `--watch` ask Docker only every 30 seconds and
+show the last list in between, so on macOS and Windows a container session
+can linger for up to 30 seconds after its container stops (on Linux it goes
+as soon as its process does). On Linux, where containers are
+ordinary processes, a session already found in step 2 isn't listed twice.
 
 > **Try it yourself** (with Docker running)
 > ```sh
@@ -617,6 +622,19 @@ placeholder, so you can still see which sessions share a folder. The home
 folder is always shown as `~`. The code is in
 [`src/doctor.rs`](../src/doctor.rs).
 
+### The debug log
+
+When the report isn't enough, set `FLOCKBAR_DEBUG=1` and run the command
+(or the app) again. Each step above then writes a line to stderr as it
+happens: every outside tool run (name, number of arguments, time taken, how
+it ended), every status file skipped and why, and every problem writing the
+timeline. `FLOCKBAR_DEBUG=/path/file.log` writes to that file instead,
+which is the way to see it for the menu bar app. Your home folder shows as
+`~`, and arguments, names and file contents are never written. When it's
+off it costs nothing: the check is a single flag, read once. The code is in
+[`src/debug.rs`](../src/debug.rs); SECURITY.md has the full list of what it
+contains.
+
 ## Step 8: the menu bar app
 
 The menu bar app ([`src/bin/menu/`](../src/bin/menu/)) uses exactly the
@@ -629,12 +647,25 @@ same code for steps 1–7. What's different is how it runs:
 - **A background thread.** Finding sessions reads the process list and runs
   a few system tools, which takes a moment. It runs on a separate thread every 3 seconds and posts the result to the
   loop, so the menu never freezes.
+- **Slower readings on their own schedules.** Sessions are looked for on
+  every refresh (every 3 seconds here, every 2 in `--watch`), but the rest
+  changes more slowly and costs more to read, so it's taken less often and
+  the last value is shown in between ([`src/schedule.rs`](../src/schedule.rs)):
+  the machine's GPU, battery, heat and memory pressure every 15 seconds (60
+  while no AI session is running), Docker's containers every 30 seconds (so
+  on macOS and Windows a container session can stay listed up to 30 seconds
+  after its container stops), and which models the local model servers have loaded every 15
+  seconds, asked on a background thread so a slow server never holds up the
+  list (a newly started server shows "checking" until it answers). Their
+  CPU and memory are still fresh every refresh. After the computer wakes
+  from sleep, every reading is taken again straight away. A one-off `flockbar`,
+  `--json` or `doctor` takes every reading fresh.
 - **Only rebuild when something changed.** Each update is compared with what
   the menu currently shows. If only the text changed, the lines are updated
   in place; the whole menu is rebuilt only when its shape changes (a session
   comes or goes, a project or setting changes). So it doesn't flicker or
   close while you're reading it. **Refresh now** asks the background thread
-  to look again straight away.
+  to look again straight away, taking every reading afresh.
 - **When a jump doesn't work** (the app can't be found, or on Wayland,
   say), the app says why: as a notification if **Notify when an agent is
   waiting** is ticked, otherwise as a greyed note at the top of the menu for
@@ -858,8 +889,9 @@ a model server; changes, stops or types into a session; needs admin rights.
 The only things it changes are bringing a window forward when you ask
 (inside tmux, that also selects the pane and may switch a terminal showing
 tmux over to that session), turning "Open at login" on or off when you tick it, writing the optional
-timeline when you've ticked that (on this computer only), and removing
-itself when you run `uninstall`. System tools are run by full path from the system
+timeline when you've ticked that (on this computer only), adding to a
+debug log file only if you set `FLOCKBAR_DEBUG` to that file's path, and
+removing itself when you run `uninstall`. System tools are run by full path from the system
 folders, so a look-alike program elsewhere on your PATH can't stand in for
 them. See [SECURITY.md](../SECURITY.md) for the full list and how to report
 a vulnerability.
@@ -926,6 +958,8 @@ a vulnerability.
 | [`src/containers.rs`](../src/containers.rs) | Step 5c: AI tools running inside Docker containers |
 | [`src/main.rs`](../src/main.rs) | The command line: options, `--watch`, `focus`, `doctor`, `today`, `uninstall` |
 | [`src/doctor.rs`](../src/doctor.rs) | `flockbar doctor`: the health report for bug reports |
+| [`src/debug.rs`](../src/debug.rs) | The opt-in debug log (`FLOCKBAR_DEBUG=1`) |
+| [`src/paths.rs`](../src/paths.rs) | Where Flockbar keeps its own files (settings, lock, timeline) on each system |
 | [`src/uninstall.rs`](../src/uninstall.rs) | Removing the program again |
 | [`src/session_link.rs`](../src/session_link.rs) | `flockbar:session/<pid>` links, which make Windows notifications clickable |
 | [`src/desktop_entry.rs`](../src/desktop_entry.rs) | Linux launcher and autostart files: their `Exec=` quoting, and checking which program they start |

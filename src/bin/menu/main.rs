@@ -1,6 +1,9 @@
 // On Windows, run as a normal windowed program, so no console window
 // appears when the tray app starts.
 #![cfg_attr(windows, windows_subsystem = "windows")]
+// `unsafe` only where a module opts in, with a reason (login.rs and
+// notify.rs, for macOS's Objective-C frameworks).
+#![deny(unsafe_code)]
 
 //! flockbar-menu: the menu bar app (macOS) and system tray app (Windows
 //! and Linux).
@@ -61,7 +64,10 @@
 //!   * What the menu says is worked out in src/menu_layout.rs, away from
 //!     the menu library, so it can be tested on any system.
 //!   * CPU use needs two readings to compare; the background thread keeps
-//!     one Sampler (see src/usage.rs) for the app's whole life.
+//!     one Refresher (see src/lib.rs) for the app's whole life. It also
+//!     keeps the slower readings (GPU, battery, Docker, model servers'
+//!     models) between refreshes and takes them less often than sessions,
+//!     on the schedules in src/schedule.rs.
 //!   * The optional timeline (src/timeline.rs) is recorded here, from the
 //!     sessions each update already brings, so it costs no extra looking.
 //!     Only this app records it; the command-line tool only reads it.
@@ -85,8 +91,8 @@ mod view;
 use flockbar::menu_layout::{self, Line, LOW_BATTERY};
 use flockbar::models::ModelServer;
 use flockbar::timeline::{self, Timeline};
-use flockbar::usage::{self, Machine, Sampler};
-use flockbar::{focus, snapshot, waiting, Session};
+use flockbar::usage::{self, Machine};
+use flockbar::{focus, waiting, Refresher, Session};
 use std::time::Duration;
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -209,24 +215,29 @@ fn main() {
         let _ = proxy.send_event(AppEvent::Menu(e));
     }));
 
-    // The background thread that keeps everything up to date. Its Sampler
-    // lives as long as the app, so CPU figures cover the last few seconds.
+    // The background thread that keeps everything up to date. Its
+    // Refresher lives as long as the app, so CPU figures cover the last few
+    // seconds, and the slower readings are only taken when they're due.
     // It stops on its own when the app quits (sending fails then).
     // "Refresh now" pokes it through `refresh_now`, so it looks again
     // straight away instead of waiting out the rest of its pause.
     let proxy = event_loop.create_proxy();
     let (refresh_now, refresh_asked) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
-        let mut sampler = Sampler::new();
+        let mut refresher = Refresher::new();
         loop {
-            let snap = snapshot(None, &mut sampler);
+            let snap = refresher.snapshot(None);
             if proxy
                 .send_event(AppEvent::Update(snap.sessions, snap.models, snap.machine))
                 .is_err()
             {
                 break;
             }
-            pause(&refresh_asked, REFRESH);
+            // "Refresh now" means everything, not just the sessions: the
+            // GPU, battery, Docker and model servers are taken again too.
+            if pause(&refresh_asked, REFRESH) {
+                refresher.take_all_next();
+            }
         }
     });
 
@@ -582,14 +593,21 @@ fn today_lines(recording: &Option<Timeline>) -> Option<Vec<Line>> {
 /// The background thread's wait between updates: `period`, or less if
 /// "Refresh now" is clicked meanwhile. Several clicks while it's busy
 /// count as one, so they don't queue up a run of back-to-back updates.
-fn pause(asked: &std::sync::mpsc::Receiver<()>, period: Duration) {
+/// True if it was cut short by "Refresh now".
+fn pause(asked: &std::sync::mpsc::Receiver<()>, period: Duration) -> bool {
     use std::sync::mpsc::RecvTimeoutError;
     match asked.recv_timeout(period) {
-        Ok(()) => while asked.try_recv().is_ok() {},
-        Err(RecvTimeoutError::Timeout) => {}
+        Ok(()) => {
+            while asked.try_recv().is_ok() {}
+            true
+        }
+        Err(RecvTimeoutError::Timeout) => false,
         // Nobody can ask any more (the app is closing): just wait, rather
         // than spin round the loop.
-        Err(RecvTimeoutError::Disconnected) => std::thread::sleep(period),
+        Err(RecvTimeoutError::Disconnected) => {
+            std::thread::sleep(period);
+            false
+        }
     }
 }
 
@@ -633,27 +651,18 @@ fn build_tray(builder: TrayIconBuilder) -> Option<TrayIcon> {
 /// exits, even if it crashes. If the lock can't be set up at all, the app
 /// runs anyway rather than refusing to start.
 fn single_instance() -> Option<Option<std::fs::File>> {
-    #[cfg(target_os = "macos")]
-    let dir = std::env::var_os("HOME")
-        .map(|h| std::path::PathBuf::from(h).join("Library/Application Support/Flockbar"));
-    #[cfg(windows)]
-    let dir =
-        std::env::var_os("LOCALAPPDATA").map(|a| std::path::PathBuf::from(a).join("Flockbar"));
-    // Linux: next to the settings, in $XDG_CONFIG_HOME/flockbar or
-    // ~/.config/flockbar.
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let dir = flockbar::desktop_entry::config_home(
-        std::env::var_os("XDG_CONFIG_HOME"),
-        std::env::var_os("HOME"),
-    )
-    .map(|c| c.join("flockbar"));
-    let Some(dir) = dir else { return Some(None) };
-    let _ = std::fs::create_dir_all(&dir);
+    // Where it goes on each system: see flockbar::paths.
+    let Some(lock) = flockbar::paths::lock_file() else {
+        return Some(None);
+    };
+    if let Some(dir) = lock.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     let Ok(file) = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(dir.join("running.lock"))
+        .open(lock)
     else {
         return Some(None);
     };
@@ -754,13 +763,13 @@ mod tests {
             ask.send(()).unwrap();
         }
         let t = Instant::now();
-        pause(&asked, Duration::from_secs(30));
+        assert!(pause(&asked, Duration::from_secs(30)));
         assert!(t.elapsed() < Duration::from_secs(5));
         assert!(asked.try_recv().is_err());
 
         // Not asked: waits the whole period.
         let t = Instant::now();
-        pause(&asked, Duration::from_millis(150));
+        assert!(!pause(&asked, Duration::from_millis(150)));
         assert!(t.elapsed() >= Duration::from_millis(150));
 
         // Asked from another thread partway through: wakes up early.
@@ -769,7 +778,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
             let _ = ask.send(());
         });
-        pause(&asked, Duration::from_secs(30));
+        assert!(pause(&asked, Duration::from_secs(30)));
         assert!(t.elapsed() < Duration::from_secs(5));
     }
 }

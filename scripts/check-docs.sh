@@ -2,10 +2,10 @@
 # check-docs.sh: checks the documentation still matches the code.
 #
 # WHAT IT DOES
-#   Reads the docs (README.md, CONTRIBUTING.md, SECURITY.md, every .md file
-#   under docs/, and the website's site/index.html) and looks for three
-#   kinds of drift, the kind that creeps in when code moves on and the
-#   docs don't:
+#   Reads the docs (README.md, CONTRIBUTING.md, SECURITY.md, AGENTS.md,
+#   every .md file under docs/, and the website's site/index.html) and
+#   looks for three kinds of drift, the kind that creeps in when code moves
+#   on and the docs don't:
 #     1. links to files in this repository that don't exist (Markdown
 #        links like [text](docs/X.md), and href="..." / src="..." in HTML);
 #     2. repository paths written as code, like `src/foo.rs`,
@@ -91,7 +91,7 @@ done
 
 # 2. The documents to check.
 {
-  for f in README.md CONTRIBUTING.md SECURITY.md site/index.html; do
+  for f in README.md CONTRIBUTING.md SECURITY.md AGENTS.md site/index.html; do
     if [ -f "$f" ]; then echo "$f"; fi
   done
   find docs -name '*.md' | sort

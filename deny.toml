@@ -1,0 +1,72 @@
+# Supply-chain checks for every library Flockbar uses, run by cargo-deny
+# (https://github.com/EmbarkStudios/cargo-deny). CI runs `cargo deny check`
+# on every change (the "Supply chain (cargo-deny)" step in ci.yml). To run
+# it locally: `cargo install cargo-deny --locked`, then `cargo deny check`.
+#
+# Four checks:
+#   advisories  known vulnerabilities and unsound code (RustSec database)
+#   licenses    every library's licence is on the allow list below
+#   bans        duplicate versions of the same library (a warning only)
+#   sources     libraries only come from crates.io
+
+[graph]
+# Check the menu bar / tray app's libraries (the "menubar" feature) too:
+# they ship in releases. Every target (macOS, Linux, Windows) is checked.
+all-features = true
+
+[advisories]
+# Vulnerabilities in any library always fail. Unsound code (a library bug
+# that can cause undefined behaviour) is checked in every library too, not
+# just this crate. "Unmaintained" notices are only checked for this crate's
+# own direct choices: the ones in the tree today come from deep inside the
+# tray app's GTK libraries, with no maintained replacement yet, so failing
+# on them would only block every change. (cargo audit, which this
+# replaced, only warned about them.)
+unsound = "all"
+unmaintained = "workspace"
+ignore = [
+    # glib 0.18 (pulled in by the Linux tray app's GTK libraries):
+    # VariantStrIter's iterator is unsound. Flockbar never uses
+    # VariantStrIter, and gtk 0.18 pins glib 0.18, so there's no upgrade.
+    # The matching Dependabot alert was dismissed as "vulnerable code not
+    # used" for the same reason. Revisit when tray-icon moves off gtk 0.18.
+    { id = "RUSTSEC-2024-0429", reason = "VariantStrIter is not used; no upgrade through gtk 0.18" },
+]
+
+[licenses]
+# Only the licences actually found in the dependency tree, all permissive.
+# A new library with any other licence fails the check until someone looks
+# at it and adds it here on purpose.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+exceptions = [
+    # MPL-2.0 is weak copyleft: changes to that crate's own files must stay
+    # open, but it puts no conditions on Flockbar's code. Allowed for this
+    # one small crate only (tray-icon > dirs > dirs-sys > option-ext), not
+    # for every library.
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+]
+
+[bans]
+# Two versions of the same library make the build bigger and slower, but
+# the tray app's GTK and Windows libraries already bring several, which
+# only their upstream projects can fix. So duplicates are reported, never
+# fatal.
+multiple-versions = "warn"
+
+[sources]
+# Every library must come from crates.io: no other registry, no git
+# repositories.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

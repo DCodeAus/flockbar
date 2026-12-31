@@ -12,6 +12,8 @@ release on GitHub also lists the pull requests it includes.
 
 ### Added
 
+- `AGENTS.md`: the project's rules, commands and pitfalls in one short
+  file that AI coding agents read before working on Flockbar.
 - Claude Code's newer `waiting` status (a session blocked until you
   answer, at a permission prompt, say) is shown as its own state: bold
   magenta in the table and counted in its footer ("1 waiting"), marked ◐
@@ -55,13 +57,29 @@ release on GitHub also lists the pull requests it includes.
   as success (exit code 0) and prints why the window didn't come forward
   as a note.
 - For contributors: fuzz testing of the parsers of status files, model
-  server replies, `ps` and `docker` output, `.git` files and macOS tools'
-  output (run weekly in CI, and on random input in `cargo test`),
+  server replies, `ps` and `docker` output, `.git` files, macOS tools'
+  output, the process lists read straight from macOS and Linux, timeline
+  files and Windows' `flockbar:` links (run weekly in CI, and on random
+  input in `cargo test`),
   benchmarks of a refresh (`cargo bench`, see
   [docs/PERFORMANCE.md](docs/PERFORMANCE.md)),
   `scripts/linux-test-in-docker.sh` to run the Linux checks from a Mac,
   and `scripts/check-docs.sh`, which checks the docs' links, file paths and
   command options against the code.
+- Each release now includes a software bill of materials,
+  `flockbar-<version>.cdx.json` (CycloneDX JSON), listing every library in
+  the downloads with its version and licence, with its own signed build
+  record.
+- For contributors: CI checks every library with cargo-deny
+  (`deny.toml`): known vulnerabilities, licences, duplicate versions and
+  where libraries come from. It replaces `cargo audit`.
+- An opt-in debug log for bug reports: set `FLOCKBAR_DEBUG=1` (lines go to
+  stderr) or `FLOCKBAR_DEBUG=/path/to/file.log`. It lists each outside tool
+  Flockbar ran, how long it took and how it ended, each Claude Code status
+  file it skipped and why, and any problem writing the timeline. Your home
+  folder shows as `~`, and it never contains conversation content, tokens,
+  session names or other programs' command lines. `flockbar doctor` says
+  whether it's on and how to turn it on.
 
 ### Changed
 
@@ -73,6 +91,16 @@ release on GitHub also lists the pull requests it includes.
   `flockbar`. Grouping sessions by project and laying out the menu no
   longer slow down sharply with many sessions (the menu is about 7 times
   faster with 200).
+- The menu bar / tray app and `flockbar --watch` take each kind of
+  reading on its own schedule. Sessions still refresh every 3 seconds (2
+  for `--watch`), but the GPU, battery, heat and memory pressure are read
+  every 15 seconds (60 when no AI session is running), Docker's containers
+  every 30 seconds, and local model servers are asked on a background
+  thread every 15 seconds, so a slow model server no longer holds up the
+  session list. That cuts the CPU used by the commands the menu bar app
+  starts by about 60%. **Refresh now** still takes every reading again,
+  and a one-off `flockbar`, `--json` or `doctor` still takes every reading
+  fresh (and now asks model servers all at once).
 - The command-line table's "busy" and "idle" counts (in the footer and the
   `--by-project` headings) now count only sessions you started, like the
   menu bar; helper agents are shown separately as "(N helpers)".
@@ -94,6 +122,17 @@ release on GitHub also lists the pull requests it includes.
 - New tagline in the README, on the website and in the Homebrew cask:
   "Flockbar herds your AI coding agents: who's busy, who's waiting on you,
   and how hard your computer is working."
+- Where Flockbar keeps its settings, its lock file and the timeline is now
+  worked out in one place (`src/paths.rs`) for every system, instead of
+  four copies that had to be kept in step. The locations are unchanged. A
+  set but empty `HOME` on macOS, or a set but empty `APPDATA` or
+  `LOCALAPPDATA` on Windows, now counts as no folder, rather than giving a
+  path relative to the current folder.
+- `unsafe` code is now refused by the compiler everywhere, in both programs,
+  their tests and benchmarks, except the few functions that call the
+  system directly (reading the process list on macOS and Linux, and macOS
+  login items and notifications in the menu bar app), each of which opts
+  in with a stated reason.
 
 ### Fixed
 
@@ -167,6 +206,10 @@ release on GitHub also lists the pull requests it includes.
   was `waiting` (the app was opened, or midnight passed, while it sat at a
   prompt): its waiting time counts, that prompt counts as a turn, and any
   session that was busy or waited is shown.
+- A timeline file edited by hand with absurd times can no longer overflow
+  the day's totals; they stop at their largest value instead.
+- A `flockbar:` link with zeros before the session number (`0042`) is
+  now refused rather than read as session 42.
 
 ### Security
 

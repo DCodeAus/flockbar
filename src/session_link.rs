@@ -35,7 +35,8 @@ pub fn link(pid: u32) -> String {
 /// The session number in a link made by [`link`], or None if it isn't
 /// exactly that shape. The scheme may come back in capitals, and Windows
 /// can add a "/" on the end, so both are allowed; nothing else is (no
-/// spaces, signs, extra parts or leading "//").
+/// spaces, signs, zeros before the number, extra parts or leading "//").
+/// So each session has exactly one accepted link, give or take those two.
 pub fn parse(text: &str) -> Option<u32> {
     let (scheme, rest) = text.split_once(':')?;
     if !scheme.eq_ignore_ascii_case(SCHEME) {
@@ -43,9 +44,14 @@ pub fn parse(text: &str) -> Option<u32> {
     }
     let digits = rest.strip_prefix("session/")?;
     let digits = digits.strip_suffix('/').unwrap_or(digits);
-    // Digits only (u32's own parser would also take a leading "+"), and
-    // no more than a u32 can hold.
-    if digits.is_empty() || digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    // Digits only (u32's own parser would also take a leading "+"), no
+    // zero in front ("01" is refused; "0" alone fails the check below),
+    // and no more than a u32 can hold.
+    if digits.is_empty()
+        || digits.len() > 10
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+        || (digits.len() > 1 && digits.starts_with('0'))
+    {
         return None;
     }
     digits.parse::<u32>().ok().filter(|&pid| pid != 0)
@@ -129,6 +135,12 @@ mod tests {
             "flockbar:",
             "flockbar:session/",
             "flockbar:session/0",
+            "flockbar:session/00",
+            "flockbar:session/01",
+            "flockbar:session/01/",
+            "FLOCKBAR:session/01/",
+            "flockbar:session/0042",
+            "flockbar:session/+1",
             "flockbar:session/+7",
             "flockbar:session/-7",
             "flockbar:session/ 7",

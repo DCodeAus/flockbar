@@ -1,7 +1,8 @@
 //! Fuzz testing entry points: one per parser of text that other programs
 //! control (Claude Code's status files, local model servers' replies,
-//! `docker` and `ps` output, `.git` files, macOS tools' output), plus the
-//! cleaner that makes such text safe to show.
+//! `docker` and `ps` output, `.git` files, macOS tools' output, the
+//! process lists macOS and Linux hand over, timeline files and
+//! `flockbar:` links), plus the cleaner that makes such text safe to show.
 //!
 //! Each function takes any bytes, runs them through the parsers and checks
 //! a few rules that must always hold (above all: no crash). They're used
@@ -18,7 +19,7 @@
 //! server replies with any invalid UTF-8 replaced (from_utf8_lossy).
 
 use crate::text::{is_unsafe, safe_text};
-use crate::{agents, containers, models, procs, project, sessions, usage};
+use crate::{agents, containers, models, procs, project, session_link, sessions, timeline, usage};
 use std::borrow::Cow;
 
 fn text(data: &[u8]) -> Cow<'_, str> {
@@ -170,6 +171,194 @@ pub fn system_tools(data: &[u8]) {
     }
 }
 
+/// macOS's list of every process (`KERN_PROC_ALL`): fixed-size records,
+/// read byte by byte. Only built on macOS (the code that reads them uses
+/// macOS's own system calls); elsewhere this does nothing.
+pub fn mac_records(data: &[u8]) {
+    #[cfg(target_os = "macos")]
+    {
+        use procs::macos::{kinfo, parse_records};
+        let records = parse_records(data);
+        // A whole number of records, or none at all (then `ps` is used).
+        let whole = !data.is_empty() && data.len().is_multiple_of(kinfo::SIZE);
+        let expected = if whole { data.len() / kinfo::SIZE } else { 0 };
+        assert_eq!(records.len(), expected);
+        for r in &records {
+            // The name comes from its own 17-byte field and stops at the
+            // first zero byte.
+            assert!(!r.comm.contains('\0'), "{:?}", r.comm);
+            assert!(r.comm.chars().count() <= kinfo::COMM_LEN, "{:?}", r.comm);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = data;
+}
+
+/// A process's command line on macOS (`KERN_PROCARGS2`): the number of
+/// words, the program's path, the words, then its environment variables,
+/// which must never be read. Only built on macOS; elsewhere this does
+/// nothing.
+pub fn mac_procargs(data: &[u8]) {
+    #[cfg(target_os = "macos")]
+    {
+        use procs::macos::parse_procargs;
+        if let Some(words) = parse_procargs(data) {
+            // Exactly as many words as the count at the start says: never
+            // a string from the environment after them.
+            let argc = i32::from_ne_bytes(data[..4].try_into().unwrap());
+            assert_eq!(Ok(words.len()), usize::try_from(argc));
+            // The same words, found the simplest possible way: after the
+            // path and its zero bytes, the first `argc` zero-ended strings.
+            // Each must end inside the buffer.
+            let rest = &data[4..];
+            let path_end = rest.iter().position(|&b| b == 0).unwrap();
+            let start = path_end + rest[path_end..].iter().take_while(|&&b| b == 0).count();
+            let mut at = start;
+            for w in &words {
+                let end = at + rest[at..].iter().position(|&b| b == 0).unwrap();
+                assert_eq!(*w, String::from_utf8_lossy(&rest[at..end]));
+                at = end + 1;
+            }
+            assert!(at <= rest.len());
+        }
+        // A buffer built from the input, with words and an environment
+        // known in advance: the words come back exactly, and the
+        // environment never does. (Words can't be empty, as for `ps`: an
+        // empty first word looks like the zero bytes after the path.)
+        let mut parts = data.split(|&b| b == 0).filter(|p| !p.is_empty());
+        let count = data.first().map_or(0, |b| usize::from(b % 6));
+        let words: Vec<&[u8]> = parts.by_ref().take(count).collect();
+        let env: Vec<&[u8]> = parts.collect();
+        if !words.is_empty() {
+            let mut b = i32::try_from(words.len()).unwrap().to_ne_bytes().to_vec();
+            b.extend_from_slice(b"/bin/program\0\0");
+            for w in words.iter().chain(&env) {
+                b.extend_from_slice(w);
+                b.push(0);
+            }
+            let want: Vec<String> = words
+                .iter()
+                .map(|w| String::from_utf8_lossy(w).into_owned())
+                .collect();
+            assert_eq!(parse_procargs(&b), Some(want));
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = data;
+}
+
+/// Linux's /proc files: a process's `stat` line (and the terminal number
+/// in it), `uptime` and `cmdline`.
+pub fn linux_proc(data: &[u8]) {
+    use procs::linux;
+    let t = text(data);
+    let stat = linux::parse_stat_bytes(data);
+    assert_eq!(stat, linux::parse_stat(&t));
+    if let Some(s) = &stat {
+        assert!(!s.state.is_whitespace());
+        check_tty(s.tty_nr);
+        for uptime in [0.0, 1.5, 1e300, f64::MAX, f64::NAN] {
+            for hz in [0, 1, 100, u64::MAX] {
+                let _ = linux::elapsed(uptime, s.start_ticks, hz);
+            }
+        }
+    }
+    // Any number can turn up as a terminal's device number.
+    if let Some(first) = data.get(..4) {
+        check_tty(u32::from_ne_bytes(first.try_into().unwrap()));
+    }
+    if let Some(up) = linux::parse_uptime(&t) {
+        assert!(up.is_finite() && up >= 0.0, "{up}");
+        let _ = linux::elapsed(up, u64::MAX, 1);
+    }
+    // A command line is never shown empty (kernel threads get "[name]").
+    let args = linux::join_cmdline(data, "kthreadd");
+    assert!(!args.is_empty() && args.trim() == args, "{args:?}");
+}
+
+/// A Linux terminal's name from its device number: none for 0, and only
+/// the shapes `ps` shows.
+fn check_tty(tty_nr: u32) {
+    match procs::linux::tty_name(tty_nr) {
+        None => {}
+        Some(name) => {
+            assert_ne!(tty_nr, 0);
+            assert!(
+                ["pts/", "tty"].iter().any(|p| name.starts_with(p)),
+                "{name:?}"
+            );
+        }
+    }
+}
+
+/// A day's timeline file (one JSON event per line). It's written by
+/// Flockbar, but may be cut short by a crash, edited by hand, or written
+/// by a newer version with kinds of event this one doesn't know.
+pub fn timeline_file(data: &[u8]) {
+    let t = text(data);
+    let (events, skipped) = timeline::parse_counting(&t);
+    // Every line that isn't blank is either read or counted as skipped:
+    // a bad line is never fatal to the rest.
+    let lines = t.lines().map(str::trim).filter(|l| !l.is_empty()).count();
+    assert_eq!(events.len() + skipped.total(), lines);
+    assert_eq!(timeline::parse(&t), events);
+    // An event written back out reads back the same.
+    for e in events.iter().take(16) {
+        let line = serde_json::to_string(e).unwrap();
+        assert_eq!(timeline::parse(&line), std::slice::from_ref(e));
+    }
+    // Any kind of event: one this version knows is read, any other is
+    // counted as "from a newer version", never as unreadable.
+    for kind in t.lines().take(8) {
+        let line = serde_json::json!({"t": 1, "ev": kind, "key": "a"}).to_string();
+        let (read, skipped) = timeline::parse_counting(&line);
+        assert_eq!(read.len() + skipped.newer, 1, "{line}");
+        assert_eq!(skipped.unreadable, 0, "{line}");
+    }
+    // Totals for the day, with any times in the file, don't crash.
+    for until in [None, Some(0), Some(i64::MIN), Some(i64::MAX)] {
+        for s in timeline::summarise(&events, until) {
+            let _ = timeline::summary_text(&s);
+        }
+    }
+}
+
+/// A `flockbar:session/<pid>` link, as Windows hands it to the tray app
+/// when a notification is clicked, and the registry's record of which
+/// program opens such links.
+pub fn session_link(data: &[u8]) {
+    let t = text(data);
+    for s in std::iter::once(&*t).chain(t.split_whitespace()) {
+        if let Some(pid) = session_link::parse(s) {
+            // Only the exact shape `link` makes (any capitals, maybe a
+            // "/" on the end) is accepted.
+            assert_ne!(pid, 0);
+            let link = session_link::link(pid);
+            assert!(
+                s.eq_ignore_ascii_case(&link) || s.eq_ignore_ascii_case(&format!("{link}/")),
+                "{s:?}"
+            );
+        }
+    }
+    let words: Vec<String> = t.split_whitespace().map(String::from).collect();
+    let _ = session_link::from_args(&words);
+    let flagged = [session_link::OPEN_FLAG.to_string(), t.to_string()];
+    assert_eq!(
+        session_link::from_args(&flagged),
+        Some(session_link::parse(&t))
+    );
+    if let Some(v) = session_link::reg_default_value(&t) {
+        assert!(!v.is_empty() && v.trim() == v, "{v:?}");
+    }
+    let (command, exe) = t.split_once('|').unwrap_or((&t, ""));
+    let _ = session_link::opens_this_copy(command, exe);
+    // The command install.ps1 writes for a program always matches it.
+    if !exe.trim().is_empty() && !exe.contains('"') {
+        let written = format!("\"{exe}\" {} \"%1\"", session_link::OPEN_FLAG);
+        assert!(session_link::opens_this_copy(&written, exe), "{written:?}");
+    }
+}
+
 /// The same checks on random input in an ordinary `cargo test`: random
 /// bytes, and random text (which reaches the parsers' later steps more
 /// often than random bytes do).
@@ -224,6 +413,87 @@ mod props {
             system_tools(&b);
             system_tools(s.as_bytes());
         }
+
+        #[test]
+        fn mac_records_with_any_input(b in bytes(), n in 0usize..3) {
+            mac_records(&b);
+            // Whole records, which random bytes almost never are.
+            let mut whole = b.repeat(648 * n / b.len().max(1) + 1);
+            whole.resize(648 * n, 0);
+            mac_records(&whole);
+        }
+
+        #[test]
+        fn mac_procargs_with_any_input(b in bytes(), s in any::<String>()) {
+            mac_procargs(&b);
+            mac_procargs(s.as_bytes());
+        }
+
+        #[test]
+        fn linux_proc_with_any_input(b in bytes(), s in any::<String>()) {
+            linux_proc(&b);
+            linux_proc(s.as_bytes());
+        }
+
+        #[test]
+        fn timeline_file_with_any_input(b in bytes(), s in any::<String>()) {
+            timeline_file(&b);
+            timeline_file(s.as_bytes());
+        }
+
+        /// Lines shaped like events, with any time and mostly kinds this
+        /// version knows.
+        #[test]
+        fn timeline_file_with_any_event(
+            lines in prop::collection::vec(
+                (
+                    any::<i64>(),
+                    prop_oneof![
+                        4 => "(app_start|started|busy|idle|waiting|ended|full)",
+                        1 => "[a-z_]{0,10}",
+                    ],
+                    "[a-c]{0,1}",
+                ),
+                0..8,
+            ),
+        ) {
+            let text: String = lines
+                .iter()
+                .map(|(t, ev, key)| format!("{{\"t\":{t},\"ev\":\"{ev}\",\"key\":\"{key}\"}}\n"))
+                .collect();
+            timeline_file(text.as_bytes());
+        }
+
+        #[test]
+        fn session_link_with_any_input(b in bytes(), s in any::<String>()) {
+            session_link(&b);
+            session_link(s.as_bytes());
+        }
+    }
+
+    /// Found by the timeline check: times far apart in a hand-edited file
+    /// overflowed the busy and waiting totals.
+    #[test]
+    fn timeline_with_extreme_times() {
+        let text = "{\"t\":-9223372036854775808,\"ev\":\"busy\",\"key\":\"a\"}\n\
+                    {\"t\":9223372036854775807,\"ev\":\"idle\",\"key\":\"a\"}\n";
+        timeline_file(text.as_bytes());
+        let s = &timeline::summarise(&timeline::parse(text), None)[0];
+        assert_eq!(s.busy_secs, i64::MAX as u64);
+    }
+
+    /// Found by the session_link fuzz target: zeros before the number
+    /// were accepted, so one session had many links.
+    #[test]
+    fn session_link_with_leading_zeros() {
+        for s in [
+            "FLOCKBAR:session/01/",
+            "flockbar:session/0042",
+            "flockbar:session/+1",
+        ] {
+            session_link(s.as_bytes());
+            assert_eq!(crate::session_link::parse(s), None, "{s}");
+        }
     }
 
     /// Every seed input in fuzz/corpus passes too, so a seed that breaks
@@ -232,7 +502,7 @@ mod props {
     fn seed_corpus_passes() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus");
         type Check = fn(&[u8]);
-        let targets: [(&str, Check); 7] = [
+        let targets: [(&str, Check); 12] = [
             ("status_file", status_file),
             ("model_replies", model_replies),
             ("docker_output", docker_output),
@@ -240,6 +510,11 @@ mod props {
             ("text_sanitiser", text_sanitiser),
             ("git_file", git_file),
             ("system_tools", system_tools),
+            ("mac_records", mac_records),
+            ("mac_procargs", mac_procargs),
+            ("linux_proc", linux_proc),
+            ("timeline_file", timeline_file),
+            ("session_link", session_link),
         ];
         for (name, check) in targets {
             let dir = root.join(name);

@@ -46,7 +46,6 @@
 use crate::Session;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -144,31 +143,10 @@ fn cut(s: &str) -> String {
 // Where the files live
 // ---------------------------------------------------------------------------
 
-/// The timeline folder for a given system, from the environment values
-/// that decide it. Pure, so every system's answer can be tested anywhere.
-pub fn dir_for(
-    os: &str,
-    home: Option<OsString>,
-    local_app_data: Option<OsString>,
-    xdg_data_home: Option<OsString>,
-) -> Option<PathBuf> {
-    let nonempty = |v: Option<OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
-    match os {
-        "macos" => nonempty(home).map(|h| h.join("Library/Application Support/Flockbar/timeline")),
-        "windows" => nonempty(local_app_data).map(|a| a.join("Flockbar").join("timeline")),
-        _ => crate::desktop_entry::data_home(xdg_data_home, home)
-            .map(|d| d.join("flockbar").join("timeline")),
-    }
-}
-
 /// The timeline folder on this computer (None without a home folder).
+/// Each system's rule is in paths.rs.
 pub fn dir() -> Option<PathBuf> {
-    dir_for(
-        std::env::consts::OS,
-        std::env::var_os("HOME"),
-        std::env::var_os("LOCALAPPDATA"),
-        std::env::var_os("XDG_DATA_HOME"),
-    )
+    crate::paths::timeline_dir()
 }
 
 /// Is the menu app's "Keep a timeline" setting ticked? Read from its
@@ -477,12 +455,16 @@ struct Open {
 
 impl Open {
     /// Add the time since the last change to the right total. A negative
-    /// interval (the clock went backwards) adds nothing.
+    /// interval (the clock went backwards) adds nothing. Times from a
+    /// hand-edited file can be absurd, so the sums stop at their limits
+    /// instead of overflowing.
     fn close_at(&mut self, t: i64) {
-        let d = u64::try_from(t - self.since).unwrap_or(0);
+        let d = u64::try_from(t.saturating_sub(self.since)).unwrap_or(0);
         match self.state {
-            State::Busy => self.summary.busy_secs += d,
-            State::Idle { after_busy: true } | State::Waiting => self.summary.waiting_secs += d,
+            State::Busy => self.summary.busy_secs = self.summary.busy_secs.saturating_add(d),
+            State::Idle { after_busy: true } | State::Waiting => {
+                self.summary.waiting_secs = self.summary.waiting_secs.saturating_add(d);
+            }
             _ => {}
         }
         if self.state != State::Closed {
@@ -780,7 +762,9 @@ impl Timeline {
         // The folder is made here (and after clearing), never by a write:
         // if it's deleted while the app runs (by uninstall, or by hand),
         // it stays deleted.
-        let _ = ensure_dir(&dir);
+        if let Err(e) = ensure_dir(&dir) {
+            crate::debug::log!("timeline: couldn't make {} ({e})", dir.display());
+        }
         let events = read_day(&dir, today);
         Timeline {
             dir,
@@ -815,7 +799,9 @@ impl Timeline {
     pub fn cleared(&mut self) {
         self.recorder = Recorder::new();
         self.events.clear();
-        let _ = ensure_dir(&self.dir);
+        if let Err(e) = ensure_dir(&self.dir) {
+            crate::debug::log!("timeline: couldn't make {} ({e})", self.dir.display());
+        }
     }
 
     /// Today's totals so far, for the menu.
@@ -842,7 +828,13 @@ impl Timeline {
 /// gone (see Timeline::start).
 fn append(dir: &Path, day: Day, e: &Event) -> bool {
     use std::io::{Read, Seek, SeekFrom};
+    // The debug log (see debug.rs) says why a write failed, never what
+    // was being written.
     if !real_dir(dir) {
+        crate::debug::log!(
+            "timeline: not written, {} is gone or isn't a real folder",
+            dir.display()
+        );
         return false;
     }
     let path = dir.join(day.file_name());
@@ -850,6 +842,10 @@ fn append(dir: &Path, day: Day, e: &Event) -> bool {
     // anywhere. (Checked just before opening; something running as you
     // could still swap it in between, but that could do worse anyway.)
     if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
+        crate::debug::log!(
+            "timeline: not written, {} isn't a plain file (a link?)",
+            path.display()
+        );
         return false;
     }
     let mut options = std::fs::OpenOptions::new();
@@ -860,13 +856,18 @@ fn append(dir: &Path, day: Day, e: &Event) -> bool {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let Ok(mut f) = options.open(&path) else {
-        return false;
+    let mut f = match options.open(&path) {
+        Ok(f) => f,
+        Err(e) => {
+            crate::debug::log!("timeline: couldn't open {} ({e})", path.display());
+            return false;
+        }
     };
     let size = f.metadata().map(|m| m.len()).unwrap_or(0);
     let limit = DAY_CAP - MAX_LINE;
     if size > limit {
-        return false; // full for today
+        crate::debug::log!("timeline: {} is full for today", path.display());
+        return false;
     }
     let line = |e: &Event| {
         let mut l = serde_json::to_string(e).unwrap_or_default();
@@ -885,7 +886,8 @@ fn append(dir: &Path, day: Day, e: &Event) -> bool {
     {
         text.insert(0, '\n');
     }
-    if f.write_all(text.as_bytes()).is_err() {
+    if let Err(e) = f.write_all(text.as_bytes()) {
+        crate::debug::log!("timeline: couldn't write to {} ({e})", path.display());
         return false;
     }
     if size + text.len() as u64 > limit {
@@ -1382,49 +1384,6 @@ mod tests {
         // Los Angeles (UTC-8): still the same day, in the morning.
         let la = local_in(t, &TimeZone::fixed(Offset::constant(-8)));
         assert_eq!(la, (D, 5, 30));
-    }
-
-    #[test]
-    fn folders_per_system() {
-        let s = |v: &str| Some(OsString::from(v));
-        // The macOS and Linux rules use Unix-style paths ("/home/sam"),
-        // which aren't full paths on Windows, so they're checked on Unix
-        // systems only. The Windows rule is checked everywhere.
-        #[cfg(unix)]
-        assert_eq!(
-            dir_for("macos", s("/Users/sam"), None, None).unwrap(),
-            Path::new("/Users/sam/Library/Application Support/Flockbar/timeline")
-        );
-        assert_eq!(
-            dir_for(
-                "windows",
-                s("C:/Users/sam"),
-                s(r"C:\Users\sam\AppData\Local"),
-                None
-            )
-            .unwrap(),
-            Path::new(r"C:\Users\sam\AppData\Local")
-                .join("Flockbar")
-                .join("timeline")
-        );
-        #[cfg(unix)]
-        {
-            assert_eq!(
-                dir_for("linux", s("/home/sam"), None, None).unwrap(),
-                Path::new("/home/sam/.local/share/flockbar/timeline")
-            );
-            assert_eq!(
-                dir_for("linux", s("/home/sam"), None, s("/data")).unwrap(),
-                Path::new("/data/flockbar/timeline")
-            );
-            // A relative XDG_DATA_HOME is ignored, as the spec says.
-            assert_eq!(
-                dir_for("freebsd", s("/home/sam"), None, s("rel")).unwrap(),
-                Path::new("/home/sam/.local/share/flockbar/timeline")
-            );
-        }
-        assert_eq!(dir_for("macos", s(""), None, None), None);
-        assert_eq!(dir_for("windows", s("/home/sam"), None, None), None);
     }
 
     #[test]
