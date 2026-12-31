@@ -947,7 +947,7 @@ Three jobs feed one result:
   `windows-latest`, `fail-fast: false`) and **`coverage`** run only when
   `code == 'true'`.
 - **`ci-ok`**, named **CI passed**, runs `if: always()` with
-  `needs: [changes, test, coverage]` and fails only if a needed job failed
+  `needs: [changes, test, coverage, docs]` and fails only if a needed job failed
   or was cancelled (skipped counts as passed). It is the single check
   branch protection requires, so jobs can change without touching the
   branch rules. A new job must be added to its `needs`.
@@ -960,7 +960,7 @@ Three jobs feed one result:
 | Benchmarks build (`cargo bench --no-run`) | ubuntu-latest | yes |
 | Tests, Build (release), Smoke test (`.sh` / `.ps1`) | all | yes |
 | Docs check (`scripts/check-docs.sh`) | ubuntu-latest | yes |
-| ShellCheck, Release version rules (`scripts/test-next-version.sh`), cargo audit, actionlint | ubuntu-latest | yes |
+| ShellCheck, Release version rules (`scripts/test-next-version.sh`), Supply chain (`cargo deny check`, rules in `deny.toml`), actionlint | ubuntu-latest | yes |
 | PSScriptAnalyzer | Windows | yes |
 | Static Linux build (musl) | Linux | main only |
 | Linux tray app: clippy, test, build with `menubar` | ubuntu-latest | yes |
@@ -1016,9 +1016,14 @@ Code scanning).
   `scripts/make-cask.sh` to write `flockbar.rb`.
 - **`linux-tray` job.** Built on Ubuntu 22.04 (x86_64 and arm64) for an old
   glibc baseline, packaged with `assets/flockbar.desktop` and the icon.
+- **`sbom` job.** `cargo cyclonedx --format json --all-features --target all`
+  (pinned version, CycloneDX 1.5) with `Cargo.toml`'s version set to the
+  release version in its own checkout and `SOURCE_DATE_EPOCH` set to the
+  commit time, giving `flockbar-<version>.cdx.json`. It fails the release
+  if the file is missing or names the wrong version.
 - **`publish` job.** The only job with `contents: write`, and it runs no
   build code. It generates a signed build-provenance attestation for every
-  `.tar.gz`, `.zip` and `.dmg` with `actions/attest-build-provenance`
+  `.tar.gz`, `.zip`, `.dmg` and `.cdx.json` with `actions/attest-build-provenance`
   (verifiable with `gh attestation verify <file> --repo DCodeAus/flockbar`),
   then `gh release create v<version> --target <sha> --generate-notes`.
 - **`homebrew` job.** If the `HOMEBREW_TAP_TOKEN` secret exists (a

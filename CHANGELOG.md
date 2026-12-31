@@ -62,6 +62,13 @@ release on GitHub also lists the pull requests it includes.
   `scripts/linux-test-in-docker.sh` to run the Linux checks from a Mac,
   and `scripts/check-docs.sh`, which checks the docs' links, file paths and
   command options against the code.
+- Each release now includes a software bill of materials,
+  `flockbar-<version>.cdx.json` (CycloneDX JSON), listing every library in
+  the downloads with its version and licence, with its own signed build
+  record.
+- For contributors: CI checks every library with cargo-deny
+  (`deny.toml`): known vulnerabilities, licences, duplicate versions and
+  where libraries come from. It replaces `cargo audit`.
 
 ### Changed
 
