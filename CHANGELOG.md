@@ -106,6 +106,10 @@ release on GitHub also lists the pull requests it includes.
   four copies that had to be kept in step. The locations are unchanged. A
   set but empty `HOME` now counts as no home folder on macOS, rather than
   giving a settings path relative to the current folder.
+- `unsafe` code is now refused by the compiler everywhere except the few
+  places that call the system directly (reading the process list on macOS
+  and Linux, and macOS login items and notifications in the menu bar app),
+  each of which opts in with a stated reason.
 
 ### Fixed
 

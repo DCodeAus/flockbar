@@ -462,7 +462,12 @@ bundle identifier, so `Notifier::start` returns `None` outside
 Every `unsafe` block has a `// SAFETY:` comment directly above it. In the
 library, it is confined to reading the process list; everything else in
 `src/` is safe Rust. The rest is in the menu binary, behind
-`cfg(target_os = "macos")`.
+`cfg(target_os = "macos")`. The compiler holds this line:
+`#![deny(unsafe_code)]` at the top of `src/lib.rs` and
+`src/bin/menu/main.rs`, with `#[allow(unsafe_code)]` (and a one-line
+reason) only on `src/procs/macos.rs` (whole file), the `sysconf` statement
+in `src/procs/linux.rs`, `mod mac` in `src/bin/menu/notify.rs`, and
+`status` and the macOS block of `set` in `src/bin/menu/login.rs`.
 
 | Location | Kind | Safety argument (the `SAFETY:` comment) |
 |---|---|---|
@@ -1154,7 +1159,9 @@ examples, and CI runs it.
   and `login::autostart_set` do.
 - If it's `unsafe`, keep it as small as possible and inside the module
   that needs it (`src/procs/` or `src/bin/menu/`), add a `// SAFETY:`
-  comment, and add it to the table in section 5.
+  comment, and add it to the table in section 5. The build refuses it
+  anywhere else (`#![deny(unsafe_code)]`), so the module needs an
+  `#[allow(unsafe_code)]` with a one-line reason.
 - Teach `doctor` to report it, and update SECURITY.md if it reads, runs or
   writes something new.
 
@@ -1509,10 +1516,6 @@ engineering ones.
   `uninstall::tray_leftovers`), unlike status files and timeline lines.
 - **`Session` has no `Default` or builder.** About twenty full struct
   literals across modules and tests must change for every new field.
-- **No crate-level lint on `unsafe`.** `unsafe` is confined to
-  `src/procs/macos.rs` and `src/procs/linux.rs` in the library;
-  `#![deny(unsafe_code)]` in `lib.rs` with an `allow` on those two modules
-  would make that a guarantee.
 - **Windows does two full process scans per snapshot**: `read_process_table`
   and `Sampler::refresh` each refresh all processes through separate
   `sysinfo::System` instances.

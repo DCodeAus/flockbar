@@ -25,6 +25,11 @@
 //!
 //! If any of this fails (an empty list), the caller falls back to `ps`.
 
+// Reading the process list means calling the system (sysctl,
+// proc_pidpath, devname_r) through libc, which is `unsafe`; lib.rs denies
+// it everywhere else. Each block has a SAFETY comment.
+#![allow(unsafe_code)]
+
 use super::Proc;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::time::{SystemTime, UNIX_EPOCH};

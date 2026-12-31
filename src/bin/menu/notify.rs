@@ -47,6 +47,10 @@ fn clicked(pid: u32) {
 // ---------------------------------------------------------------- macOS
 
 #[cfg(target_os = "macos")]
+// UserNotifications is an Objective-C framework: defining its delegate
+// class and calling into it through objc2 needs `unsafe` (main.rs denies it
+// elsewhere). Each block has a SAFETY comment.
+#[allow(unsafe_code)]
 mod mac {
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;

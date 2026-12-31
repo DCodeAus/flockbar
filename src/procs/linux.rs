@@ -54,6 +54,9 @@ pub fn read() -> Vec<super::Proc> {
     else {
         return Vec::new();
     };
+    // The one `unsafe` on Linux: libc has no safe way to ask for the clock
+    // tick rate (lib.rs denies `unsafe` everywhere else).
+    #[allow(unsafe_code)]
     // SAFETY: sysconf only reads a system setting; it takes no pointers.
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     let hz = u64::try_from(hz).ok().filter(|&h| h > 0).unwrap_or(100);

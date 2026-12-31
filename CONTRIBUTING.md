@@ -180,6 +180,14 @@ the same comments.
   `Ports::check` in [src/models.rs](src/models.rs)). Nothing leaves the
   computer.
 - Flockbar only reads. It must never start, stop or type into a session.
+- Nothing secret goes in the debug log ([src/debug.rs](src/debug.rs)): when
+  you add a `debug::log!` line, write what happened and why (a tool, a file
+  name, an error), never a token, an environment variable, conversation
+  content, a session name or another program's command line.
+- `unsafe` is denied at the top of the library (`src/lib.rs`) and the menu
+  app (`src/bin/menu/main.rs`). A module that truly needs it (a system call
+  with no safe wrapper) opts in with `#[allow(unsafe_code)]` and a one-line
+  comment saying why, and each block gets a `// SAFETY:` comment.
 
 **Keep the docs true.** If you change what Flockbar does, update
 [README.md](README.md), [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) and, if it

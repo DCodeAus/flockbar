@@ -1,6 +1,9 @@
 // On Windows, run as a normal windowed program, so no console window
 // appears when the tray app starts.
 #![cfg_attr(windows, windows_subsystem = "windows")]
+// `unsafe` only where a module opts in, with a reason (login.rs and
+// notify.rs, for macOS's Objective-C frameworks).
+#![deny(unsafe_code)]
 
 //! flockbar-menu: the menu bar app (macOS) and system tray app (Windows
 //! and Linux).
