@@ -374,6 +374,10 @@ tap step is skipped and the release still goes out.
   Change one, change the other.
 - `sh scripts/build-macos-app.sh` builds the menu bar app and .dmg (it needs
   `--features menubar`, which the script adds).
+- To check Windows code from a Mac or Linux machine (CI does the real
+  Windows build), run clippy for the GNU Windows target in Docker. It needs
+  the MinGW C compiler for one dependency's build script:
+  `docker run --rm -v "$(pwd):/src:ro" -e CARGO_TARGET_DIR=/tmp/t -w /src rust:1.95 sh -c 'apt-get update -qq && apt-get install -y -qq gcc-mingw-w64-x86-64 && rustup target add x86_64-pc-windows-gnu && rustup component add clippy && cargo clippy --locked --target x86_64-pc-windows-gnu --all-targets --features menubar -- -D warnings'`
 - The Linux command-line builds are static (musl) and run on any distro.
   The Linux tray app can't be: it links to the desktop's GTK 3, so releases
   build it on Ubuntu 22.04 (older glibc, so it also runs on newer systems).
