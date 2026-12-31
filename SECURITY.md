@@ -145,7 +145,9 @@ while the Notify setting is ticked; save its settings (the tick boxes under Sett
 menu bar, details in the main menu, the optional timeline) in a small file
 (`~/Library/Application Support/Flockbar/settings.json`, or
 `%APPDATA%\Flockbar\settings.json` on Windows, `~/.config/flockbar/settings.json`
-on Linux) and a lock file beside it so only one copy runs; remove itself when you run
+on Linux) and a lock file beside it so only one copy runs (in
+`%LOCALAPPDATA%\Flockbar` on Windows); only if you set `FLOCKBAR_DEBUG` to a
+file path, add lines to that debug log file (see below); remove itself when you run
 `flockbar uninstall` (after asking; on Linux also the tray app, its launcher
 and icon, and its autostart file, the last two only if they start the tray
 app in the same folder). On Linux the tray library also writes the icon as

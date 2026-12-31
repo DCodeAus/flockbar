@@ -871,8 +871,9 @@ a model server; changes, stops or types into a session; needs admin rights.
 The only things it changes are bringing a window forward when you ask
 (inside tmux, that also selects the pane and may switch a terminal showing
 tmux over to that session), turning "Open at login" on or off when you tick it, writing the optional
-timeline when you've ticked that (on this computer only), and removing
-itself when you run `uninstall`. System tools are run by full path from the system
+timeline when you've ticked that (on this computer only), adding to a
+debug log file only if you set `FLOCKBAR_DEBUG` to that file's path, and
+removing itself when you run `uninstall`. System tools are run by full path from the system
 folders, so a look-alike program elsewhere on your PATH can't stand in for
 them. See [SECURITY.md](../SECURITY.md) for the full list and how to report
 a vulnerability.

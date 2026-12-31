@@ -346,7 +346,8 @@ problem privately.
   file instead, e.g. `FLOCKBAR_DEBUG=/tmp/flockbar.log`, and start the app
   from a terminal. It lists the tools Flockbar ran and the files it skipped,
   never conversation content; see [SECURITY.md](SECURITY.md) for exactly
-  what's in it.
+  what's in it. Unset it when you're done: the app adds to the file on
+  every refresh.
 
 ## Uninstall
 
