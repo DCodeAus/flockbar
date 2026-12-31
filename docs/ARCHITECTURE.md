@@ -108,7 +108,7 @@ procs::read_process_table          src/procs.rs (macos::read, linux::read, read_
 | `doctor.rs` | `flockbar doctor` report | `gather`, `render`, `Redactor`, `classify`, `install_method` | `main.rs` |
 | `session_link.rs` | `flockbar:session/<pid>` links that make Windows notifications clickable | `APP_ID` (`DCodeAus.Flockbar`), `SCHEME`, `OPEN_FLAG`, `link`, `parse`, `from_args`, `reg_default_value`, `opens_this_copy` | menu `main.rs` (its `OPEN_FLAG` option), `notify.rs` |
 | `desktop_entry.rs` | Freedesktop `.desktop` files | `exec_value`, `exec_program`, `autostart_entry`, `autostart_file` | menu `login.rs`; `uninstall.rs`; `doctor.rs` |
-| `debug.rs` | Opt-in debug log | `log!`, `enabled`, `mode_from`, `redact_with` | `procs.rs`, `sessions.rs`, `timeline.rs`, `doctor.rs` |
+| `debug.rs` | Opt-in debug log | `log!`, `enabled`, `mode_from`, `redact_with` | `procs.rs`, `sessions.rs`, `containers.rs`, `lib.rs`, `timeline.rs`, `doctor.rs` |
 | `paths.rs` | Where Flockbar's own files live on each system (settings, lock, timeline; XDG rules) | `Env`, `settings_file`, `lock_file`, `timeline_dir` and their pure `*_for(os, &Env)` forms, `config_home`, `data_home` | menu `settings.rs`, `main.rs`; `doctor.rs`; `timeline.rs`; `desktop_entry.rs` |
 
 ### CLI-only
@@ -1209,12 +1209,13 @@ examples, and CI runs it.
   `procs::run_command_for` (program file name, argument count, duration,
   exit status, timeout or held pipe), tools that aren't installed, the
   process-table size, status files skipped by `sessions::read_all` (too
-  big, metadata error, unreadable, not an object) and start-time
-  mismatches in `sessions::belongs_to` (which has no pid, so the line
-  gives only the gap), and timeline write failures (`append`,
-  `ensure_dir`). Every line goes through `debug::redact_with` (home folder
-  to `~`, control characters replaced). Docker calls
-  (`containers::run_checked`) have their own runner and aren't logged yet.
+  big, metadata error, unreadable, not an object), start-time mismatches
+  (logged where `snapshot` calls `sessions::belongs_to`, with the pid and
+  the gap), Docker calls in `containers::run_checked` (subcommand, argument
+  count, duration, exit status or timeout; never the container ids) and
+  the 60-second back-off in `containers::sessions`, and timeline write
+  failures (`append`, `ensure_dir`). Every line goes through
+  `debug::redact_with` (home folder to `~`, control characters replaced).
 
 ---
 

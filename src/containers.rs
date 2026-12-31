@@ -67,6 +67,7 @@ pub fn sessions(only: Option<&str>) -> Vec<Session> {
         .and_then(|g| *g)
         .is_some_and(|t| Instant::now() < t)
     {
+        crate::debug::log!("docker: skipped, it didn't answer in time a moment ago");
         return Vec::new();
     }
     let deadline = Instant::now() + BUDGET;
@@ -76,6 +77,11 @@ pub fn sessions(only: Option<&str>) -> Vec<Session> {
             if let Ok(mut g) = STUCK_UNTIL.lock() {
                 *g = Some(Instant::now() + BACK_OFF);
             }
+            crate::debug::log!(
+                "docker: too slow (limit {} ms for all calls), leaving it alone for {} s",
+                BUDGET.as_millis(),
+                BACK_OFF.as_secs()
+            );
             Vec::new()
         }
     }
@@ -364,8 +370,17 @@ fn run_checked(docker: &str, args: &[&str], deadline: Instant) -> Result<Option<
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let Ok(mut child) = cmd.spawn() else {
-        return Ok(None);
+    // For the debug log (see debug.rs): only the docker subcommand
+    // ("ps", "top", "inspect") and how many arguments, never the
+    // arguments themselves (they hold container ids).
+    let started = Instant::now();
+    let what = args.first().copied().unwrap_or("");
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            crate::debug::log!("ran docker {what}: couldn't start it ({e})");
+            return Ok(None);
+        }
     };
     // Read its output on another thread: a long reply could otherwise fill
     // the pipe and leave docker waiting for us while we wait for it.
@@ -382,6 +397,12 @@ fn run_checked(docker: &str, args: &[&str], deadline: Instant) -> Result<Option<
         match child.try_wait() {
             Ok(Some(status)) => {
                 let buf = reader.join().unwrap_or_default();
+                crate::debug::log!(
+                    "ran docker {what} ({} arguments): {status} in {} ms, {} bytes of output",
+                    args.len(),
+                    started.elapsed().as_millis(),
+                    buf.len()
+                );
                 if !status.success() {
                     return Ok(None);
                 }
@@ -393,6 +414,10 @@ fn run_checked(docker: &str, args: &[&str], deadline: Instant) -> Result<Option<
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
+                crate::debug::log!(
+                    "ran docker {what}: stopped after {} ms, out of time",
+                    started.elapsed().as_millis()
+                );
                 return Err(TimedOut);
             }
         }

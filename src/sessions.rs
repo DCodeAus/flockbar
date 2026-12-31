@@ -176,15 +176,7 @@ pub fn belongs_to(file: &SessionFile, now_secs: u64, elapsed_secs: u64) -> bool 
         Some(ms) => {
             let started = ms / 1000;
             let expected = now_secs.saturating_sub(elapsed_secs);
-            let ok = started.abs_diff(expected) <= 120;
-            if !ok {
-                crate::debug::log!(
-                    "status files: one ignored: it says its session started {} s away from \
-                     when its process did, so the process id was reused",
-                    started.abs_diff(expected)
-                );
-            }
-            ok
+            started.abs_diff(expected) <= 120
         }
         // Older versions may not record a start time; trust them.
         None => true,

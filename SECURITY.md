@@ -182,7 +182,9 @@ with `FLOCKBAR_DEBUG=1` both programs write extra lines to stderr, and with
 (created readable only by you on macOS and Linux). Each line is one of:
 an outside tool Flockbar ran (its program name, how many arguments it was
 given, how long it took and its exit status, or that it timed out or isn't
-installed); how many processes the process list held; a Claude Code status
+installed; for Docker, which `docker` subcommand, never its arguments,
+and when Flockbar leaves an unresponsive Docker alone for a minute); how
+many processes the process list held; a Claude Code status
 file that was skipped and why (by file name, like `12345.json`: too big,
 unreadable, not a JSON object, or a start time that doesn't match its
 process); or a problem writing the optional timeline (which file, and the
