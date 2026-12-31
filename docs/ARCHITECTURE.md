@@ -981,8 +981,8 @@ Three jobs feed one result:
 
 - **`changes`** decides whether code changed. On a pull request it runs
   `git diff --name-only BASE...HEAD` minus the documentation paths
-  (`**/*.md`, `docs/**`, `site/**`, `LICENSE`, the issue templates and the
-  pull request template) and outputs `code=true|false`; pushes to main are
+  (`**/*.md`, `docs/**`, `site/**`, `LICENSE-MIT`, `LICENSE-APACHE`, the
+  issue templates and the pull request template) and outputs `code=true|false`; pushes to main are
   always `true`.
 - **`test`** (matrix `ubuntu-latest`, `ubuntu-24.04-arm`, `macos-15`,
   `windows-latest`, `fail-fast: false`) and **`coverage`** run only when
@@ -1042,7 +1042,7 @@ Code scanning).
     published less than 12 hours ago, so a retry releases only when the
     9am run didn't, even if something merged in between;
   - for scheduled runs only, false if `git diff --name-only <latest> HEAD`
-    contains only docs paths (`*.md`, `docs/`, `site/`, `LICENSE`,
+    contains only docs paths (`*.md`, `docs/`, `site/`, `LICENSE-*`,
     `dependabot.yml`, issue templates, `pages.yml`). A manual dispatch
     skips this check and releases whenever CI passed.
 

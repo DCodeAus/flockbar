@@ -123,7 +123,7 @@ jobs:
           # Only documentation (or the website in site/) changed since the
           # last release: nothing new to download, so skip. (A manual run always releases.)
           if [ "$release" = true ] && [ -n "$latest" ] && [ "$EVENT" = schedule ]; then
-            code=$(git diff --name-only "$latest" HEAD | grep -vE '(\.md$|^docs/|^site/|^LICENSE$|^\.github/dependabot\.yml$|^\.github/ISSUE_TEMPLATE/|^\.github/workflows/pages\.yml$)' || true)
+            code=$(git diff --name-only "$latest" HEAD | grep -vE '(\.md$|^docs/|^site/|^LICENSE-(MIT|APACHE)$|^\.github/dependabot\.yml$|^\.github/ISSUE_TEMPLATE/|^\.github/workflows/pages\.yml$)' || true)
             if [ -z "$code" ]; then
               reason="Only documentation changed since $latest."
               release=false

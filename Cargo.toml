@@ -6,7 +6,7 @@ rust-version = "1.95"
 # `cargo run` runs the command-line tool (the menu bar app needs --bin and --features menubar).
 default-run = "flockbar"
 description = "List every Claude Code (and other AI coding tool) session on your machine, whichever terminal or app it lives in"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/DCodeAus/flockbar"
 readme = "README.md"
 keywords = ["ai-agents", "claude-code", "cli", "menu-bar", "monitoring"]

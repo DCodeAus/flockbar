@@ -567,9 +567,11 @@ The same steps are in
 
 ## 6. Make it your own (forking)
 
-Flockbar is MIT-licensed: you can fork it, rename it and ship it. **Keep the
-copyright notice and licence text in `LICENSE`** (add your own line above or
-below it). That's the only obligation.
+Flockbar is dual licensed under MIT OR Apache-2.0: you can fork it, rename
+it and ship it under either. **Keep the copyright notice and both licence
+files, `LICENSE-MIT` and `LICENSE-APACHE`** (add your own copyright line
+next to ours). Under MIT that's the only obligation; if you go by
+Apache-2.0, also mark the files you change.
 
 ### What to rename
 
