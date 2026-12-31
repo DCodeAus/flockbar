@@ -23,8 +23,8 @@
 #     release version picker
 #     (next-version.sh) gives the right answers; lint the install/test
 #     scripts (ShellCheck, PSScriptAnalyzer) and the workflow files
-#     (actionlint); check every library for known vulnerabilities
-#     (cargo audit)
+#     (actionlint); check every library for known vulnerabilities,
+#     licences and where it comes from (cargo-deny, rules in deny.toml)
 #  5. on pushes to main only: build the extra targets the release uses
 #     (static Linux, Intel Mac, ARM Windows), so a release can't fail
 #     after it starts
@@ -173,13 +173,18 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: sh scripts/test-next-version.sh
 
-      # Every library the program uses, checked against the RustSec
-      # database of known vulnerabilities. Fails on any vulnerability.
-      - name: Known vulnerabilities (cargo audit)
+      # Supply-chain checks on every library the program uses, with the
+      # rules in deny.toml: known vulnerabilities and unsound code (the
+      # RustSec database, as cargo audit did before), licences on the
+      # allow list, duplicate versions (a warning only) and crates.io as
+      # the only source. Covers every target and the menu bar app's
+      # libraries, so it only needs to run on one system. Fails on any
+      # problem except duplicates.
+      - name: Supply chain (cargo-deny)
         if: matrix.os == 'ubuntu-latest'
         run: |
-          cargo install --locked cargo-audit --version 0.23.0
-          cargo audit
+          cargo install --locked cargo-deny --version 0.22.3
+          cargo deny --locked check
 
       - name: Workflow files (actionlint)
         if: matrix.os == 'ubuntu-latest'
