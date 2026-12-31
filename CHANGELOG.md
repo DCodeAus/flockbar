@@ -83,6 +83,9 @@ release on GitHub also lists the pull requests it includes.
   the menu instead.
 - CI reports one "CI passed" result for each pull request, and a pull
   request that only changes documentation skips the build and tests.
+- Release notes now start with that version's section of this changelog,
+  followed by the list of merged pull requests.
+- The Homebrew cask's homepage is the Flockbar website.
 - New icon: a kelpie (the Australian working sheepdog) herding three
   terminal windows, with a simpler version for small sizes so it stays
   clear at 16 to 64 pixels. It's used for the Mac app, the Linux app list,

@@ -89,11 +89,15 @@
           </li>
           <li class="tile">
             <h3>Know who's waiting on you</h3>
-            <p>See at a glance which Claude Code sessions are busy and which are idle. When one finishes a turn that took 20 seconds or more, you get a notification. An optional timeline, off unless you turn it on, sums up each session's busy and waiting time for the day, on your computer only.</p>
+            <p>See at a glance which Claude Code sessions are busy, idle or waiting (◐, stuck at a prompt until you answer). When one finishes a turn that took 20 seconds or more you get a notification, and a waiting one tells you straight away. Click the notification to jump to the session, on a Mac and on Windows (when installed with <code>install.ps1</code>).</p>
           </li>
           <li class="tile">
             <h3>Jump to any session</h3>
-            <p>Click a session to go straight to it. Flockbar finds the exact tab in iTerm, Terminal, Ghostty and tmux, and brings other apps forward.</p>
+            <p>Click a session to go straight to it. Flockbar finds the exact tab in iTerm, Terminal, Ghostty and tmux, and brings other apps forward. On Linux it brings the terminal forward on an X11 desktop with wmctrl.</p>
+          </li>
+          <li class="tile">
+            <h3>Your day at a glance</h3>
+            <p>An optional Today timeline, off unless you tick it in Settings, sums up how long each session was busy and how long it waited for you. <code>flockbar today</code> prints the same. It stays on your computer and is deleted after 14 days.</p>
           </li>
           <li class="tile">
             <h3>Watch your machine</h3>
@@ -105,7 +109,7 @@
           </li>
           <li class="tile">
             <h3>Works in any terminal</h3>
-            <p>Ghostty, iTerm, VS Code, tmux, ssh, Windows Terminal: wherever your agents run. There's a command-line version for scripts and Linux.</p>
+            <p>Ghostty, iTerm, VS Code, tmux, ssh, Windows Terminal: wherever your agents run. There's a command-line version for scripts and Linux, and <code>flockbar --folder .</code> shows just the sessions in the folder you're in.</p>
           </li>
         </ul>
       </div>
@@ -179,7 +183,7 @@ brew install --cask dcodeaus/tap/flockbar</code></pre></div>
           <li>Amp</li>
           <li>Crush</li>
         </ul>
-        <p class="small">Busy or idle is only shown for Claude Code, because the others don't report it.</p>
+        <p class="small">Busy, idle and waiting are only shown for Claude Code, because the others don't report it.</p>
         <h3>Local model servers</h3>
         <ul class="chips">
           <li>LM Studio</li>

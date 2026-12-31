@@ -36,7 +36,7 @@ cask "flockbar" do
   url "https://github.com/DCodeAus/flockbar/releases/download/v#{version}/flockbar-#{version}.dmg"
   name "Flockbar"
   desc "Herds your AI coding agents: who's busy and who's waiting on you"
-  homepage "https://github.com/DCodeAus/flockbar"
+  homepage "https://dcodeaus.github.io/flockbar/"
 
   depends_on macos: :ventura
 
