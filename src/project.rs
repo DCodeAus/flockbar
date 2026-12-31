@@ -61,8 +61,17 @@ fn worktree_main_repo(dot_git: &Path) -> Option<String> {
 
 /// The main repository's folder from the text of a worktree's `.git`
 /// file, or None if the text isn't a worktree pointer.
+///
+/// A line feed always ends the path (lines are split on it), so a path
+/// can never contain one. A carriage return or any other control
+/// character left inside the path after trimming means the file isn't a
+/// real pointer, so it gives None too, rather than a folder name that
+/// could break the display.
 pub(crate) fn main_repo_from_git_file(text: &str) -> Option<String> {
     let gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+    if gitdir.contains(char::is_control) {
+        return None;
+    }
     let normal = gitdir.replace('\\', "/");
     let cut = normal.find("/.git/worktrees/")?;
     Some(gitdir[..cut].to_string())
@@ -297,6 +306,29 @@ mod tests {
         fs::create_dir_all(wt.join("docs")).unwrap();
         fs::write(wt.join(".git"), "gitdir: /code/my-app/.git/worktrees/x\n").unwrap();
         assert_eq!(root(&s(&wt.join("docs"))), "/code/my-app");
+    }
+
+    /// Found by fuzzing: a carriage return (or other control character)
+    /// inside the path came through, because only line feeds split lines.
+    /// A path like that can't be a real one, so the file is ignored, the
+    /// same as a pointer file whose path runs over two lines.
+    #[test]
+    fn worktree_path_with_a_control_character_is_ignored() {
+        let crash = "gitdir: C:\\\r\0ot\\a.gftr:: \\/Cworktrees\x0ffipp\\.git\\worktrees\\x\r";
+        assert_eq!(main_repo_from_git_file(crash), None);
+        assert_eq!(
+            main_repo_from_git_file("gitdir: /code/my\rapp/.git/worktrees/x"),
+            None
+        );
+        assert_eq!(
+            main_repo_from_git_file("gitdir: /code/my\u{1b}app/.git/worktrees/x"),
+            None
+        );
+        // Windows line endings, and spaces around the path, are still fine.
+        assert_eq!(
+            main_repo_from_git_file("gitdir: C:\\code\\app\\.git\\worktrees\\x \r\n"),
+            Some("C:\\code\\app".into())
+        );
     }
 
     #[test]

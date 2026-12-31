@@ -210,6 +210,12 @@ release on GitHub also lists the pull requests it includes.
   the day's totals; they stop at their largest value instead.
 - A `flockbar:` link with zeros before the session number (`0042`) is
   now refused rather than read as session 42.
+- A Docker container listed with an unusual id (one with a comma, a
+  space or a control character in it, or starting with "-") is now
+  skipped, so it can no longer show up with a broken name.
+- A worktree's `.git` file whose path contains a stray carriage return or
+  other control character is now ignored, so the project folder name can
+  no longer pick up hidden characters.
 
 ### Security
 
